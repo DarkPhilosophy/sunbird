@@ -17,6 +17,7 @@ mod bytes;
 mod dex;
 pub mod frida;
 mod host;
+mod icon;
 mod icon_aliases;
 pub mod ios;
 pub mod manifest;
@@ -34,6 +35,7 @@ use std::{
       Write,
    },
    io::Read,
+   iter,
    ops::Range,
    str::FromStr,
 };
@@ -44,6 +46,7 @@ use base64::{
 };
 pub use dex::FontResolver;
 use flate2::read::GzDecoder;
+pub use icon::Icon;
 use phoenix_sigs::{
    PLUGIN_BUNDLE,
    WASM_SUFFIX,
@@ -63,6 +66,9 @@ use crate::{
 };
 
 const FONT_RESOLVER: &str = "assets/sunbird/font-resolver-v1.json";
+const ICON: &str = "assets/sunbird/icon.png";
+/// Files a patch writes anew, dropped from its input.
+const GENERATED: [&str; 2] = [FONT_RESOLVER, ICON];
 
 /// Finds the Android text renderer's Java font caches in the installed APK.
 pub fn font_resolver(apk: &[u8]) -> Result<Option<FontResolver>, Error> {
@@ -224,6 +230,8 @@ pub enum Error {
    Incomplete { dex: bool, host: bool },
    #[error("{0}")]
    Input(String),
+   #[error("icon: {0}")]
+   Icon(String),
 }
 
 /// A library to add next to the host library of the same machine.
@@ -568,7 +576,7 @@ fn patch_split<'a>(
    let apk: &'a [u8] = apk;
    let mut out = Vec::with_capacity(records.len() + 8);
    for (record, replacement) in records.iter().zip(replaced) {
-      if is_stale(&record.name) || record.name == FONT_RESOLVER {
+      if is_stale(&record.name) || GENERATED.contains(&record.name.as_str()) {
          continue;
       }
       out.push(match replacement {
@@ -732,16 +740,45 @@ fn role(records: &[Record]) -> Role {
    }
 }
 
+/// The base split's manifest made to install merged as `package`, with what
+/// changed logged.
+fn patch_manifest(
+   data: &[u8],
+   package: &PackageName,
+   label: Option<&str>,
+   gate: Gate,
+   log: &mut dyn FnMut(&str),
+) -> Result<Vec<u8>, Error> {
+   let patched = manifest::patch(data, &package.0, label, gate)?;
+   let mut line = format!(
+      "manifest: removed {} split attribute(s), splits.required=false: {}",
+      patched.removed, patched.flipped
+   );
+   if patched.added_permission {
+      line.push_str(", +REQUEST_INSTALL_PACKAGES");
+   }
+   if patched.renamed > 0 {
+      let _ = write!(line, ", {} value(s) renamed to {package}", patched.renamed);
+      if let Some(shown) = label {
+         let _ = write!(line, " / \"{shown}\"");
+      }
+   }
+   log(&line);
+   Ok(patched.data)
+}
+
 /// Patches base and the ABI split into one signed APK with the config splits'
 /// resources.
 ///
-/// It installs as `package` and, with `label`, shows under that name. The
-/// splits come in any order, told apart by their contents.
+/// It installs as `package` and, with `label`, shows under that name, and with
+/// `icon`, shows that image as its launcher icon. The splits come in any order,
+/// told apart by their contents.
 pub fn merge<'a>(
    apks: &'a mut [Vec<u8>],
    prepared: &'a Prepared,
    package: &PackageName,
    label: Option<&str>,
+   icon: Option<&Icon>,
    log: &mut dyn FnMut(&str),
 ) -> Result<Apk<'a>, Error> {
    let (mut base, mut abi, mut configs) = (None, None, Vec::new());
@@ -780,6 +817,25 @@ pub fn merge<'a>(
             .collect())
       })
       .collect::<Result<Vec<Vec<Entry<'_>>>, Error>>()?;
+   let mut icons = match icon {
+      Some(icon) => {
+         let splits = iter::once(&base_entries)
+            .chain(&config_entries)
+            .collect::<Vec<_>>();
+         icon::Plan::new(
+            icon,
+            &mut |name| {
+               splits
+                  .iter()
+                  .filter_map(|entries| entries.iter().find(|entry| entry.name == name))
+                  .map(|entry| entry.data().map(Cow::into_owned))
+                  .collect()
+            },
+            log,
+         )?
+      },
+      None => icon::Plan::default(),
+   };
    let mut names = base_entries
       .iter()
       .map(|entry| entry.name.clone())
@@ -789,22 +845,8 @@ pub fn merge<'a>(
    for entry in base_entries {
       match entry.name.as_str() {
          "AndroidManifest.xml" => {
-            let patched = manifest::patch(&entry.data()?, &package.0, label, prepared.gate)?;
-            let mut line = format!(
-               "manifest: removed {} split attribute(s), splits.required=false: {}",
-               patched.removed, patched.flipped
-            );
-            if patched.added_permission {
-               line.push_str(", +REQUEST_INSTALL_PACKAGES");
-            }
-            if patched.renamed > 0 {
-               let _ = write!(line, ", {} value(s) renamed to {package}", patched.renamed);
-               if let Some(shown) = label {
-                  let _ = write!(line, " / \"{shown}\"");
-               }
-            }
-            log(&line);
-            out.push(Entry::stored(entry.name, patched.data)?);
+            let patched = patch_manifest(&entry.data()?, package, label, prepared.gate, log)?;
+            out.push(Entry::stored(entry.name, patched)?);
          },
          "resources.arsc" => {
             let tables = config_entries
@@ -820,9 +862,10 @@ pub fn merge<'a>(
             ));
             out.push(Entry::stored(entry.name, merged)?);
          },
-         _ => out.push(entry),
+         _ => out.push(icons.redraw(entry)?),
       }
    }
+   out.extend(icons.asset()?);
    out.extend(
       abi_entries
          .into_iter()
@@ -831,13 +874,14 @@ pub fn merge<'a>(
    let mut added = 0;
    for entry in config_entries.into_iter().flatten() {
       if entry.name.starts_with("res/") && names.insert(entry.name.clone()) {
-         out.push(entry);
+         out.push(icons.redraw(entry)?);
          added += 1;
       }
    }
    log(&format!(
       "resources: added {added} file(s) from config splits"
    ));
+   icons.report(log);
 
    log("signing");
    signed(out)
@@ -934,6 +978,7 @@ pub fn merge_stream<'a, S: zip::Source + ?Sized>(
    prepared: &'a Prepared,
    package: &PackageName,
    label: Option<&str>,
+   icon: Option<&Icon>,
    log: &mut dyn FnMut(&str),
    emit: impl FnMut(MergePart<'a>) -> Result<(), Error>,
 ) -> Result<(), Error> {
@@ -961,6 +1006,31 @@ pub fn merge_stream<'a, S: zip::Source + ?Sized>(
       Some(names) => format!("plugins: {}", names.join(", ")),
    });
 
+   // The table comes after the icon files in zip order, so the files to draw
+   // are found before anything is emitted.
+   let mut icons = match icon {
+      Some(icon) => {
+         let splits = iter::once((base_idx, &base_records))
+            .chain(configs.iter().map(|(index, records)| (*index, records)))
+            .collect::<Vec<_>>();
+         icon::Plan::new(
+            icon,
+            &mut |name| {
+               splits
+                  .iter()
+                  .filter_map(|&(index, records)| {
+                     records
+                        .iter()
+                        .find(|record| record.name == name)
+                        .map(|record| record.contents(apks[index]))
+                  })
+                  .collect()
+            },
+            log,
+         )?
+      },
+      None => icon::Plan::default(),
+   };
    let mut stream = ApkStream::new(emit)?;
    let mut progress = Progress::default();
    let mut names = emit_base_split(
@@ -972,6 +1042,7 @@ pub fn merge_stream<'a, S: zip::Source + ?Sized>(
       prepared,
       package,
       label,
+      &mut icons,
       &mut progress,
       log,
    )?;
@@ -992,7 +1063,11 @@ pub fn merge_stream<'a, S: zip::Source + ?Sized>(
       let cfg_src = apks[*cfg_idx];
       for record in cfg_records {
          if record.name.starts_with("res/") && names.insert(record.name.clone()) {
-            stream.emit_copy(*cfg_idx, cfg_src, record)?;
+            if let Some(png) = icons.draw(&record.name)? {
+               stream.emit_entry(Entry::stored(record.name.clone(), png)?)?;
+            } else {
+               stream.emit_copy(*cfg_idx, cfg_src, record)?;
+            }
             added += 1;
          }
       }
@@ -1000,6 +1075,7 @@ pub fn merge_stream<'a, S: zip::Source + ?Sized>(
    log(&format!(
       "resources: added {added} file(s) from config splits"
    ));
+   icons.report(log);
 
    log("signing");
    stream.finish()
@@ -1018,6 +1094,7 @@ fn emit_base_split<'a, S, F>(
    prepared: &'a Prepared,
    package: &PackageName,
    label: Option<&str>,
+   icons: &mut icon::Plan<'_>,
    progress: &mut Progress,
    log: &mut dyn FnMut(&str),
 ) -> Result<HashSet<String>, Error>
@@ -1034,29 +1111,15 @@ where
    };
 
    for record in records {
-      if is_stale(&record.name) || record.name == FONT_RESOLVER {
+      if is_stale(&record.name) || GENERATED.contains(&record.name.as_str()) {
          continue;
       }
       names.insert(record.name.clone());
       match record.name.as_str() {
          "AndroidManifest.xml" => {
-            let data = record.contents(base_src)?;
-            let patched = manifest::patch(&data, &package.0, label, prepared.gate)?;
-            let mut line = format!(
-               "manifest: removed {} split attribute(s), splits.required=false: {}",
-               patched.removed, patched.flipped
-            );
-            if patched.added_permission {
-               line.push_str(", +REQUEST_INSTALL_PACKAGES");
-            }
-            if patched.renamed > 0 {
-               let _ = write!(line, ", {} value(s) renamed to {package}", patched.renamed);
-               if let Some(shown) = label {
-                  let _ = write!(line, " / \"{shown}\"");
-               }
-            }
-            log(&line);
-            stream.emit_entry(Entry::stored(record.name.clone(), patched.data)?)?;
+            let patched =
+               patch_manifest(&record.contents(base_src)?, package, label, prepared.gate, log)?;
+            stream.emit_entry(Entry::stored(record.name.clone(), patched)?)?;
          },
          "resources.arsc" => {
             let base_table = record.contents(base_src)?;
@@ -1097,11 +1160,17 @@ where
                stream.emit_copy(base_idx, base_src, record)?;
             }
          },
-         _ => stream.emit_copy(base_idx, base_src, record)?,
+         name => {
+            if let Some(png) = icons.draw(name)? {
+               stream.emit_entry(Entry::stored(record.name.clone(), png)?)?;
+            } else {
+               stream.emit_copy(base_idx, base_src, record)?;
+            }
+         },
       }
    }
 
-   if let Some(entry) = font.into_entry()? {
+   for entry in font.into_entry()?.into_iter().chain(icons.asset()?) {
       names.insert(entry.name.clone());
       stream.emit_entry(entry)?;
    }
@@ -1135,7 +1204,7 @@ where
 
    for record in records {
       if is_stale(&record.name)
-         || record.name == FONT_RESOLVER
+         || GENERATED.contains(&record.name.as_str())
          || !record.name.starts_with("lib/")
          || base_names.contains(&record.name)
       {
@@ -1213,5 +1282,101 @@ mod plugin_update_tests {
       let records = zip::read(&updated).unwrap();
       assert!(records.iter().any(|entry| entry.name == path));
       assert!(records.iter().all(|entry| entry.name != bundle));
+   }
+}
+
+#[cfg(test)]
+mod icon_tests {
+   use std::collections::HashMap;
+
+   use super::*;
+
+   fn crcs(apk: &[u8]) -> HashMap<String, u32> {
+      zip::read(apk)
+         .unwrap()
+         .into_iter()
+         .map(|record| (record.name, record.crc))
+         .collect()
+   }
+
+   /// `PHOENIX_SPLITS=<splits dir> cargo test -p patcher -- --ignored`
+   #[test]
+   #[ignore = "needs Discord's splits"]
+   fn both_merges_draw_the_same_icon_files() {
+      let dir = std::env::var("PHOENIX_SPLITS").unwrap();
+      let apks = std::fs::read_dir(dir)
+         .unwrap()
+         .map(|entry| entry.unwrap().path())
+         .filter(|path| path.extension().is_some_and(|ext| ext == "apk"))
+         .map(|path| std::fs::read(path).unwrap())
+         .collect::<Vec<_>>();
+      let mut png = Vec::new();
+      let mut encoder = png::Encoder::new(&mut png, 3, 2);
+      encoder.set_color(png::ColorType::Rgba);
+      let mut writer = encoder.write_header().unwrap();
+      writer.write_image_data(&[200; 24]).unwrap();
+      writer.finish().unwrap();
+      let icon = Icon::from_png(png).unwrap();
+      let prepared = Payload::default().prepare().unwrap();
+      let package = PackageName::default();
+      let merged = |icon| {
+         merge(
+            &mut apks.clone(),
+            &prepared,
+            &package,
+            None,
+            icon,
+            &mut |line| {
+               println!("{line}");
+            },
+         )
+         .unwrap()
+         .into_parts()
+         .concat()
+      };
+      let (drawn, plain) = (merged(Some(&icon)), merged(None));
+
+      let sources = apks.iter().map(Vec::as_slice).collect::<Vec<_>>();
+      let mut streamed = Vec::new();
+      merge_stream(
+         &sources,
+         &prepared,
+         &package,
+         None,
+         Some(&icon),
+         &mut |_| {},
+         |part| {
+            match part {
+               MergePart::Copy { source, range } => {
+                  streamed.extend_from_slice(&sources[source][range]);
+               },
+               MergePart::Bytes(bytes) => streamed.extend_from_slice(&bytes),
+            }
+            Ok(())
+         },
+      )
+      .unwrap();
+      assert_eq!(drawn, streamed);
+
+      let before = crcs(&plain);
+      let mut changed = Vec::new();
+      for record in zip::read(&drawn).unwrap() {
+         if before.get(&record.name) == Some(&record.crc) || record.name == ICON {
+            continue;
+         }
+         let data = record.entry(&drawn).data().unwrap().into_owned();
+         let info = png::Decoder::new(std::io::Cursor::new(data))
+            .read_info()
+            .unwrap()
+            .info()
+            .size();
+         assert_eq!(info.0, info.1, "{}", record.name);
+         println!("{} {}x{}", record.name, info.0, info.1);
+         changed.push(record.name);
+      }
+      assert_ne!(changed.len(), 0);
+      let after = crcs(&drawn);
+      assert!(after.contains_key(ICON));
+      assert_eq!(after.len(), before.len() + 1);
    }
 }
