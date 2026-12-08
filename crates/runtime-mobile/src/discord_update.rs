@@ -26,6 +26,7 @@ use std::{
 
 use patcher::{
    Gate,
+   Icon,
    LOADER,
    Library,
    PackageName,
@@ -327,6 +328,21 @@ fn installed() -> Result<Info, String> {
    patcher::manifest_info(map.bytes()).map_err(|err| err.to_string())
 }
 
+/// The icon the installed APK was patched with. One that can't be read leaves
+/// the update with Discord's own icon rather than stopping it.
+fn installed_icon() -> Option<Icon> {
+   let icon = crate::host::base_apk()
+      .map_err(|err| err.to_string())
+      .and_then(|base| {
+         let map = crate::host::Map::open(&base).map_err(|err| format!("{base}: {err}"))?;
+         patcher::icon(map.bytes()).map_err(|err| err.to_string())
+      });
+   icon.unwrap_or_else(|err| {
+      log::warn!("discord update: the installed icon is unreadable, so Discord's stays: {err}");
+      None
+   })
+}
+
 /// Starts the update the page offers, unless one runs. One already handed to
 /// the installer opens it again.
 pub fn start() {
@@ -461,6 +477,8 @@ fn update(build: &Build) -> Result<(), String> {
       .parse::<PackageName>()
       .map_err(|err| err.to_string())?;
 
+   let icon = installed_icon();
+
    progress.at += 1;
    set(State::Running(build.clone(), progress.clone()));
    let apk = patcher::merge(
@@ -468,7 +486,7 @@ fn update(build: &Build) -> Result<(), String> {
       &prepared,
       &package,
       installed.label.as_deref(),
-      None,
+      icon.as_ref(),
       &mut |line| log::info!("discord update: {line}"),
    )
    .map_err(|err| err.to_string())?;

@@ -191,6 +191,15 @@ pub fn signed_by_sunbird(apk: &[u8]) -> Result<bool, Error> {
    sign::by_phoenix(apk)
 }
 
+/// The launcher icon `apk` was merged with, so an update can draw it again.
+pub fn icon(apk: &[u8]) -> Result<Option<Icon>, Error> {
+   zip::read(apk)?
+      .into_iter()
+      .find(|record| record.name == ICON)
+      .map(|record| Icon::from_png(record.entry(apk).data()?.into_owned()))
+      .transpose()
+}
+
 /// The loader's name in the APK.
 pub const LOADER: &str = host::INJECTED;
 
@@ -1377,6 +1386,8 @@ mod icon_tests {
       assert_ne!(changed.len(), 0);
       let after = crcs(&drawn);
       assert!(after.contains_key(ICON));
+      assert!(super::icon(&drawn).unwrap().is_some());
+      assert!(super::icon(&plain).unwrap().is_none());
       assert_eq!(after.len(), before.len() + 1);
    }
 }
