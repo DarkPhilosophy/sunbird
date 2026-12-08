@@ -468,6 +468,7 @@ fn update(build: &Build) -> Result<(), String> {
       &prepared,
       &package,
       installed.label.as_deref(),
+      None,
       &mut |line| log::info!("discord update: {line}"),
    )
    .map_err(|err| err.to_string())?;

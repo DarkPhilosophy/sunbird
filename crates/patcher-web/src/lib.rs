@@ -23,6 +23,7 @@ use patcher::{
    Error,
    Frida,
    Gate,
+   Icon,
    Library,
    MergePart,
    PackageName,
@@ -63,6 +64,7 @@ pub struct Build {
    scripts:   Vec<(String, String)>,
    frida:     Option<Frida>,
    gate:      Gate,
+   icon:      Option<Icon>,
    prepared:  Option<Prepared>,
 }
 
@@ -135,6 +137,13 @@ impl Build {
       Ok(())
    }
 
+   /// A PNG to show as the launcher icon instead of Discord's.
+   #[wasm_bindgen(js_name = setIcon)]
+   pub fn set_icon(&mut self, png: Vec<u8>) -> Result<(), JsError> {
+      self.icon = Some(Icon::from_png(png)?);
+      Ok(())
+   }
+
    /// Patches and merges the splits into one signed APK. `log` gets each
    /// step. The returned views stay valid until the next call into wasm.
    #[expect(
@@ -157,6 +166,7 @@ impl Build {
          prepared,
          &package,
          label.as_deref(),
+         self.icon.as_ref(),
          &mut log,
       )?;
       Ok(apk
@@ -206,6 +216,7 @@ impl Build {
          &prepared,
          &package,
          label.as_deref(),
+         self.icon.as_ref(),
          &mut log,
          |part| {
             match part {
