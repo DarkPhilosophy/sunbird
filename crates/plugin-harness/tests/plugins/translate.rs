@@ -138,6 +138,18 @@ scenario!(translates_new_messages_in_listed_channels, |app| {
    assert_eq!(under(app, 901), Vec::<String>::new());
 });
 
+scenario!(translates_new_messages_in_every_channel, |app| {
+   google(app, "hello", "es");
+   app.setting("everywhere").switch(true);
+
+   app.gateway(
+      Event::MessageCreate,
+      &Message::new(902).in_channel(7).saying("hola"),
+   );
+
+   assert_eq!(under(app, 902), ["hello (Spanish)"]);
+});
+
 scenario!(stays_quiet_when_a_listed_channel_fails, |app| {
    app.web(TRANSLATE, 500, &());
    app.setting("channels").text("6");

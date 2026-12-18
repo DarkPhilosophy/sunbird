@@ -58,6 +58,13 @@ struct Options {
    )]
    channels:   String,
    #[setting(
+      key = "everywhere",
+      title = "Every channel",
+      description = "Translate new messages in every channel, not only the ones listed",
+      default = false
+   )]
+   everywhere: bool,
+   #[setting(
       key = "target",
       title = "Target language",
       description = "Language code to translate into, like en or de",
@@ -394,11 +401,12 @@ impl Plugin for Translate {
          return;
       };
       let options = Options::load();
-      let enabled = options
-         .channels
-         .split(',')
-         .filter_map(|part| part.trim().parse::<u64>().ok())
-         .any(|id| id == channel);
+      let enabled = options.everywhere
+         || options
+            .channels
+            .split(',')
+            .filter_map(|part| part.trim().parse::<u64>().ok())
+            .any(|id| id == channel);
       if !enabled {
          return;
       }
