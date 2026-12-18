@@ -197,3 +197,29 @@ scenario!(uses_google_for_kagi_without_a_token, |app| {
 
    assert_eq!(under(app, 900), ["hello (Spanish)"]);
 });
+
+scenario!(leaves_new_messages_when_kagi_has_no_token, |app| {
+   app.setting("service").pick("kagi");
+   app.setting("everywhere").switch(true);
+   google(app, "hello", "es");
+
+   app.gateway(
+      Event::MessageCreate,
+      &Message::new(903).in_channel(7).saying("hola"),
+   );
+
+   assert_eq!(under(app, 903), Vec::<String>::new());
+});
+
+scenario!(leaves_new_messages_once_kagi_runs_out_of_quota, |app| {
+   kagi(app, 429);
+   google(app, "hello", "es");
+   app.setting("channels").text("6");
+
+   app.gateway(
+      Event::MessageCreate,
+      &Message::new(904).in_channel(6).saying("hola"),
+   );
+
+   assert_eq!(under(app, 904), Vec::<String>::new());
+});
