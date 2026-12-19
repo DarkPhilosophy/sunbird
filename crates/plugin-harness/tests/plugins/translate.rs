@@ -3,6 +3,7 @@ use plugin_harness::{
    App,
    Channel,
    Event,
+   Host,
    Message,
    Server,
    scenario,
@@ -123,8 +124,20 @@ scenario!(says_already_in_a_regional_variant_of_the_target, |app| {
    assert_eq!(under(app, 900), ["Already in Spanish"]);
 });
 
-/// Presses `label` in the menu on `channel`.
+/// Whether the client has menus on servers and channels; phones list them in
+/// the settings instead.
+fn has_menus(app: &App) -> bool {
+   !matches!(app.host(), Host::Android | Host::Ios)
+}
+
+/// Presses `label` in the menu on `channel`, or on a phone edits the
+/// Channels setting the way that row does.
 fn on_channel(app: &App, label: &str, channel: Channel) {
+   if !has_menus(app) {
+      let list = if label == STOP { String::new() } else { channel.id().to_string() };
+      app.setting("channels").text(&list);
+      return;
+   }
    let rows = app.channel_actions();
    let row = rows
       .iter()
@@ -134,8 +147,14 @@ fn on_channel(app: &App, label: &str, channel: Channel) {
    row.press(channel);
 }
 
-/// Presses `label` in the menu on `server`.
+/// Presses `label` in the menu on `server`, or on a phone edits the Servers
+/// setting the way that row does.
 fn on_server(app: &App, label: &str, server: Server) {
+   if !has_menus(app) {
+      let list = if label == STOP { String::new() } else { server.id().to_string() };
+      app.setting("servers").text(&list);
+      return;
+   }
    let rows = app.server_actions();
    let row = rows
       .iter()
@@ -308,4 +327,36 @@ scenario!(leaves_new_messages_once_kagi_runs_out_of_quota, |app| {
    );
 
    assert_eq!(under(app, 904), Vec::<String>::new());
+});
+
+// The menus and the Channels setting edit one list: a channel picked from its
+// menu stops when the setting is cleared, and a typed one shows Stop.
+scenario!(menus_and_the_setting_edit_the_same_list, |app| {
+   google(app, "hello", "es");
+   let server = app.server();
+   let menu = server.channel();
+   let typed = server.channel();
+   on_channel(app, TRANSLATE_NEW, menu);
+   app.setting("channels").text(&typed.id().to_string());
+   if has_menus(app) {
+      assert!(
+         app.channel_actions()
+            .iter()
+            .any(|row| row.label() == STOP && row.shown_on(typed)),
+         "a typed channel offers to stop"
+      );
+   }
+
+   for (id, channel) in [(907, menu), (908, typed)] {
+      app.gateway(
+         Event::MessageCreate,
+         &Message::new(id)
+            .in_server(server)
+            .in_channel(channel.id())
+            .saying("hola"),
+      );
+   }
+
+   assert_eq!(under(app, 907), Vec::<String>::new(), "the setting replaced the list");
+   assert_eq!(under(app, 908), ["hello (Spanish)"]);
 });

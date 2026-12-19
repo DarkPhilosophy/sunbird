@@ -61,6 +61,23 @@ enum Service {
 #[derive(sunbird_sdk::Settings)]
 struct Options {
    #[setting(
+      key = "channels",
+      title = "Channels",
+      description = "Channel IDs whose new messages are translated, separated by commas. On \
+                     desktop, Translate new messages in a channel's menu adds it here",
+      default = ""
+   )]
+   channels:   String,
+   #[setting(
+      key = "servers",
+      title = "Servers",
+      description = "Server IDs whose new messages are translated in every channel, separated by \
+                     commas. On desktop, Translate new messages in a server's menu adds it here. \
+                     A few are translated at a time, and the rest of a busy server's are skipped",
+      default = ""
+   )]
+   servers:    String,
+   #[setting(
       key = "target",
       title = "Target language",
       description = "Language code to translate into, like en or de",
@@ -152,8 +169,8 @@ thread_local! {
    static MENUS: RefCell<Vec<Action>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Where the servers and channels picked from their menus are kept, and the
-/// settings that held them typed in before.
+/// The settings listing the servers and channels whose new messages are
+/// translated. Their menus edit the same lists.
 const SERVERS: &str = "servers";
 const CHANNELS: &str = "channels";
 
@@ -163,23 +180,14 @@ const DROP_SERVER: u32 = 11;
 const ADD_CHANNEL: u32 = 12;
 const DROP_CHANNEL: u32 = 13;
 
-/// The IDs picked under `key`. Before any was picked from a menu, the IDs
-/// typed into the setting of that name, which then move to storage.
+/// The IDs listed in setting `key`.
 fn chosen(key: &str) -> Vec<u64> {
-   let text = match storage::get(key) {
-      Some(json) => json.trim().trim_matches('"').to_owned(),
-      None => {
-         let typed = match settings::get(key) {
-            settings::Value::Text(text) => text,
-            _ => String::new(),
-         };
-         if !typed.trim().is_empty() {
-            keep_chosen(key, &ids(&typed));
-         }
-         typed
-      },
-   };
-   ids(&text)
+   let options = Options::load();
+   ids(if key == SERVERS {
+      &options.servers
+   } else {
+      &options.channels
+   })
 }
 
 fn ids(list: &str) -> Vec<u64> {
@@ -189,23 +197,35 @@ fn ids(list: &str) -> Vec<u64> {
       .collect()
 }
 
-fn keep_chosen(key: &str, ids: &[u64]) -> bool {
+fn keep_chosen(key: &str, ids: &[u64]) {
    let list = ids.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
-   let saved = storage::set(key, &format!("\"{list}\"")).is_ok();
-   if !saved {
-      write(Level::Warn, &format!("saving the {key} to translate failed"));
-   }
-   saved
+   settings::set(key, &settings::Value::Text(list));
 }
 
-/// Adds `id` to the list under `key`, or takes it off.
-fn pick(key: &str, id: u64, on: bool) -> bool {
+/// Adds `id` to setting `key`'s list, or takes it off.
+fn pick(key: &str, id: u64, on: bool) {
    let mut list = chosen(key);
    list.retain(|known| *known != id);
    if on {
       list.push(id);
    }
-   keep_chosen(key, &list)
+   keep_chosen(key, &list);
+}
+
+/// Moves IDs an earlier build kept in storage from the menus into their
+/// setting.
+fn adopt_stored(key: &str) {
+   let Some(json) = storage::get(key) else {
+      return;
+   };
+   let mut list = chosen(key);
+   for id in ids(json.trim().trim_matches('"')) {
+      if !list.contains(&id) {
+         list.push(id);
+      }
+   }
+   keep_chosen(key, &list);
+   storage::delete(key);
 }
 
 fn menu_row(tag: u32, target: MenuTarget, label: &str) -> Option<Action> {
@@ -484,9 +504,13 @@ struct Translate;
    description: "Translates messages from the message menu, or every message in selected servers and channels, using Kagi or Google",
    version: "0.3.2",
    author: "amaanq",
+   // The first loader with settings.set, which the menus write through.
+   min_sunbird: "2026.12.19.1820",
 )]
 impl Plugin for Translate {
    async fn init() -> Result<(), String> {
+      adopt_stored(SERVERS);
+      adopt_stored(CHANNELS);
       let subscription = subscribe(0, Event::MessageCreate.name(), Filter {
          channel: None,
          guild:   None,
@@ -509,9 +533,17 @@ impl Plugin for Translate {
       MENUS.set(
          [
             (ADD_SERVER, MenuTarget::Guild, "Translate new messages"),
-            (DROP_SERVER, MenuTarget::Guild, "Stop translating new messages"),
+            (
+               DROP_SERVER,
+               MenuTarget::Guild,
+               "Stop translating new messages",
+            ),
             (ADD_CHANNEL, MenuTarget::Channel, "Translate new messages"),
-            (DROP_CHANNEL, MenuTarget::Channel, "Stop translating new messages"),
+            (
+               DROP_CHANNEL,
+               MenuTarget::Channel,
+               "Stop translating new messages",
+            ),
          ]
          .into_iter()
          .filter_map(|(tag, target, label)| menu_row(tag, target, label))
@@ -534,15 +566,18 @@ impl Plugin for Translate {
       let (key, on, done) = match tag {
          ADD_SERVER => (SERVERS, true, "New messages in this server are translated"),
          DROP_SERVER => (SERVERS, false, "Stopped translating this server"),
-         ADD_CHANNEL => (CHANNELS, true, "New messages in this channel are translated"),
+         ADD_CHANNEL => {
+            (
+               CHANNELS,
+               true,
+               "New messages in this channel are translated",
+            )
+         },
          DROP_CHANNEL => (CHANNELS, false, "Stopped translating this channel"),
          _ => return,
       };
-      if pick(key, id, on) {
-         toast(done);
-      } else {
-         toast("Could not save that, try again");
-      }
+      pick(key, id, on);
+      toast(done);
    }
 
    async fn gateway_event(_tag: u32, payload: &Payload) {

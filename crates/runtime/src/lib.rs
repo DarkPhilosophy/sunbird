@@ -1010,6 +1010,20 @@ fn save_choices() {
    }
 }
 
+/// Saves a setting a plugin changed and shows it, off the plugin's thread,
+/// which must not wait on the engine.
+pub(crate) fn settings_changed_by_plugin() {
+   let spawned = std::thread::Builder::new()
+      .name("sunbird-settings".to_owned())
+      .spawn(|| {
+         save_choices();
+         refresh_settings();
+      });
+   if let Err(err) = spawned {
+      log::warn!("a plugin's setting is not saved: {err}");
+   }
+}
+
 /// Runs `code` in the plugin runtime's global scope and logs it with its
 /// result.
 pub fn evaluate(code: &str) {
