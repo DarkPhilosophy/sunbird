@@ -56,19 +56,19 @@ struct Options {
    #[setting(
       key = "channels",
       title = "Channels",
-      description = "Channel IDs to translate, separated by commas",
+      description = "Channel IDs whose new messages are translated, separated by commas",
       default = ""
    )]
    channels:   String,
    #[setting(
-      key = "everywhere",
-      title = "Every channel",
-      description = "Translate new messages in every channel, not only the ones listed. Busy \
-                     channels outside the list are translated a few messages at a time, and the \
-                     rest are skipped",
-      default = false
+      key = "servers",
+      title = "Servers",
+      description = "Server IDs whose new messages are translated in every channel, separated by \
+                     commas. A few are translated at a time, and the rest of a busy server's are \
+                     skipped",
+      default = ""
    )]
-   everywhere: bool,
+   servers:    String,
    #[setting(
       key = "target",
       title = "Target language",
@@ -96,8 +96,9 @@ struct Options {
 
 const GOOGLE_KEY: &str = "AIzaSyDLEeFI5OtFBwYBIoK_jj5m32rZK5CkCXA";
 const MAX_NOTES: usize = 512;
-/// New messages outside the listed channels translated at once. The rest are
-/// skipped, so a busy server never holds the callbacks listed channels need.
+/// New messages from listed servers outside the listed channels translated at
+/// once. The rest are skipped, so a busy server never holds the callbacks
+/// listed channels need.
 const MAX_UNLISTED: usize = 4;
 
 #[derive(sunbird_sdk::FromJson)]
@@ -159,8 +160,8 @@ thread_local! {
    static UNLISTED: Cell<usize> = const { Cell::new(0) };
 }
 
-/// A translation of a new message outside the listed channels, counted while
-/// it runs.
+/// A translation of a new message from a listed server outside the listed
+/// channels, counted while it runs.
 struct Unlisted;
 
 impl Unlisted {
@@ -178,6 +179,14 @@ impl Drop for Unlisted {
    fn drop(&mut self) {
       UNLISTED.with(|running| running.set(running.get().saturating_sub(1)));
    }
+}
+
+/// Whether `id` is among the comma-separated IDs in `list`.
+fn lists(list: &str, id: u64) -> bool {
+   list
+      .split(',')
+      .filter_map(|part| part.trim().parse::<u64>().ok())
+      .any(|listed| listed == id)
 }
 
 fn base_language(code: &str) -> String {
@@ -410,7 +419,7 @@ struct Translate;
 #[sunbird_sdk::plugin(
    settings: Options,
    grants: [gateway, http],
-   description: "Translates messages from the message menu, or every message in selected channels, using Kagi or Google",
+   description: "Translates messages from the message menu, or every message in selected servers and channels, using Kagi or Google",
    version: "0.3.2",
    author: "amaanq",
 )]
@@ -449,12 +458,12 @@ impl Plugin for Translate {
          return;
       };
       let options = Options::load();
-      let listed = options
-         .channels
-         .split(',')
-         .filter_map(|part| part.trim().parse::<u64>().ok())
-         .any(|id| id == channel);
-      if !listed && !options.everywhere {
+      let listed = lists(&options.channels, channel);
+      if !listed
+         && !message
+            .guild()
+            .is_some_and(|guild| lists(&options.servers, guild))
+      {
          return;
       }
       let running = if listed {

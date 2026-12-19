@@ -138,16 +138,34 @@ scenario!(translates_new_messages_in_listed_channels, |app| {
    assert_eq!(under(app, 901), Vec::<String>::new());
 });
 
-scenario!(translates_new_messages_in_every_channel, |app| {
+scenario!(translates_new_messages_in_listed_servers, |app| {
    google(app, "hello", "es");
-   app.setting("everywhere").switch(true);
+   let listed = app.server();
+   let other = app.server();
+   app.setting("servers").text(&format!("1, {}", listed.id()));
 
    app.gateway(
       Event::MessageCreate,
-      &Message::new(902).in_channel(7).saying("hola"),
+      &Message::new(902)
+         .in_server(listed)
+         .in_channel(7)
+         .saying("hola"),
+   );
+   app.gateway(
+      Event::MessageCreate,
+      &Message::new(905)
+         .in_server(other)
+         .in_channel(8)
+         .saying("hola"),
+   );
+   app.gateway(
+      Event::MessageCreate,
+      &Message::new(906).in_channel(9).saying("hola"),
    );
 
    assert_eq!(under(app, 902), ["hello (Spanish)"]);
+   assert_eq!(under(app, 905), Vec::<String>::new());
+   assert_eq!(under(app, 906), Vec::<String>::new());
 });
 
 scenario!(stays_quiet_when_a_listed_channel_fails, |app| {
@@ -200,12 +218,16 @@ scenario!(uses_google_for_kagi_without_a_token, |app| {
 
 scenario!(leaves_new_messages_when_kagi_has_no_token, |app| {
    app.setting("service").pick("kagi");
-   app.setting("everywhere").switch(true);
+   let server = app.server();
+   app.setting("servers").text(&server.id().to_string());
    google(app, "hello", "es");
 
    app.gateway(
       Event::MessageCreate,
-      &Message::new(903).in_channel(7).saying("hola"),
+      &Message::new(903)
+         .in_server(server)
+         .in_channel(7)
+         .saying("hola"),
    );
 
    assert_eq!(under(app, 903), Vec::<String>::new());
