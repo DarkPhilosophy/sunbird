@@ -589,7 +589,10 @@ impl settings::Host for Guest {
             | settings::Kind::Select(_),
             settings::Value::Text(text),
          ) => Chosen::Text(text),
-         (settings::Kind::Number(_), settings::Value::Number(number)) => Chosen::Number(number),
+         // `plugins.json` can't hold NaN or an infinity.
+         (settings::Kind::Number(_), settings::Value::Number(number)) if number.is_finite() => {
+            Chosen::Number(number)
+         },
          _ => return,
       };
       lock(&self.plugin.chosen).insert(key, chosen);

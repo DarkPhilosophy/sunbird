@@ -23,7 +23,6 @@ use sunbird::plugin::{
       write,
    },
    settings,
-   storage,
    ui::{
       Action,
       Choice as UiChoice,
@@ -210,22 +209,6 @@ fn pick(key: &str, id: u64, on: bool) {
       list.push(id);
    }
    keep_chosen(key, &list);
-}
-
-/// Moves IDs an earlier build kept in storage from the menus into their
-/// setting.
-fn adopt_stored(key: &str) {
-   let Some(json) = storage::get(key) else {
-      return;
-   };
-   let mut list = chosen(key);
-   for id in ids(json.trim().trim_matches('"')) {
-      if !list.contains(&id) {
-         list.push(id);
-      }
-   }
-   keep_chosen(key, &list);
-   storage::delete(key);
 }
 
 fn menu_row(tag: u32, target: MenuTarget, label: &str) -> Option<Action> {
@@ -509,8 +492,6 @@ struct Translate;
 )]
 impl Plugin for Translate {
    async fn init() -> Result<(), String> {
-      adopt_stored(SERVERS);
-      adopt_stored(CHANNELS);
       let subscription = subscribe(0, Event::MessageCreate.name(), Filter {
          channel: None,
          guild:   None,
