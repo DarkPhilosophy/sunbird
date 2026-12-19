@@ -1,8 +1,10 @@
 use phoenix_runtime::Decoration;
 use plugin_harness::{
    App,
+   Channel,
    Event,
    Message,
+   Server,
    scenario,
 };
 use serde::Serialize;
@@ -121,60 +123,117 @@ scenario!(says_already_in_a_regional_variant_of_the_target, |app| {
    assert_eq!(under(app, 900), ["Already in Spanish"]);
 });
 
-scenario!(translates_new_messages_in_listed_channels, |app| {
+/// Presses `label` in the menu on `channel`.
+fn on_channel(app: &App, label: &str, channel: Channel) {
+   let rows = app.channel_actions();
+   let row = rows
+      .iter()
+      .find(|row| row.label() == label)
+      .unwrap_or_else(|| panic!("no channel menu row {label}"));
+   assert!(row.shown_on(channel), "{label} shows on the channel");
+   row.press(channel);
+}
+
+/// Presses `label` in the menu on `server`.
+fn on_server(app: &App, label: &str, server: Server) {
+   let rows = app.server_actions();
+   let row = rows
+      .iter()
+      .find(|row| row.label() == label)
+      .unwrap_or_else(|| panic!("no server menu row {label}"));
+   assert!(row.shown_on(server), "{label} shows on the server");
+   row.press(server);
+}
+
+const TRANSLATE_NEW: &str = "Translate new messages";
+const STOP: &str = "Stop translating new messages";
+
+scenario!(translates_new_messages_in_channels_picked_from_their_menu, |app| {
    google(app, "hello", "es");
-   app.setting("channels").text("5, 6");
+   let server = app.server();
+   let picked = server.channel();
+   let other = server.channel();
+   on_channel(app, TRANSLATE_NEW, picked);
 
    app.gateway(
       Event::MessageCreate,
-      &Message::new(900).in_channel(6).saying("hola"),
+      &Message::new(900)
+         .in_server(server)
+         .in_channel(picked.id())
+         .saying("hola"),
    );
    app.gateway(
       Event::MessageCreate,
-      &Message::new(901).in_channel(7).saying("hola"),
+      &Message::new(901)
+         .in_server(server)
+         .in_channel(other.id())
+         .saying("hola"),
    );
 
    assert_eq!(under(app, 900), ["hello (Spanish)"]);
    assert_eq!(under(app, 901), Vec::<String>::new());
 });
 
-scenario!(translates_new_messages_in_listed_servers, |app| {
+scenario!(translates_new_messages_in_servers_picked_from_their_menu, |app| {
    google(app, "hello", "es");
-   let listed = app.server();
+   let picked = app.server();
    let other = app.server();
-   app.setting("servers").text(&format!("1, {}", listed.id()));
+   on_server(app, TRANSLATE_NEW, picked);
 
    app.gateway(
       Event::MessageCreate,
       &Message::new(902)
-         .in_server(listed)
-         .in_channel(7)
+         .in_server(picked)
+         .in_channel(picked.channel().id())
          .saying("hola"),
    );
    app.gateway(
       Event::MessageCreate,
       &Message::new(905)
          .in_server(other)
-         .in_channel(8)
+         .in_channel(other.channel().id())
          .saying("hola"),
-   );
-   app.gateway(
-      Event::MessageCreate,
-      &Message::new(906).in_channel(9).saying("hola"),
    );
 
    assert_eq!(under(app, 902), ["hello (Spanish)"]);
    assert_eq!(under(app, 905), Vec::<String>::new());
+});
+
+scenario!(stops_translating_a_server_taken_off_from_its_menu, |app| {
+   google(app, "hello", "es");
+   let server = app.server();
+   on_server(app, TRANSLATE_NEW, server);
+   assert!(
+      app.server_actions()
+         .iter()
+         .all(|row| row.label() != TRANSLATE_NEW || !row.shown_on(server)),
+      "a picked server offers only to stop"
+   );
+
+   on_server(app, STOP, server);
+   app.gateway(
+      Event::MessageCreate,
+      &Message::new(906)
+         .in_server(server)
+         .in_channel(server.channel().id())
+         .saying("hola"),
+   );
+
    assert_eq!(under(app, 906), Vec::<String>::new());
 });
 
-scenario!(stays_quiet_when_a_listed_channel_fails, |app| {
+scenario!(stays_quiet_when_a_picked_channel_fails, |app| {
    app.web(TRANSLATE, 500, &());
-   app.setting("channels").text("6");
+   let server = app.server();
+   let channel = server.channel();
+   on_channel(app, TRANSLATE_NEW, channel);
 
    app.gateway(
       Event::MessageCreate,
-      &Message::new(900).in_channel(6).saying("hola"),
+      &Message::new(900)
+         .in_server(server)
+         .in_channel(channel.id())
+         .saying("hola"),
    );
 
    assert_eq!(under(app, 900), Vec::<String>::new());
@@ -219,14 +278,14 @@ scenario!(uses_google_for_kagi_without_a_token, |app| {
 scenario!(leaves_new_messages_when_kagi_has_no_token, |app| {
    app.setting("service").pick("kagi");
    let server = app.server();
-   app.setting("servers").text(&server.id().to_string());
+   on_server(app, TRANSLATE_NEW, server);
    google(app, "hello", "es");
 
    app.gateway(
       Event::MessageCreate,
       &Message::new(903)
          .in_server(server)
-         .in_channel(7)
+         .in_channel(server.channel().id())
          .saying("hola"),
    );
 
@@ -236,11 +295,16 @@ scenario!(leaves_new_messages_when_kagi_has_no_token, |app| {
 scenario!(leaves_new_messages_once_kagi_runs_out_of_quota, |app| {
    kagi(app, 429);
    google(app, "hello", "es");
-   app.setting("channels").text("6");
+   let server = app.server();
+   let channel = server.channel();
+   on_channel(app, TRANSLATE_NEW, channel);
 
    app.gateway(
       Event::MessageCreate,
-      &Message::new(904).in_channel(6).saying("hola"),
+      &Message::new(904)
+         .in_server(server)
+         .in_channel(channel.id())
+         .saying("hola"),
    );
 
    assert_eq!(under(app, 904), Vec::<String>::new());

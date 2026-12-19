@@ -22,15 +22,22 @@ use sunbird::plugin::{
       Level,
       write,
    },
+   settings,
+   storage,
    ui::{
       Action,
       Choice as UiChoice,
       Decorator,
+      MenuAction,
+      MenuTarget,
       MessageAction,
       Piece,
       Rendered,
+      UiError,
+      add_menu_action,
       add_message_action,
       decorate,
+      toast,
    },
 };
 use sunbird_sdk::{
@@ -53,22 +60,6 @@ enum Service {
 
 #[derive(sunbird_sdk::Settings)]
 struct Options {
-   #[setting(
-      key = "channels",
-      title = "Channels",
-      description = "Channel IDs whose new messages are translated, separated by commas",
-      default = ""
-   )]
-   channels:   String,
-   #[setting(
-      key = "servers",
-      title = "Servers",
-      description = "Server IDs whose new messages are translated in every channel, separated by \
-                     commas. A few are translated at a time, and the rest of a busy server's are \
-                     skipped",
-      default = ""
-   )]
-   servers:    String,
    #[setting(
       key = "target",
       title = "Target language",
@@ -158,6 +149,85 @@ thread_local! {
    static HOOKS: RefCell<Option<Subscription>> = const { RefCell::new(None) };
    static ACTION: RefCell<Option<Action>> = const { RefCell::new(None) };
    static UNLISTED: Cell<usize> = const { Cell::new(0) };
+   static MENUS: RefCell<Vec<Action>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Where the servers and channels picked from their menus are kept, and the
+/// settings that held them typed in before.
+const SERVERS: &str = "servers";
+const CHANNELS: &str = "channels";
+
+/// The menu rows that add or take off the server or channel they are on.
+const ADD_SERVER: u32 = 10;
+const DROP_SERVER: u32 = 11;
+const ADD_CHANNEL: u32 = 12;
+const DROP_CHANNEL: u32 = 13;
+
+/// The IDs picked under `key`. Before any was picked from a menu, the IDs
+/// typed into the setting of that name, which then move to storage.
+fn chosen(key: &str) -> Vec<u64> {
+   let text = match storage::get(key) {
+      Some(json) => json.trim().trim_matches('"').to_owned(),
+      None => {
+         let typed = match settings::get(key) {
+            settings::Value::Text(text) => text,
+            _ => String::new(),
+         };
+         if !typed.trim().is_empty() {
+            keep_chosen(key, &ids(&typed));
+         }
+         typed
+      },
+   };
+   ids(&text)
+}
+
+fn ids(list: &str) -> Vec<u64> {
+   list
+      .split(',')
+      .filter_map(|part| part.trim().parse::<u64>().ok())
+      .collect()
+}
+
+fn keep_chosen(key: &str, ids: &[u64]) -> bool {
+   let list = ids.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
+   let saved = storage::set(key, &format!("\"{list}\"")).is_ok();
+   if !saved {
+      write(Level::Warn, &format!("saving the {key} to translate failed"));
+   }
+   saved
+}
+
+/// Adds `id` to the list under `key`, or takes it off.
+fn pick(key: &str, id: u64, on: bool) -> bool {
+   let mut list = chosen(key);
+   list.retain(|known| *known != id);
+   if on {
+      list.push(id);
+   }
+   keep_chosen(key, &list)
+}
+
+fn menu_row(tag: u32, target: MenuTarget, label: &str) -> Option<Action> {
+   let action = MenuAction {
+      row:         UiChoice {
+         label:  label.to_owned(),
+         icon:   None,
+         danger: false,
+      },
+      priority:    0,
+      conditional: true,
+      children:    vec![],
+   };
+   match add_menu_action(tag, target, &action) {
+      Ok(row) => Some(row),
+      // Phones have no server or channel menu.
+      Err(UiError::NotOnThisPlatform) => None,
+      Err(err) => {
+         write(Level::Warn, &format!("no {label} row: {}", err.name()));
+         None
+      },
+   }
 }
 
 /// A translation of a new message from a listed server outside the listed
@@ -179,14 +249,6 @@ impl Drop for Unlisted {
    fn drop(&mut self) {
       UNLISTED.with(|running| running.set(running.get().saturating_sub(1)));
    }
-}
-
-/// Whether `id` is among the comma-separated IDs in `list`.
-fn lists(list: &str, id: u64) -> bool {
-   list
-      .split(',')
-      .filter_map(|part| part.trim().parse::<u64>().ok())
-      .any(|listed| listed == id)
 }
 
 fn base_language(code: &str) -> String {
@@ -444,7 +506,43 @@ impl Plugin for Translate {
       DECORATOR.set(Some(decorator));
       HOOKS.set(Some(subscription));
       ACTION.set(Some(action));
+      MENUS.set(
+         [
+            (ADD_SERVER, MenuTarget::Guild, "Translate new messages"),
+            (DROP_SERVER, MenuTarget::Guild, "Stop translating new messages"),
+            (ADD_CHANNEL, MenuTarget::Channel, "Translate new messages"),
+            (DROP_CHANNEL, MenuTarget::Channel, "Stop translating new messages"),
+         ]
+         .into_iter()
+         .filter_map(|(tag, target, label)| menu_row(tag, target, label))
+         .collect(),
+      );
       Ok(())
+   }
+
+   fn menu_action_visible(tag: u32, _target: MenuTarget, id: u64) -> bool {
+      match tag {
+         ADD_SERVER => !chosen(SERVERS).contains(&id),
+         DROP_SERVER => chosen(SERVERS).contains(&id),
+         ADD_CHANNEL => !chosen(CHANNELS).contains(&id),
+         DROP_CHANNEL => chosen(CHANNELS).contains(&id),
+         _ => false,
+      }
+   }
+
+   async fn menu_action(tag: u32, _child: Option<u32>, _target: MenuTarget, id: u64) {
+      let (key, on, done) = match tag {
+         ADD_SERVER => (SERVERS, true, "New messages in this server are translated"),
+         DROP_SERVER => (SERVERS, false, "Stopped translating this server"),
+         ADD_CHANNEL => (CHANNELS, true, "New messages in this channel are translated"),
+         DROP_CHANNEL => (CHANNELS, false, "Stopped translating this channel"),
+         _ => return,
+      };
+      if pick(key, id, on) {
+         toast(done);
+      } else {
+         toast("Could not save that, try again");
+      }
    }
 
    async fn gateway_event(_tag: u32, payload: &Payload) {
@@ -457,12 +555,11 @@ impl Plugin for Translate {
       let Some(channel) = message.channel() else {
          return;
       };
-      let options = Options::load();
-      let listed = lists(&options.channels, channel);
+      let listed = chosen(CHANNELS).contains(&channel);
       if !listed
          && !message
             .guild()
-            .is_some_and(|guild| lists(&options.servers, guild))
+            .is_some_and(|guild| chosen(SERVERS).contains(&guild))
       {
          return;
       }
@@ -470,6 +567,10 @@ impl Plugin for Translate {
          None
       } else {
          let Some(running) = Unlisted::start() else {
+            write(
+               Level::Warn,
+               &format!("skipped {id}: {MAX_UNLISTED} server messages are already translating"),
+            );
             return;
          };
          Some(running)
