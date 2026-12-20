@@ -161,6 +161,10 @@ enum Press {
    /// and its params: its switch, or option `option` of its select.
    ThemeParam(usize, usize, usize),
    PickTheme,
+   /// Picks the image to show as Discord's launcher icon, and goes back to
+   /// Discord's own. Both rebuild the installed APK, on Android only.
+   PickAppIcon,
+   RestoreAppIcon,
    ToggleStaff,
    ToggleRemoteShell,
    /// Switches between the stable and prerelease update channels.
@@ -434,6 +438,8 @@ pub fn start() {
    });
    #[cfg(target_os = "android")]
    thread::spawn(|| {
+      // Reads the APK here, so the General page finds it read.
+      crate::app_icon::installed();
       // Sunbird's banner first, since a banner replaces the one showing.
       phoenix_runtime::update::check_and_notify();
       crate::discord_update::check();

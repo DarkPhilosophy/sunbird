@@ -182,6 +182,14 @@ fn press(pressed: Press) {
       Press::Submit(field) => submit(field),
       Press::PickFile => crate::picker::pick(crate::settings::picked),
       Press::PickTheme => crate::picker::pick(crate::settings::picked_theme),
+      Press::PickAppIcon => {
+         #[cfg(target_os = "android")]
+         crate::app_icon::choose();
+      },
+      Press::RestoreAppIcon => {
+         #[cfg(target_os = "android")]
+         crate::app_icon::restore();
+      },
       Press::ExportList => export_list(),
       Press::ImportList => crate::picker::pick(import_list),
       Press::ToggleTheme(index) => toggle_theme(index),
