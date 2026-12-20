@@ -63,6 +63,7 @@ use phoenix_runtime::{
    WasmCompletions,
    WasmDecorator,
    WasmGifAction,
+   WasmMediaAction,
    WasmTab,
    account::FrontAccount,
    capabilities::{
@@ -111,6 +112,8 @@ struct State {
    host:     Host,
    /// Menu rows by the menu they sit in, with their labels.
    actions:  Vec<(MenuTarget, String, u64)>,
+   /// Buttons on message media, with their labels.
+   media:    Vec<(String, u64)>,
    /// The status each scripted Discord request gets, and the body when the
    /// test gave one.
    replies:  Vec<ScriptedReply>,
@@ -293,6 +296,7 @@ impl Recorder {
             kept:     BTreeSet::new(),
             host:     Host::Linux,
             actions:  Vec::new(),
+            media:    Vec::new(),
             replies:  Vec::new(),
             requests: Vec::new(),
             toasts:   Vec::new(),
@@ -379,6 +383,18 @@ impl Recorder {
             .iter()
             .filter(|(known, ..)| *known == menu)
             .map(|(_, label, id)| (*id, label.clone()))
+            .collect()
+      })
+   }
+
+   /// The ids of the media buttons labeled `label`, oldest first.
+   pub fn media_buttons(&self, label: &str) -> Vec<u64> {
+      self.with(|state| {
+         state
+            .media
+            .iter()
+            .filter(|(known, _)| known == label)
+            .map(|(_, id)| *id)
             .collect()
       })
    }
@@ -983,6 +999,12 @@ impl Platform for Recorder {
       self.free(&format!("gif action {}", action.id));
    }
 
+   fn media_action_removed(&self, action: &WasmMediaAction) {
+      record(format!("media_action_removed {action:?}"));
+      self.free(&format!("media action {}", action.id));
+      self.with(|state| state.media.retain(|(_, id)| *id != action.id));
+   }
+
    fn completions_removed(&self, id: u64) {
       record(format!("completions_removed {id:?}"));
       self.free(&format!("completions {id}"));
@@ -1226,6 +1248,13 @@ impl Platform for Recorder {
    fn gif_action_added(&self, action: &WasmGifAction) -> Result<(), UiRefusal> {
       self.asked(format!("gif_action_added {action:?}"), Host::desktop_ui)?;
       self.keep(format!("gif action {}", action.id));
+      Ok(())
+   }
+
+   fn media_action_added(&self, action: &WasmMediaAction) -> Result<(), UiRefusal> {
+      self.asked(format!("media_action_added {action:?}"), Host::desktop_ui)?;
+      self.keep(format!("media action {}", action.id));
+      self.with(|state| state.media.push((action.row.label.clone(), action.id)));
       Ok(())
    }
 

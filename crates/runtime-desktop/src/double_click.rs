@@ -145,6 +145,7 @@ pub fn active() -> bool {
    [&ACTIVE, &CLICKS, &WASM_ACTIVE, &WASM_CLICKS]
       .iter()
       .any(|flag| flag.load(Ordering::Acquire))
+      || crate::media_actions::active()
 }
 
 fn row_json(message: u64) -> String {
@@ -434,6 +435,11 @@ unsafe fn row_press(
    app: *mut u8,
 ) {
    let _ = std::panic::catch_unwind(|| {
+      // The buttons on a row's media answer in the bubble phase and learn
+      // their message from the row noted here.
+      if phase == modal::PHASE_CAPTURE && modal::hovered(hitbox, window) {
+         crate::media_actions::note_row(data as u64, event.cast_const().cast());
+      }
       // SAFETY: GPUI passes the live `MouseDownEvent`.
       let (count, button) = unsafe {
          (

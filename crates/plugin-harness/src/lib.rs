@@ -27,6 +27,7 @@ pub use app::{
    Draft,
    Event,
    Keys,
+   MediaButton,
    Message,
    Method,
    Panel,

@@ -1380,6 +1380,23 @@ impl App {
       }
    }
 
+   /// The one button labeled `label` among those the plugin put on the
+   /// media in messages, if it put one.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin added more than one with that label.
+   #[must_use]
+   pub fn media_button(&self, label: &str) -> Option<MediaButton<'_>> {
+      let found = RECORDER.media_buttons(label);
+      assert!(
+         found.len() <= 1,
+         "more than one media button labeled {label} as {}",
+         self.host
+      );
+      found.first().map(|&id| MediaButton { app: self, id })
+   }
+
    /// Turns the plugin off (`false`) or on (`true`).
    ///
    /// # Panics
@@ -2868,6 +2885,25 @@ impl Action<'_> {
    /// When the plugin is still running ten seconds later.
    pub fn press_row(&self, row: u32, message: &Message) {
       phoenix_runtime::wasm_action_press(self.id, Some(row), &message.json());
+      self.app.settle();
+   }
+}
+
+/// A button a plugin put on the media in messages.
+pub struct MediaButton<'app> {
+   app: &'app App,
+   id:  u64,
+}
+
+impl MediaButton<'_> {
+   /// Presses the button on the media of `message` and waits for the plugin
+   /// to finish with it.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin is still running ten seconds later.
+   pub fn press(&self, message: &Message) {
+      phoenix_runtime::wasm_media_press(self.id, &message.json());
       self.app.settle();
    }
 }
