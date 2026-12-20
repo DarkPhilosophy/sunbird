@@ -40,6 +40,8 @@ pub mod serde_layout;
 #[cfg(desktop_locators)]
 pub mod debug_layout;
 #[cfg(desktop_locators)]
+pub mod folds;
+#[cfg(desktop_locators)]
 pub mod folder_icon;
 #[cfg(desktop_locators)]
 pub mod elements;
@@ -77,6 +79,8 @@ pub mod media_viewer;
 pub mod message;
 #[cfg(desktop_locators)]
 pub mod message_fade;
+#[cfg(desktop_locators)]
+pub mod message_toolbar;
 #[cfg(desktop_locators)]
 pub mod modal;
 pub mod menu;
@@ -116,6 +120,8 @@ pub mod sticker;
 pub mod svg;
 #[cfg(desktop_locators)]
 pub mod stream;
+#[cfg(desktop_locators)]
+pub mod stream_source;
 #[cfg(desktop_locators)]
 pub mod user_link;
 #[cfg(desktop_locators)]
@@ -862,6 +868,32 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "go live controls",
+      families: DESKTOP,
+      run:      |ix| {
+         // Go Live is only wired up and tested on Windows so far.
+         if ix.isa != (crate::index::Isa::X86_64 { win64: true }) {
+            return Ok("Windows x86-64 only".to_owned());
+         }
+         stream_source::controls(ix).map(|found| format!("{found:x?}"))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "stream source",
+      families: DESKTOP,
+      run:      |ix| {
+         // Only the Windows shim exists so far.
+         if ix.isa != (crate::index::Isa::X86_64 { win64: true }) {
+            return Ok("Windows x86-64 only".to_owned());
+         }
+         stream_source::op(ix)
+            .and_then(|op| hookable(ix, op))
+            .map(|op| format!("op {op}"))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "voice controls",
       families: DESKTOP,
       run:      |ix| {
@@ -976,6 +1008,20 @@ pub const LOCATORS: &[Locator] = &[
          } else {
             Ok("unsupported desktop target".to_owned())
          }
+      },
+   },
+   #[cfg(x86_desktop)]
+   Locator {
+      name:     "server dropdown",
+      families: DESKTOP,
+      run:      |ix| {
+         on_profiles_target(ix, || {
+            let item = menu::message_context_menu(ix)?.layout.size;
+            let Some(items) = menu::target_menus(ix, item)?.guild?.items else {
+               return Ok("legacy server menu has no separate dropdown items".to_owned());
+            };
+            menu::server_dropdown(ix, items.new).map(|found| format!("{found:x?}"))
+         })
       },
    },
    #[cfg(desktop_locators)]
@@ -1818,6 +1864,25 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "bundled sounds",
+      families: DESKTOP,
+      run:      |ix| {
+         let Some(bundled) = sounds::bundled(ix)? else {
+            return Ok("names listed alone, no table to hook".to_owned());
+         };
+         let names = sounds::names(ix.image, &bundled).unwrap_or_default();
+         Ok(format!(
+            "lookup {}, {} at {:#x} ({} .. {})",
+            hookable(ix, bundled.lookup)?,
+            bundled.count,
+            bundled.table,
+            names.first().unwrap_or(&""),
+            names.last().unwrap_or(&"")
+         ))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "call idle",
       families: DESKTOP,
       run:      |ix| {
@@ -1990,6 +2055,36 @@ pub const LOCATORS: &[Locator] = &[
          on_profiles_target(ix, || media_viewer::hidden_cursor(ix).map(|tag| tag.to_string()))
       },
    },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "message folds",
+      families: DESKTOP,
+      run:      |ix| on_profiles_target(ix, || folds::folds(ix).map(|found| format!("{found:x?}"))),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "message toolbar",
+      families: DESKTOP,
+      run:      |ix| {
+         on_profiles_target(ix, || {
+            let header = header::message_header(ix)?;
+            message_toolbar::message_toolbar(ix, header.child_node)
+               .map(|found| format!("{found:x?}"))
+         })
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "media viewer opener",
+      families: DESKTOP,
+      run:      |ix| {
+         on_profiles_target(ix, || {
+            let found = media_viewer::opener(ix, &media_viewer::avatar_viewer(ix)?)?;
+            Ok(format!("{found:x?}"))
+         })
+      },
+   },
+
    #[cfg(desktop_locators)]
    Locator {
       name:     "media viewer zoom",

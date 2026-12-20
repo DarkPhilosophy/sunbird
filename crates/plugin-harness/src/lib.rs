@@ -9,6 +9,7 @@
 mod app;
 mod cache;
 mod discord;
+mod go_live;
 mod live;
 mod probe;
 mod recorder;
@@ -26,6 +27,7 @@ pub use app::{
    ChannelAction,
    Draft,
    Event,
+   Keys,
    MediaButton,
    Message,
    Method,
@@ -42,6 +44,7 @@ pub use app::{
    run_with_storage,
 };
 pub use discord::Device;
+pub use go_live::Stream;
 pub use live::Live;
 pub use phoenix_runtime::HeldKeys;
 pub use probe::{

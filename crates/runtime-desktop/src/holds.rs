@@ -24,12 +24,14 @@ use crate::{
       Timer,
    },
    composer,
+   custom_sounds::Clip,
    counts::{
       self,
       Count,
    },
    folder_icons,
    forward,
+   idle_timeout,
    reactions,
    roles,
    sidebar,
@@ -43,7 +45,7 @@ use crate::{
    user_link,
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Hold {
    HiddenCount(Count),
    CallIdleOff(Timer),
@@ -60,6 +62,8 @@ pub enum Hold {
    SuperReactions,
    QuickReactions(u8),
    SoundVolume(u8),
+   Sound(u16, Clip),
+   IdleTimeout(u16),
    HiddenGift,
    HiddenCalls,
    HiddenRow(composer::Row),
@@ -83,7 +87,7 @@ struct Held {
 
 impl Hold {
    /// What the hold patches, for a plugin whose hold this build lacks.
-   const fn what(self) -> &'static str {
+   const fn what(&self) -> &'static str {
       match self {
          Self::HiddenCount(_) => "request counts",
          Self::CallIdleOff(_) => "call idle timers",
@@ -99,6 +103,8 @@ impl Hold {
          Self::SuperReactions => "super reactions",
          Self::QuickReactions(_) => "quick reactions",
          Self::SoundVolume(_) => "sound volume",
+         Self::Sound(..) => "sounds",
+         Self::IdleTimeout(_) => "idle timeout",
          Self::HiddenGift => "gift button",
          Self::HiddenCalls => "DM call buttons",
          Self::HiddenRow(_) => "DM list rows",
@@ -149,7 +155,7 @@ pub fn missing(owner: &str) -> Vec<&'static str> {
    missing
 }
 
-fn note(owner: &str, hold: Hold, taken: bool) {
+fn note(owner: &str, hold: &Hold, taken: bool) {
    let what = hold.what();
    let mut missing = MISSING.lock().unwrap_or_else(PoisonError::into_inner);
    let at = missing
@@ -197,6 +203,8 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::Folders(_) => crate::folder_toggle::ready(),
       Hold::QuickReactions(_) => reactions::ready(),
       Hold::SoundVolume(_) => sound_volume::ready(),
+      Hold::Sound(..) => crate::custom_sounds::ready(),
+      Hold::IdleTimeout(_) => idle_timeout::ready(),
       Hold::HiddenGift => composer::hide_gift(true),
       Hold::Spotify(tweak) => spotify::acquire(tweak),
       Hold::SpotifyPremium => crate::discord::rewrites_responses(),
@@ -211,7 +219,7 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::HiddenRow(_) => composer::buttons::ids_hooked(),
       Hold::HiddenCount(_) | Hold::CallIdleOff(_) | Hold::NoF1 => true,
    };
-   note(owner, hold, taken);
+   note(owner, &hold, taken);
    if !taken {
       return None;
    }
@@ -283,6 +291,8 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::HiddenRow(_)
          | Hold::NoF1
          | Hold::SoundVolume(_)
+         | Hold::Sound(..)
+         | Hold::IdleTimeout(_)
          | Hold::HiddenCount(_)
          | Hold::CallIdleOff(_) => {},
       }
@@ -311,6 +321,15 @@ fn apply(held: &[Held]) {
    }));
    sound_volume::set(held.iter().filter_map(|entry| {
       if let Hold::SoundVolume(percent) = entry.hold { Some(percent) } else { None }
+   }));
+   crate::custom_sounds::set(held.iter().filter_map(|entry| {
+      match entry.hold {
+         Hold::Sound(index, ref clip) => Some((index, clip)),
+         _ => None,
+      }
+   }));
+   idle_timeout::set(held.iter().filter_map(|entry| {
+      if let Hold::IdleTimeout(minutes) = entry.hold { Some(minutes) } else { None }
    }));
    avatar_viewer::unlock(held.iter().any(|entry| entry.hold == Hold::AvatarViewer));
    crate::folder_column::enable(held.iter().any(|entry| entry.hold == Hold::FolderColumn));

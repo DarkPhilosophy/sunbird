@@ -444,7 +444,7 @@ pub fn fraction(f: f32) -> u64 {
 }
 
 /// `CursorStyle::PointingHand`.
-const CURSOR_POINTING_HAND: u8 = 5;
+pub const CURSOR_POINTING_HAND: u8 = 5;
 /// `Position::Absolute`.
 pub const POSITION_ABSOLUTE: u8 = 1;
 
@@ -1207,6 +1207,9 @@ pub fn alloc_or_oom_addr() -> Option<usize> {
    SYMBOLS.get().map(|sym| sym.alloc_or_oom as usize)
 }
 
+/// `node_style(&node) -> &mut StyleRefinement`.
+pub type NodeStyleFn = unsafe extern "C" fn(*const *mut c_void) -> *mut u8;
+
 /// A `Div`'s `StyleRefinement`, written through the decoded field offsets.
 pub struct Style {
    ptr:    *mut u8,
@@ -1220,6 +1223,30 @@ impl Style {
    /// `ptr` is a live `StyleRefinement` of `at.bytes` bytes.
    pub const unsafe fn at(ptr: *mut u8, at: &'static StyleOffsets) -> Self {
       Self { ptr, at }
+   }
+
+   /// The style of one of Discord's own nodes, which `getter` reads.
+   ///
+   /// # Safety
+   /// `getter` is the one `header::node_style` located and `node` a live
+   /// handle.
+   pub unsafe fn of_node(getter: NodeStyleFn, node: *mut c_void) -> Option<Self> {
+      let layout = layout()?;
+      // SAFETY: the getter Discord's own setters call on a live handle,
+      // returning its `StyleRefinement`, laid out as GPUI's.
+      let ptr = unsafe { getter(&raw const node) };
+      // SAFETY: `ptr` is that node's live `StyleRefinement`.
+      (!ptr.is_null()).then(|| unsafe { Self::at(ptr, &layout.style) })
+   }
+
+   /// A name loses a pixel as soon as it shrinks at all. Give its suffix
+   /// almost all the negative space, leaving the name and icons intact.
+   pub fn clip_name_suffix(&self) {
+      const NOWRAP: u8 = 1;
+      self.length(self.at.min_size[0], gpui_px(0.0));
+      self.float(self.at.flex_shrink, 1e9);
+      self.set(self.at.white_space, NOWRAP);
+      self.set(self.at.overflow_x, OVERFLOW_HIDDEN);
    }
 
    fn put<T>(&self, field: usize, value: T) {
@@ -1318,6 +1345,23 @@ impl Style {
          self.put(field, 0u64);
          self.put(field + 8, hsla);
          self.put(field + 0x18, [0u64; 6]);
+      }
+   }
+
+   /// `Some(Background::LinearGradient)` down from clear to `hsla`: tag `1`,
+   /// then the angle and two stops of a color and a share of the way, past the
+   /// unused solid color.
+   pub fn fade_background(&self, hsla: [f32; 4]) {
+      const DOWN: f32 = 180.0;
+      let field = self.at.background;
+      if field + 0x48 <= self.at.bytes {
+         let [h, s, l, _] = hsla;
+         self.put(field, 1u64);
+         self.put(field + 8, [0u64; 2]);
+         self.put(field + 0x18, DOWN);
+         self.put(field + 0x1C, [h, s, l, 0.0, 0.0]);
+         self.put(field + 0x30, [h, s, l, hsla[3], 1.0]);
+         self.put(field + 0x44, 0u32);
       }
    }
 }
@@ -2260,6 +2304,7 @@ pub fn wrap_with_accessories(
    message: u64,
    lines: &[Line],
    tint: Option<u32>,
+   row: Option<u32>,
 ) -> bool {
    let muted = crate::mana_theme::color_to_hsla(
       crate::mana_theme::sunbird_palette().text_muted,
@@ -2289,6 +2334,9 @@ pub fn wrap_with_accessories(
          let [h, sat, l, _] = hsla;
          s.solid_background([h, sat, l, 0.12]);
       });
+   } else if let Some(argb) = row {
+      let hsla = argb_to_hsla(argb);
+      b.style_div(&mut outer, |s| s.solid_background(hsla));
    }
    if !b.push_any(&mut outer, &mut orig) {
       // SAFETY: restore original element if push failed.
@@ -2859,10 +2907,10 @@ pub fn take_animation_drawn() -> bool {
    DREW_ANIMATED.replace(false)
 }
 
-/// Adds `pieces` as one more child of a `Div` Discord built by value, like the
-/// member name's row right after the name, `lead` pixels (at 100% zoom) after
-/// the child before them.
-pub fn append_pieces(div: *mut c_void, pieces: &[Piece], lead: f32) -> bool {
+/// A plugin view stays one row. After a name, keep runs of icons at full
+/// width and clip the text between them. Without SVG support icons render
+/// their fallback text, just as in `inline_row_weighted`.
+pub fn append_pieces(div: *mut c_void, pieces: &[Piece], name_gap: Option<f32>) -> bool {
    let Some(sym) = SYMBOLS.get() else {
       return false;
    };
@@ -2873,20 +2921,30 @@ pub fn append_pieces(div: *mut c_void, pieces: &[Piece], lead: f32) -> bool {
       return false;
    }
    let b = Builder::new(sym);
-   let mut row = inline_row(&b, pieces, NAME_PIECE_PX);
-   if lead > 0.0 {
-      b.style_div(&mut row, |s| s.length(s.at.padding[3], zoomed(lead)));
-   }
-   let mut any = MaybeUninit::<RawAnyElement>::uninit();
-   b.write_any(row, any.as_mut_ptr());
-   // SAFETY: `div` is a live `Div` that `Div::child` just returned, whose
-   // children sit at the decoded offset; `push` moves the element into them.
-   unsafe {
-      let children = div
-         .cast::<u8>()
-         .add(sym.layout.div.children)
-         .cast::<c_void>();
-      push(children, any.as_mut_ptr());
+   let icons = |piece: &Piece| name_gap.is_some() && SVG.get().is_some() && !piece.icons.is_empty();
+   for (i, run) in pieces.chunk_by(|a, b| icons(a) == icons(b)).enumerate() {
+      let mut row = inline_row(&b, run, NAME_PIECE_PX);
+      if let Some(lead) = name_gap {
+         b.style_div(&mut row, |style| {
+            let gap = if i == 0 { lead } else { 4.0 };
+            if gap > 0.0 {
+               style.length(style.at.padding[3], zoomed(gap));
+            }
+            if icons(&run[0]) {
+               style.float(style.at.flex_shrink, 0.0);
+            } else {
+               style.clip_name_suffix();
+            }
+         });
+      }
+      let mut any = MaybeUninit::<RawAnyElement>::uninit();
+      b.write_any(row, any.as_mut_ptr());
+      // SAFETY: the caller lends the live Div. Its children live at the
+      // decoded offset and push moves each element into them.
+      unsafe {
+         let children = div.cast::<u8>().add(sym.layout.div.children).cast::<c_void>();
+         push(children, any.as_mut_ptr());
+      }
    }
    true
 }
@@ -2927,6 +2985,9 @@ pub fn wrap_with_rows(
    true
 }
 
+/// GPUI's `Overflow::Hidden`.
+pub const OVERFLOW_HIDDEN: u8 = 2;
+
 /// Replaces the `AnyElement` at `slot` with a row of `start` pieces, it, and
 /// `end` pieces pushed to the far end of the space it sits in, `gap` pixels
 /// apart.
@@ -2952,7 +3013,6 @@ pub fn decorate_label(slot: *mut RawAnyElement, start: &[Piece], end: &[Piece], 
       return false;
    }
    if !end.is_empty() {
-      const OVERFLOW_HIDDEN: u8 = 2;
       // A long name gives way and clips instead of running under the end
       // pieces, which keep their width.
       b.style_div(&mut row, |s| {

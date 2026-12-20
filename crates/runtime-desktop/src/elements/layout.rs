@@ -294,7 +294,8 @@ unsafe fn enter(call: &Call) -> Leave {
    let styling = sheet(lays_out).is_some();
    let lensing = super::lensing();
    let room = crate::rail_row::placement();
-   if adding() || !(inspecting || styling || lensing || room.is_some()) {
+   let marking = crate::edits::clicking();
+   if adding() || !(inspecting || styling || marking || lensing || room.is_some()) {
       return leave;
    }
    let [window, _, env, ..] = call.x;
@@ -307,6 +308,10 @@ unsafe fn enter(call: &Call) -> Leave {
    {
       // SAFETY: as above, with what the `Div` boxes.
       unsafe { super::lens::lay_out(window, div, interactivity, name) };
+   }
+   if marking {
+      // SAFETY: the window and Div belong to this layout call.
+      unsafe { mark_edited(window, div) };
    }
    // SAFETY: Discord's live window and the `Div` it is laying out.
    let lit = inspecting && unsafe { inspect(window, div) };
@@ -453,6 +458,27 @@ pub(super) unsafe fn base_style(interactivity: *mut u8) -> Option<Style> {
          .read_unaligned();
       Boxed::open(base, found).map(|boxed| boxed.style)
    }
+}
+
+/// Points over Discord's "(edited)" mark and hands its presses to
+/// [`crate::edits::PRESS`]. The `Div` is built again each frame, so the
+/// listener is added once per build of it.
+///
+/// # Safety
+/// `window` is the live window laying out `div`, which is null or live.
+unsafe fn mark_edited(window: usize, div: *mut u8) {
+   // SAFETY: forwarded from the caller.
+   let Some((interactivity, message)) = (unsafe { own_name(window, div) })
+      .and_then(|(interactivity, name, _)| Some((interactivity, crate::edits::marked(name)?)))
+   else {
+      return;
+   };
+   // SAFETY: the live `Div`'s.
+   if let Some(style) = unsafe { base_style(interactivity) } {
+      style.set(style.at.mouse_cursor, gpui::CURSOR_POINTING_HAND);
+   }
+   // SAFETY: the live Div owns this interactivity, and PRESS only uses the id.
+   unsafe { crate::modal::listen_mouse_down_at(interactivity, message as *mut u8, &crate::edits::PRESS) };
 }
 
 /// Counts the ID path of `div`, if it has an ID, for the debug shell, and

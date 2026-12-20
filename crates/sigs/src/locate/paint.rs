@@ -184,6 +184,8 @@ pub fn paints(ix: &Index<'_>) -> Found<Paints> {
 #[cfg(x86_desktop)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Picture {
+   /// The flag that paints the picture in grayscale.
+   pub gray:   usize,
    /// The two `&Bounds` it is painted within: what shows of it, and all of it.
    pub bounds: [usize; 2],
    /// Its `Arc<RenderImage>`, which the function takes.
@@ -232,6 +234,7 @@ pub fn picture(ix: &Index<'_>, image: usize) -> Found<Picture> {
       .filter(|&index| reads(ix, &steps, index) != (0, false))
       .collect::<Vec<_>>();
    Ok(Picture {
+      gray,
       bounds,
       image: crate::one("paint_image's picture", &pictures)?,
    })

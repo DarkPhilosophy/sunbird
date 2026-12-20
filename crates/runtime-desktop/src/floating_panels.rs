@@ -385,7 +385,7 @@ pub fn window_size() -> Option<(f32, f32)> {
    asked
 }
 
-fn window_height() -> Option<f32> {
+pub fn window_height() -> Option<f32> {
    window_size().map(|(_, height)| height)
 }
 
@@ -571,6 +571,7 @@ pub unsafe fn build(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
    // needs it even with no panel in it.
    let measures = cfg!(all(target_os = "linux", x86_desktop)) && crate::elements::pads_body();
    if drawn.is_empty() && !measures {
+      crate::modal::take_panel_menu(window, app);
       return None;
    }
    // The container spans the window but carries no background and takes no
@@ -595,6 +596,9 @@ pub unsafe fn build(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
       {
          stack = gpui::push_div(stack, frame);
       }
+   }
+   if let Some(menu) = crate::modal::take_panel_menu(window, app) {
+      stack = gpui::push_div(stack, menu);
    }
    if dragging {
       crate::modal::schedule_next_frame(window, app);

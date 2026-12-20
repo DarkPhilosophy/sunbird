@@ -85,6 +85,8 @@ macro_rules! hook {
 mod layout;
 #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
 pub mod lens;
+#[cfg(x86_desktop)]
+mod gray;
 mod paint;
 mod path;
 #[cfg(all(windows, x86_desktop))]
@@ -321,6 +323,29 @@ pub fn supported() -> bool {
    FOUND.get().is_some() && OFF.lock().unwrap_or_else(PoisonError::into_inner).is_none()
 }
 
+/// Whether this build's pictures can be gray.
+#[cfg_attr(
+   not(x86_desktop),
+   expect(clippy::missing_const_for_fn, reason = "x86 reads what it hooked")
+)]
+pub fn grays() -> bool {
+   #[cfg(x86_desktop)]
+   return supported() && gray::supported();
+   #[cfg(not(x86_desktop))]
+   false
+}
+
+#[cfg_attr(
+   not(x86_desktop),
+   expect(clippy::missing_const_for_fn, reason = "x86 reads what it hooked")
+)]
+fn graying() -> bool {
+   #[cfg(x86_desktop)]
+   return grays() && gray::wanted();
+   #[cfg(not(x86_desktop))]
+   false
+}
+
 pub fn pads_body() -> bool {
    PADS.load(Ordering::Acquire)
 }
@@ -387,6 +412,8 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    match found {
       Ok(found) => {
          #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+         gray::install(ix);
+         #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
          {
             lens::install(image, ix);
             #[cfg(windows)]
@@ -426,7 +453,7 @@ fn hooks(sheet: Option<&Sheet>) -> [(&'static Hook, bool); 7] {
    [
       (
          &layout::DIV,
-         sheet.is_some_and(lays_out) || inspecting() || lens || row,
+         sheet.is_some_and(lays_out) || inspecting() || crate::edits::clicking() || lens || row,
       ),
       // The request also reads the rem size, which painted `px` follow.
       (
@@ -436,7 +463,7 @@ fn hooks(sheet: Option<&Sheet>) -> [(&'static Hook, bool); 7] {
       ),
       (&layout::SVG, ending(Target::Svg)),
       (glyph, ending(Target::Text)),
-      (picture, ending(Target::Image) || lens),
+      (picture, ending(Target::Image) || graying() || lens),
       (svg, ending(Target::Icon)),
       // The server row turns its markers there.
       (quad, ending(Target::Box) || lens || row),
@@ -613,7 +640,8 @@ struct Flushed {
    generation: u64,
    /// Whether the hooks went in for the debug shell.
    recording:  bool,
-   lensing:    bool,
+   /// Whether the image hook is needed for grayscale or the lens.
+   images:     (bool, bool),
    /// Whether they went in for the body's padding.
    padding:    bool,
 }
@@ -667,19 +695,18 @@ impl Flushed {
          (None, None) => true,
          _ => false,
       };
-      let recording = inspecting();
-      let lensing = lensing();
-      let lens_changed = lensing != self.lensing;
-      self.lensing = lensing;
+      let recording = inspecting() || crate::edits::clicking();
+      let images = (graying(), lensing());
+      let images_changed = std::mem::replace(&mut self.images, images) != images;
       let padding = padding();
       let padded = std::mem::replace(&mut self.padding, padding) != padding;
       let lit = LIT_CHANGED.swap(false, Ordering::AcqRel) || padded;
       if same {
-         if recording != self.recording || lens_changed || padded {
+         if recording != self.recording || images_changed || padded {
             self.recording = recording;
             sync(sheet(|_| true).as_deref().map(Deref::deref));
          }
-         return fonts || lit || lens_changed;
+         return fonts || lit || images_changed;
       }
       self.recording = recording;
       self.generation += 1;

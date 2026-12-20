@@ -20,6 +20,7 @@ use std::{
       MutexGuard,
       PoisonError,
    },
+   time::Duration,
 };
 
 use phoenix_hook::image::Image;
@@ -44,7 +45,11 @@ use phoenix_runtime::{
    PanelSpec,
    Picker,
    Platform,
+   Share,
+   ShareSources,
    ShortcutSpec,
+   ShortcutWait,
+   SoundSource,
    ThemeInfo,
    Tweak,
    UiRefusal,
@@ -119,6 +124,9 @@ struct State {
    banners:  Vec<(String, String)>,
    /// The themes and fonts the plugins have on.
    looks:    Vec<(u64, Look)>,
+   sounds:   Vec<(u64, String, SoundSource)>,
+   imported: Vec<String>,
+   file:     Option<Result<bool, UiRefusal>>,
    /// The tweaks the plugins hold.
    tweaks:   Vec<(u64, Tweak)>,
    /// The parts of Discord the plugins keep hidden, by the host's id.
@@ -145,6 +153,12 @@ struct State {
    icons:    Vec<(u64, u64, String)>,
    /// The keys the user holds down.
    held:     HeldKeys,
+   /// The global shortcuts the plugins hold, oldest first.
+   global:   Vec<(u64, ShortcutSpec)>,
+   /// The keys the user presses at the recordings still to come.
+   pressing: VecDeque<ShortcutSpec>,
+   /// The plugin's own settings page is on screen, which a recording needs.
+   settings: bool,
    discord:  Discord,
 }
 
@@ -192,6 +206,18 @@ impl Host {
    fn desktop_ui(self) -> Result<(), UiRefusal> {
       self
          .desktop()
+         .then_some(())
+         .ok_or(UiRefusal::NotOnThisPlatform)
+   }
+
+   fn windows_share(self) -> Result<(), DiscordError> {
+      matches!(self, Self::Windows)
+         .then_some(())
+         .ok_or(DiscordError::NotOnThisPlatform)
+   }
+
+   fn windows_ui(self) -> Result<(), UiRefusal> {
+      matches!(self, Self::Windows)
          .then_some(())
          .ok_or(UiRefusal::NotOnThisPlatform)
    }
@@ -273,6 +299,9 @@ impl Recorder {
             composed: Vec::new(),
             banners:  Vec::new(),
             looks:    Vec::new(),
+            sounds:   Vec::new(),
+            imported: Vec::new(),
+            file:     None,
             tweaks:   Vec::new(),
             hidden:   Vec::new(),
             web:      Vec::new(),
@@ -288,6 +317,9 @@ impl Recorder {
             buttons:  Vec::new(),
             icons:    Vec::new(),
             held:     HeldKeys::default(),
+            global:   Vec::new(),
+            pressing: VecDeque::new(),
+            settings: false,
             discord:  Discord::default(),
          }
       }))
@@ -424,6 +456,16 @@ impl Recorder {
       self.with(|state| state.fetched.clone())
    }
 
+   pub fn pick_sound(&self, result: Result<bool, UiRefusal>) {
+      self.with(|state| state.file = Some(result));
+   }
+
+   pub fn sound(&self, name: &str) -> Option<SoundSource> {
+      self.with(|state| {
+         state.sounds.iter().rev().find(|(_, sound, _)| sound == name).map(|(_, _, source)| *source)
+      })
+   }
+
    pub fn tweaks(&self) -> Vec<Tweak> {
       self.with(|state| state.tweaks.iter().map(|(_, tweak)| *tweak).collect())
    }
@@ -463,8 +505,9 @@ impl Recorder {
       self.with(|state| state.composed.clone())
    }
 
+   /// Whether a picker or a recording has an answer waiting.
    pub fn picks_waiting(&self) -> bool {
-      self.with(|state| !state.picks.is_empty())
+      self.with(|state| !state.picks.is_empty() || !state.pressing.is_empty())
    }
 
    pub fn pick(&self, option: u32) {
@@ -473,6 +516,21 @@ impl Recorder {
 
    pub fn hold(&self, held: HeldKeys) {
       self.with(|state| state.held = held);
+   }
+
+   /// Shows or leaves the plugin's own settings page.
+   pub fn show_settings(&self, shown: bool) {
+      self.with(|state| state.settings = shown);
+   }
+
+   /// Has the user press `keys` at the next shortcut recording.
+   pub fn press_next(&self, keys: ShortcutSpec) {
+      self.with(|state| state.pressing.push_back(keys));
+   }
+
+   /// The global shortcuts the plugins hold, oldest first.
+   pub fn global_shortcuts(&self) -> Vec<(u64, ShortcutSpec)> {
+      self.with(|state| state.global.clone())
    }
 
    pub fn toasts(&self) -> Vec<String> {
@@ -669,6 +727,44 @@ impl Platform for Recorder {
       self.with(|state| state.discord.set_switch(key, on))
    }
 
+   fn share_screen(&self, source: &str, sound: Option<bool>) -> Result<(), DiscordError> {
+      self.asked(
+         format!("share_screen {source:?} {sound:?}"),
+         Host::windows_share,
+      )?;
+      phoenix_runtime::discord::check_share_source(source)?;
+      self.with(|state| {
+         let go_live = state.discord.go_live();
+         if sound.is_some() && go_live.missed {
+            return Err(DiscordError::NotInBuild {
+               what: "Go Live's sound flag",
+            });
+         }
+         go_live.share(source, sound.unwrap_or(true));
+         Ok(())
+      })
+   }
+
+   fn stop_stream(&self, key: &str) -> Result<(), DiscordError> {
+      self.asked(format!("stop_stream {key:?}"), Host::windows_share)?;
+      phoenix_runtime::discord::check_stream_key(key)?;
+      self.with(|state| state.discord.go_live().stop(key));
+      Ok(())
+   }
+
+   fn last_share(&self) -> Option<Share> {
+      self.with(|state| {
+         matches!(state.host, Host::Windows)
+            .then(|| state.discord.go_live().last())
+            .flatten()
+      })
+   }
+
+   fn share_sources(&self) -> Result<ShareSources, DiscordError> {
+      self.asked("share_sources".to_owned(), Host::windows_share)?;
+      Ok(self.with(|state| state.discord.go_live().sources.clone()))
+   }
+
    fn voice(&self, action: VoiceAction) -> Result<(), DiscordError> {
       self.asked(format!("voice {action:?}"), |host| {
          host.desktop().then_some(()).ok_or(DiscordError::NotOnThisPlatform)
@@ -858,7 +954,10 @@ impl Platform for Recorder {
       self.with(|state| {
          match holding {
             Holding::StreamCodecs(id) => phoenix_runtime::codecs::release(id),
-            Holding::Tweak(held) => state.tweaks.retain(|(id, _)| *id != held),
+            Holding::Tweak(held) => {
+               state.tweaks.retain(|(id, _)| *id != held);
+               state.sounds.retain(|(id, _, _)| *id != held);
+            },
             Holding::Hidden(held) => state.hidden.retain(|(id, _)| *id != held),
          }
       });
@@ -947,6 +1046,38 @@ impl Platform for Recorder {
 
       self.keep(format!("shortcut {id}"));
       Ok(())
+   }
+
+   fn add_global_shortcut(&self, id: u64, shortcut: ShortcutSpec) -> Result<(), UiRefusal> {
+      self.asked(
+         format!("add_global_shortcut {id:?} {shortcut:?}"),
+         Host::windows_ui,
+      )?;
+      self.keep(format!("global shortcut {id}"));
+      self.with(|state| state.global.push((id, shortcut)));
+      Ok(())
+   }
+
+   fn remove_global_shortcut(&self, id: u64) {
+      record(format!("remove_global_shortcut {id:?}"));
+      self.free(&format!("global shortcut {id}"));
+      self.with(|state| state.global.retain(|(held, _)| *held != id));
+   }
+
+   fn record_shortcut(&self, owner: &str, _timeout: Duration) -> Result<ShortcutWait, UiRefusal> {
+      self.asked(format!("record_shortcut {owner:?}"), Host::windows_ui)?;
+      // Desktop records only while the plugin's own settings page is open.
+      if !self.with(|state| std::mem::take(&mut state.settings)) {
+         return Err(UiRefusal::Failed);
+      }
+      // With nothing pressed the recording runs out, as it does after its
+      // timeout, and Escape alone cancels it as Windows does.
+      let pressed = self
+         .with(|state| state.pressing.pop_front())
+         .filter(|pressed| {
+            &*pressed.key != "escape" || pressed.ctrl || pressed.shift || pressed.alt
+         });
+      Ok(Box::new(move || pressed))
    }
 
    fn user_panels(&self) -> Result<(), UiRefusal> {
@@ -1113,6 +1244,41 @@ impl Platform for Recorder {
    fn show_tab(&self, tab: &WasmTab, user: u64, id: u64, page: &PageSpec) -> Result<(), UiRefusal> {
       record(format!("show_tab {tab:?} {user:?} {id:?} {page:?}"));
       Ok(())
+   }
+
+   fn sounds(&self) -> Result<Vec<String>, UiRefusal> {
+      self.asked("sounds".to_owned(), Host::desktop_ui)?;
+      Ok(vec!["message1".to_owned(), "call_ringing".to_owned()])
+   }
+
+   fn import_sound(&self, plugin: &str, name: &str) -> Result<bool, UiRefusal> {
+      self.asked(format!("import_sound {plugin:?} {name:?}"), Host::desktop_ui)?;
+      self.with(|state| {
+         let picked = state.file.take().unwrap_or(Ok(false))?;
+         if picked && !state.imported.iter().any(|sound| sound == name) {
+            state.imported.push(name.to_owned());
+         }
+         Ok(picked)
+      })
+   }
+
+   fn replace_sound(
+      &self,
+      plugin: &str,
+      name: &str,
+      source: SoundSource,
+   ) -> Result<Holding, UiRefusal> {
+      self.asked(format!("replace_sound {plugin:?} {name:?} {source:?}"), Host::desktop_ui)?;
+      let holding = self.with(|state| {
+         if source == SoundSource::Imported && !state.imported.iter().any(|sound| sound == name) {
+            return Err(UiRefusal::Failed);
+         }
+         let held = state.next();
+         state.sounds.push((held, name.to_owned(), source));
+         Ok(Holding::Tweak(held))
+      })?;
+      self.keep(format!("{holding:?}"));
+      Ok(holding)
    }
 
    fn take(&self, plugin: &str, tweak: Tweak) -> Result<Holding, UiRefusal> {
