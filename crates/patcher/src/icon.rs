@@ -3,7 +3,8 @@
 //! Only file contents change: the manifest and resource table keep pointing at
 //! Discord's icon resources, and each bitmap they list is drawn again at its
 //! own size. An adaptive icon keeps its background layer and gets an opaque
-//! foreground, so the background never shows.
+//! foreground, so the background never shows. Discord's copy of each file
+//! drawn over stays in the APK, so the icon can come off again.
 
 use std::collections::{
    HashMap,
@@ -18,6 +19,7 @@ use phoenix_icon::{
 use crate::{
    Error,
    ICON,
+   ICON_ORIGINALS,
    arsc::{
       Resources,
       Value,
@@ -26,7 +28,10 @@ use crate::{
       self,
       Tag,
    },
-   zip::Entry,
+   zip::{
+      Entry,
+      Record,
+   },
 };
 
 const ATTR_ICON: u32 = 0x0101_0002;
@@ -190,12 +195,22 @@ impl<'a> Plan<'a> {
       Ok(Some(png))
    }
 
-   /// `entry`, with the icon drawn into it when it is a launcher icon file.
-   pub fn redraw<'e>(&mut self, entry: Entry<'e>) -> Result<Entry<'e>, Error> {
+   /// Adds `entry` to `out`, or the icon drawn in its place and then Discord's
+   /// own file as [`kept`] when it is a launcher icon file.
+   pub fn redraw<'e>(&mut self, entry: Entry<'e>, out: &mut Vec<Entry<'e>>) -> Result<(), Error> {
       match self.draw(&entry.name)? {
-         Some(png) => Entry::stored(entry.name, png),
-         None => Ok(entry),
+         Some(png) => {
+            out.push(Entry::stored(entry.name.clone(), png)?);
+            out.push(kept(entry));
+         },
+         None => out.push(entry),
       }
+      Ok(())
+   }
+
+   /// Whether the launcher icon comes from no file this can draw.
+   pub fn is_empty(&self) -> bool {
+      self.targets.is_empty()
    }
 
    /// The image as given, kept in the APK so an in-app Discord update can
@@ -211,6 +226,27 @@ impl<'a> Plan<'a> {
       if self.icon.is_some() {
          log(&format!("icon: replaced {} file(s)", self.drawn));
       }
+   }
+}
+
+/// A launcher icon file as the copy kept of it, compressed as it was, for
+/// [`crate::set_icon`] to put back.
+pub fn kept(entry: Entry<'_>) -> Entry<'_> {
+   Entry {
+      name: format!("{ICON_ORIGINALS}{}", entry.name),
+      ..entry
+   }
+}
+
+/// [`kept`] for a file still in its archive.
+pub fn kept_record(record: &Record) -> Record {
+   Record {
+      name:   format!("{ICON_ORIGINALS}{}", record.name),
+      method: record.method,
+      crc:    record.crc,
+      size:   record.size,
+      data:   record.data.clone(),
+      attrs:  record.attrs,
    }
 }
 

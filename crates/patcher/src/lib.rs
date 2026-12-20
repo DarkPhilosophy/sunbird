@@ -28,6 +28,7 @@ use std::{
    borrow::Cow,
    collections::{
       BTreeMap,
+      HashMap,
       HashSet,
    },
    fmt::{
@@ -67,8 +68,15 @@ use crate::{
 
 const FONT_RESOLVER: &str = "assets/sunbird/font-resolver-v1.json";
 const ICON: &str = "assets/sunbird/icon.png";
+/// Discord's own copy of each launcher icon file [`ICON`] is drawn over, under
+/// this and the file's path in the APK, to put back when the icon goes.
+const ICON_ORIGINALS: &str = "assets/sunbird/icon/";
 /// Files a patch writes anew, dropped from its input.
 const GENERATED: [&str; 2] = [FONT_RESOLVER, ICON];
+
+fn is_generated(name: &str) -> bool {
+   GENERATED.contains(&name) || name.starts_with(ICON_ORIGINALS)
+}
 
 /// Finds the Android text renderer's Java font caches in the installed APK.
 pub fn font_resolver(apk: &[u8]) -> Result<Option<FontResolver>, Error> {
@@ -198,6 +206,36 @@ pub fn icon(apk: &[u8]) -> Result<Option<Icon>, Error> {
       .find(|record| record.name == ICON)
       .map(|record| Icon::from_png(record.entry(apk).data()?.into_owned()))
       .transpose()
+}
+
+/// Whose launcher icon an APK this patcher merged shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LauncherIcon {
+   /// Discord's own.
+   Discord,
+   /// A chosen image, with Discord's files kept to go back to.
+   Custom,
+   /// A chosen image from a patcher that kept none of Discord's files, so
+   /// only another image can take its place.
+   CustomUnkept,
+}
+
+impl LauncherIcon {
+   fn of(records: &[Record]) -> Self {
+      let has = |wanted: &dyn Fn(&str) -> bool| records.iter().any(|record| wanted(&record.name));
+      if !has(&|name| name == ICON) {
+         Self::Discord
+      } else if has(&|name| name.starts_with(ICON_ORIGINALS)) {
+         Self::Custom
+      } else {
+         Self::CustomUnkept
+      }
+   }
+}
+
+/// Which icon `apk` shows, and whether [`set_icon`] can put Discord's back.
+pub fn launcher_icon(apk: &[u8]) -> Result<LauncherIcon, Error> {
+   Ok(LauncherIcon::of(&zip::read(apk)?))
 }
 
 /// The loader's name in the APK.
@@ -585,7 +623,7 @@ fn patch_split<'a>(
    let apk: &'a [u8] = apk;
    let mut out = Vec::with_capacity(records.len() + 8);
    for (record, replacement) in records.iter().zip(replaced) {
-      if is_stale(&record.name) || GENERATED.contains(&record.name.as_str()) {
+      if is_stale(&record.name) || is_generated(&record.name) {
          continue;
       }
       out.push(match replacement {
@@ -687,6 +725,73 @@ fn swap<'a>(apk: &'a [u8], loader: &'a Library, keep_plugins: bool) -> Result<Ap
          "no {LOADER} for this machine in the APK"
       )));
    }
+   signed(entries)
+}
+
+/// Draws `icon` as the launcher icon of an APK this patcher merged, or puts
+/// Discord's own back for `None`, and signs it again, so the install updates
+/// in place. Every other file stays as it is.
+pub fn set_icon<'a>(apk: &'a [u8], icon: Option<&Icon>) -> Result<Apk<'a>, Error> {
+   let records = zip::read(apk)?;
+   let shown = LauncherIcon::of(&records);
+   let originals = records
+      .iter()
+      .filter_map(|record| Some((record.name.strip_prefix(ICON_ORIGINALS)?, record)))
+      .collect::<HashMap<&str, &Record>>();
+   let mut icons = match icon {
+      Some(icon) => {
+         let plan = icon::Plan::new(
+            icon,
+            &mut |name| {
+               records
+                  .iter()
+                  .filter(|record| record.name == name)
+                  .map(|record| record.entry(apk).data().map(Cow::into_owned))
+                  .collect()
+            },
+            &mut |_| {},
+         )?;
+         if plan.is_empty() {
+            return Err(Error::Icon("found no launcher icon bitmaps to draw".into()));
+         }
+         plan
+      },
+      None if shown == LauncherIcon::CustomUnkept => {
+         return Err(Error::Icon(
+            "Discord's icon files were not kept when this APK was patched".into(),
+         ));
+      },
+      None => icon::Plan::default(),
+   };
+
+   let mut entries = Vec::with_capacity(records.len() + 1);
+   for record in &records {
+      if record.name == ICON || record.name.starts_with(ICON_ORIGINALS) {
+         continue;
+      }
+      let original = originals
+         .get(record.name.as_str())
+         .map_or_else(|| record.entry(apk), |kept| kept.entry(apk));
+      match icons.draw(&record.name)? {
+         Some(png) => {
+            entries.push(Entry::stored(record.name.clone(), png)?);
+            // Without Discord's files there is only an earlier drawing here.
+            if shown != LauncherIcon::CustomUnkept {
+               entries.push(icon::kept(Entry {
+                  name: record.name.clone(),
+                  ..original
+               }));
+            }
+         },
+         None => {
+            entries.push(Entry {
+               name: record.name.clone(),
+               ..original
+            });
+         },
+      }
+   }
+   entries.extend(icons.asset()?);
    signed(entries)
 }
 
@@ -871,7 +976,7 @@ pub fn merge<'a>(
             ));
             out.push(Entry::stored(entry.name, merged)?);
          },
-         _ => out.push(icons.redraw(entry)?),
+         _ => icons.redraw(entry, &mut out)?,
       }
    }
    out.extend(icons.asset()?);
@@ -883,7 +988,7 @@ pub fn merge<'a>(
    let mut added = 0;
    for entry in config_entries.into_iter().flatten() {
       if entry.name.starts_with("res/") && names.insert(entry.name.clone()) {
-         out.push(icons.redraw(entry)?);
+         icons.redraw(entry, &mut out)?;
          added += 1;
       }
    }
@@ -1074,6 +1179,7 @@ pub fn merge_stream<'a, S: zip::Source + ?Sized>(
          if record.name.starts_with("res/") && names.insert(record.name.clone()) {
             if let Some(png) = icons.draw(&record.name)? {
                stream.emit_entry(Entry::stored(record.name.clone(), png)?)?;
+               stream.emit_copy(*cfg_idx, cfg_src, &icon::kept_record(record))?;
             } else {
                stream.emit_copy(*cfg_idx, cfg_src, record)?;
             }
@@ -1120,7 +1226,7 @@ where
    };
 
    for record in records {
-      if is_stale(&record.name) || GENERATED.contains(&record.name.as_str()) {
+      if is_stale(&record.name) || is_generated(&record.name) {
          continue;
       }
       names.insert(record.name.clone());
@@ -1172,6 +1278,7 @@ where
          name => {
             if let Some(png) = icons.draw(name)? {
                stream.emit_entry(Entry::stored(record.name.clone(), png)?)?;
+               stream.emit_copy(base_idx, base_src, &icon::kept_record(record))?;
             } else {
                stream.emit_copy(base_idx, base_src, record)?;
             }
@@ -1213,7 +1320,7 @@ where
 
    for record in records {
       if is_stale(&record.name)
-         || GENERATED.contains(&record.name.as_str())
+         || is_generated(&record.name)
          || !record.name.starts_with("lib/")
          || base_names.contains(&record.name)
       {
@@ -1296,9 +1403,24 @@ mod plugin_update_tests {
 
 #[cfg(test)]
 mod icon_tests {
-   use std::collections::HashMap;
+   use std::io::Write as _;
+
+   use flate2::{
+      Compression,
+      write::DeflateEncoder,
+   };
 
    use super::*;
+   use crate::arsc::tests::{
+      entry,
+      pool,
+      table,
+      type_chunk,
+   };
+
+   const MDPI: &str = "res/mipmap/icon.png";
+   const XXHDPI: &str = "res/mipmap-xxhdpi/icon.png";
+   const OTHER: &str = "res/drawable/other.png";
 
    fn crcs(apk: &[u8]) -> HashMap<String, u32> {
       zip::read(apk)
@@ -1306,6 +1428,192 @@ mod icon_tests {
          .into_iter()
          .map(|record| (record.name, record.crc))
          .collect()
+   }
+
+   fn image(width: u32, height: u32, shade: u8) -> Vec<u8> {
+      let mut png = Vec::new();
+      let mut encoder = png::Encoder::new(&mut png, width, height);
+      encoder.set_color(png::ColorType::Rgba);
+      let mut writer = encoder.write_header().unwrap();
+      writer
+         .write_image_data(&vec![shade; (4 * width * height) as usize])
+         .unwrap();
+      writer.finish().unwrap();
+      png
+   }
+
+   fn side(png: &[u8]) -> (u32, u32) {
+      png::Decoder::new(std::io::Cursor::new(png))
+         .read_info()
+         .unwrap()
+         .info()
+         .size()
+   }
+
+   /// A manifest whose `<application>` has `android:icon="@0x7F010000"`.
+   fn manifest() -> Vec<u8> {
+      let words = |words: &[u32]| {
+         words
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect::<Vec<u8>>()
+      };
+      let strings = pool(&["icon", "application"]);
+      // The resource map gives string 0 the id of `android:icon`.
+      let map = words(&[0x0008_0180, 12, 0x0101_0002]);
+      let element = [
+         words(&[0x0010_0102, 56, 1, u32::MAX, u32::MAX, 1]),
+         // Attributes start 20 bytes in and take 20 each, and there is one.
+         [20u16, 20, 1, 0, 0, 0]
+            .iter()
+            .flat_map(|half| half.to_le_bytes())
+            .collect(),
+         words(&[u32::MAX, 0, u32::MAX, 0x0100_0008, 0x7F01_0000]),
+      ]
+      .concat();
+      let size = u32::try_from(8 + strings.len() + map.len() + element.len()).unwrap();
+      [words(&[0x0008_0003, size]), strings, map, element].concat()
+   }
+
+   /// An APK whose launcher icon is `MDPI`, stored, and `XXHDPI`, deflated.
+   fn apk() -> Vec<u8> {
+      let resources = table(&[MDPI, XXHDPI], &[
+         type_chunk(160, 0, 1, &[0; 4], &entry(0)),
+         type_chunk(480, 0, 1, &[0; 4], &entry(1)),
+      ]);
+      let original = b"discord's xxhdpi icon, as many bytes as deflate takes to shrink it";
+      let mut deflated = DeflateEncoder::new(Vec::new(), Compression::default());
+      deflated.write_all(original).unwrap();
+      let stored = |name: &str, data: Vec<u8>| Entry::stored(name.to_owned(), data).unwrap();
+      signed(vec![
+         stored("AndroidManifest.xml", manifest()),
+         stored(MDPI, b"discord's mdpi icon".to_vec()),
+         Entry {
+            method: Method::Deflated,
+            raw: Cow::Owned(deflated.finish().unwrap()),
+            ..stored(XXHDPI, original.to_vec())
+         },
+         stored(OTHER, b"not an icon".to_vec()),
+         stored("resources.arsc", resources),
+      ])
+      .unwrap()
+      .into_parts()
+      .concat()
+   }
+
+   /// Where two APKs first differ, which says more than their bytes would.
+   fn differs_at(left: &[u8], right: &[u8]) -> Option<usize> {
+      let same = left.iter().zip(right).take_while(|(a, b)| a == b).count();
+      (same < left.len().max(right.len())).then_some(same)
+   }
+
+   fn with_icon(apk: &[u8], icon: Option<&Icon>) -> Vec<u8> {
+      set_icon(apk, icon).unwrap().into_parts().concat()
+   }
+
+   /// What `apk` holds of `name`: how it is compressed and its bytes as
+   /// stored.
+   fn stored(apk: &[u8], name: &str) -> Option<(Method, Vec<u8>)> {
+      zip::read(apk)
+         .unwrap()
+         .into_iter()
+         .find(|record| record.name == name)
+         .map(|record| (record.method, apk[record.data].to_vec()))
+   }
+
+   #[test]
+   fn an_installed_apk_takes_an_icon_and_gives_discords_back() {
+      let plain = apk();
+      assert_eq!(launcher_icon(&plain).unwrap(), LauncherIcon::Discord);
+      assert!(signed_by_sunbird(&plain).unwrap());
+
+      let first = Icon::from_png(image(3, 2, 200)).unwrap();
+      let custom = with_icon(&plain, Some(&first));
+      assert_eq!(launcher_icon(&custom).unwrap(), LauncherIcon::Custom);
+      assert!(signed_by_sunbird(&custom).unwrap());
+      assert!(icon(&custom).unwrap().is_some());
+      let drawn = |apk: &[u8], name: &str| {
+         let (method, png) = stored(apk, name).unwrap();
+         assert_eq!(method, Method::Stored);
+         side(&png)
+      };
+      assert_eq!(drawn(&custom, MDPI), (48, 48));
+      assert_eq!(drawn(&custom, XXHDPI), (144, 144));
+      for name in [MDPI, XXHDPI] {
+         assert_eq!(
+            stored(&custom, &format!("{ICON_ORIGINALS}{name}")),
+            stored(&plain, name)
+         );
+      }
+      let (before, after) = (crcs(&plain), crcs(&custom));
+      assert_eq!(after.len(), before.len() + 3);
+      for name in ["AndroidManifest.xml", "resources.arsc", OTHER] {
+         assert_eq!(stored(&custom, name), stored(&plain, name));
+      }
+
+      // A second image is drawn over the first, and Discord's files stay kept.
+      let second = Icon::from_png(image(2, 2, 90)).unwrap();
+      let again = with_icon(&custom, Some(&second));
+      assert_eq!(launcher_icon(&again).unwrap(), LauncherIcon::Custom);
+      assert_ne!(stored(&again, MDPI), stored(&custom, MDPI));
+      assert_eq!(stored(&again, ICON).unwrap().1, image(2, 2, 90));
+      for name in [MDPI, XXHDPI] {
+         assert_eq!(
+            stored(&again, &format!("{ICON_ORIGINALS}{name}")),
+            stored(&plain, name)
+         );
+      }
+      assert_eq!(crcs(&again).len(), after.len());
+
+      assert_eq!(with_icon(&again, None), plain);
+      assert_eq!(with_icon(&plain, None), plain);
+   }
+
+   #[test]
+   fn an_icon_without_discords_files_only_takes_another_image() {
+      let first = Icon::from_png(image(2, 2, 200)).unwrap();
+      let custom = with_icon(&apk(), Some(&first));
+      // What a patcher that kept nothing wrote: the drawings and the image.
+      let unkept = signed(
+         zip::read(&custom)
+            .unwrap()
+            .iter()
+            .filter(|record| !record.name.starts_with(ICON_ORIGINALS))
+            .map(|record| record.entry(&custom))
+            .collect(),
+      )
+      .unwrap()
+      .into_parts()
+      .concat();
+      assert_eq!(launcher_icon(&unkept).unwrap(), LauncherIcon::CustomUnkept);
+      assert!(matches!(set_icon(&unkept, None), Err(Error::Icon(_))));
+
+      let second = Icon::from_png(image(2, 2, 90)).unwrap();
+      let again = with_icon(&unkept, Some(&second));
+      assert_eq!(launcher_icon(&again).unwrap(), LauncherIcon::CustomUnkept);
+      assert_ne!(stored(&again, MDPI), stored(&unkept, MDPI));
+      assert_eq!(crcs(&again).len(), crcs(&unkept).len());
+   }
+
+   #[test]
+   fn a_later_patch_drops_what_an_earlier_one_kept() {
+      let icon = Icon::from_png(image(2, 2, 200)).unwrap();
+      let mut inputs = [("base.apk".to_owned(), with_icon(&apk(), Some(&icon)))];
+      let prepared = Payload {
+         gate: Gate::Stock,
+         ..Payload::default()
+      }
+      .prepare()
+      .unwrap();
+      let patched = splits(&mut inputs, &prepared, &mut |_| {}).unwrap();
+      let patched = patched[0].1.parts().collect::<Vec<_>>().concat();
+      let names = crcs(&patched);
+      assert!(names.contains_key(MDPI));
+      assert!(
+         names
+            .keys()
+            .all(|name| !name.starts_with("assets/sunbird/"))
+      );
    }
 
    /// `PHOENIX_SPLITS=<splits dir> cargo test -p patcher -- --ignored`
@@ -1370,7 +1678,10 @@ mod icon_tests {
       let before = crcs(&plain);
       let mut changed = Vec::new();
       for record in zip::read(&drawn).unwrap() {
-         if before.get(&record.name) == Some(&record.crc) || record.name == ICON {
+         if before.get(&record.name) == Some(&record.crc)
+            || record.name == ICON
+            || record.name.starts_with(ICON_ORIGINALS)
+         {
             continue;
          }
          let data = record.entry(&drawn).data().unwrap().into_owned();
@@ -1388,6 +1699,19 @@ mod icon_tests {
       assert!(after.contains_key(ICON));
       assert!(super::icon(&drawn).unwrap().is_some());
       assert!(super::icon(&plain).unwrap().is_none());
-      assert_eq!(after.len(), before.len() + 1);
+      assert_eq!(after.len(), before.len() + 1 + changed.len());
+      for name in &changed {
+         assert_eq!(
+            stored(&drawn, &format!("{ICON_ORIGINALS}{name}")),
+            stored(&plain, name),
+            "{name}"
+         );
+      }
+
+      // The installed APK takes the icon as the merge draws it, and gives
+      // Discord's back to the byte.
+      assert_eq!(launcher_icon(&drawn).unwrap(), LauncherIcon::Custom);
+      assert_eq!(crcs(&with_icon(&plain, Some(&icon))), after);
+      assert_eq!(differs_at(&with_icon(&drawn, None), &plain), None);
    }
 }
