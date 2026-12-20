@@ -54,8 +54,8 @@ const PRESS_WINDOW: Duration = Duration::from_millis(250);
 const FADE: Duration = Duration::from_millis(100);
 const SLIDE: Duration = Duration::from_millis(200);
 const SLIDE_PX: f32 = 16.0;
-/// How many media's buttons are followed at once, and how long after its
-/// last draw one is taken for new.
+/// How many media's buttons are followed at once, and how long one goes
+/// undrawn before a change to it counts as made out of sight.
 const MAX_FOLLOWED: usize = 64;
 const STALE: Duration = Duration::from_millis(500);
 
@@ -160,6 +160,30 @@ impl Followed {
    fn settled(&self, now: Instant) -> bool {
       now.saturating_duration_since(self.since) >= SLIDE
    }
+
+   /// Takes a draw at `now` saying `shown`. Nothing draws while the pointer
+   /// rests, so a gap between draws changes nothing by itself, but a change
+   /// found after one was made out of sight, where the star starts over
+   /// too: nothing fades. False when that leaves the buttons out.
+   fn redrawn(&mut self, shown: bool, now: Instant) -> bool {
+      let unseen = now.saturating_duration_since(self.drawn) >= STALE;
+      self.drawn = now;
+      if self.shown == shown {
+         return true;
+      }
+      if unseen && !shown {
+         return false;
+      }
+      let (fade, slide) = if unseen { (0.0, 0.0) } else { self.at(now) };
+      *self = Self {
+         shown,
+         since: now,
+         fade,
+         slide,
+         ..*self
+      };
+      true
+   }
 }
 
 /// Steps the buttons of `media` toward `shown`, the state the star follows,
@@ -168,22 +192,16 @@ impl Followed {
 fn follow(media: (usize, usize), shown: bool) -> Option<(f32, f32)> {
    let now = Instant::now();
    let mut followed = FOLLOWED.lock().unwrap_or_else(PoisonError::into_inner);
-   let at = followed.iter().position(|one| one.media == media);
-   // One not drawn for a while was scrolled away, so it starts over.
-   let at = at.filter(|&at| {
-      let fresh = now.saturating_duration_since(followed[at].drawn) < STALE;
-      if !fresh {
-         followed.swap_remove(at);
-      }
-      fresh
-   });
-   let Some(at) = at else {
+   let Some(at) = followed.iter().position(|one| one.media == media) else {
       if !shown {
          return None;
       }
       if followed.len() >= MAX_FOLLOWED {
-         followed.retain(|one| now.saturating_duration_since(one.drawn) < STALE);
-         followed.truncate(MAX_FOLLOWED - 1);
+         // The one drawn longest ago makes room.
+         let oldest = (0..followed.len()).min_by_key(|&at| followed[at].drawn);
+         if let Some(oldest) = oldest {
+            followed.swap_remove(oldest);
+         }
       }
       followed.push(Followed {
          media,
@@ -197,19 +215,11 @@ fn follow(media: (usize, usize), shown: bool) -> Option<(f32, f32)> {
       crate::accessories::redraw();
       return Some((0.0, 0.0));
    };
-   let one = &mut followed[at];
-   one.drawn = now;
-   if one.shown != shown {
-      let (fade, slide) = one.at(now);
-      *one = Followed {
-         media,
-         shown,
-         since: now,
-         fade,
-         slide,
-         drawn: now,
-      };
+   if !followed[at].redrawn(shown, now) {
+      followed.swap_remove(at);
+      return None;
    }
+   let one = followed[at];
    let (fade, slide) = one.at(now);
    let settled = one.settled(now);
    if settled && !shown {
@@ -358,6 +368,7 @@ mod tests {
       Followed,
       Instant,
       SLIDE,
+      STALE,
    };
 
    #[test]
@@ -389,5 +400,39 @@ mod tests {
       };
       assert_eq!(one.at(left + FADE), (0.0, 0.25));
       assert_eq!(one.at(left + SLIDE), (0.0, 0.0));
+   }
+
+   fn hovered(start: Instant) -> Followed {
+      Followed {
+         media: (1, 2),
+         shown: true,
+         since: start,
+         fade:  1.0,
+         slide: 1.0,
+         drawn: start,
+      }
+   }
+
+   #[test]
+   fn a_resting_pointer_keeps_the_buttons() {
+      let start = Instant::now();
+      let mut one = hovered(start);
+      // Nothing draws while the pointer rests on the media, then it moves.
+      let moved = start + STALE * 4;
+      assert!(one.redrawn(true, moved));
+      assert_eq!(one.at(moved), (1.0, 1.0));
+   }
+
+   #[test]
+   fn buttons_left_out_of_sight_are_gone_at_once() {
+      let start = Instant::now();
+      let mut one = hovered(start);
+      // The media scrolled away under the pointer and comes back without it.
+      assert!(!one.redrawn(false, start + STALE * 4));
+      // Left while it draws, they fade out instead.
+      let mut one = hovered(start);
+      let left = start + STALE / 2;
+      assert!(one.redrawn(false, left));
+      assert_eq!(one.at(left + FADE / 2), (0.5, 0.75));
    }
 }
