@@ -1159,6 +1159,7 @@ dependencies = [
  "memchr",
  "misstep",
  "object 0.41.0",
+ "phoenix-icon",
  "phoenix-sigs",
  "phoenix-wire",
  "png",
@@ -1196,6 +1197,14 @@ dependencies = [
  "libc",
  "memchr",
  "sunhook-sys",
+]
+
+[[package]]
+name = "phoenix-icon"
+version = "0.8.7"
+dependencies = [
+ "flub",
+ "png",
 ]
 
 [[package]]
