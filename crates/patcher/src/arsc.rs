@@ -682,10 +682,10 @@ impl<'a> Merged<'a> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
    use super::*;
 
-   fn pool(strings: &[&str]) -> Vec<u8> {
+   pub fn pool(strings: &[&str]) -> Vec<u8> {
       Pool {
          flags:         POOL_UTF8,
          raws:          strings
@@ -701,7 +701,7 @@ mod tests {
    }
 
    /// A table of package 0x7F whose type chunks hold `strings` in its pool.
-   fn table(strings: &[&str], chunks: &[Vec<u8>]) -> Vec<u8> {
+   pub fn table(strings: &[&str], chunks: &[Vec<u8>]) -> Vec<u8> {
       let types = pool(&["mipmap"]);
       let keys = pool(&["icon"]);
       let mut header = vec![0; 288];
@@ -726,7 +726,13 @@ mod tests {
       .concat()
    }
 
-   fn type_chunk(density: u16, flags: u8, count: u32, offsets: &[u8], entries: &[u8]) -> Vec<u8> {
+   pub fn type_chunk(
+      density: u16,
+      flags: u8,
+      count: u32,
+      offsets: &[u8],
+      entries: &[u8],
+   ) -> Vec<u8> {
       let mut config = vec![0; 64];
       config[..4].copy_from_slice(&64u32.to_le_bytes());
       config[14..16].copy_from_slice(&density.to_le_bytes());
@@ -746,7 +752,7 @@ mod tests {
       .concat()
    }
 
-   fn entry(string: u32) -> Vec<u8> {
+   pub fn entry(string: u32) -> Vec<u8> {
       [
          &8u16.to_le_bytes()[..],
          &0u16.to_le_bytes(),
