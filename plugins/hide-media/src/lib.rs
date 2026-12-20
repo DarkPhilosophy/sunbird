@@ -1375,14 +1375,21 @@ impl Plugin for HideMedia {
          action("Hide media", HIDE)?,
       ]);
       // Only desktop draws it, so phones go on without.
-      MEDIA_BUTTON.set(
-         add_media_action(MEDIA, &Row {
-            label:  "Hide media".to_owned(),
-            icon:   Some(Icon::Mana("EyeSlash".to_owned())),
-            danger: false,
-         })
-         .ok(),
-      );
+      let button = add_media_action(MEDIA, &Row {
+         label:  "Hide media".to_owned(),
+         icon:   Some(Icon::Mana("EyeSlash".to_owned())),
+         danger: false,
+      });
+      MEDIA_BUTTON.set(match button {
+         Ok(button) => Some(button),
+         Err(err) => {
+            write(
+               Level::Warn,
+               &format!("hide-media: no button on media: {}", err.name()),
+            );
+            None
+         },
+      });
       sync_clicks(&Options::load());
       defer(RECHECK, 0);
       cleanse(false).await;

@@ -1,5 +1,5 @@
 //! Plugin buttons on the images and videos in messages, in a row beside
-//! Discord's GIF favorite star and shown with it.
+//! Discord's GIF favorite star, fading and sliding in and out with it.
 //!
 //! The star's selector knows the media but not its message, so the row a
 //! press lands in tells: [`crate::double_click`]'s row listener notes it in
@@ -49,6 +49,15 @@ const ICON_PX: f32 = 20.0;
 /// How long a row noted for a press stays the press's, well past one
 /// dispatch.
 const PRESS_WINDOW: Duration = Duration::from_millis(250);
+/// The star's own transitions: it fades over the first and slides down its
+/// last 16px over the second, both linear.
+const FADE: Duration = Duration::from_millis(100);
+const SLIDE: Duration = Duration::from_millis(200);
+const SLIDE_PX: f32 = 16.0;
+/// How many media's buttons are followed at once, and how long after its
+/// last draw one is taken for new.
+const MAX_FOLLOWED: usize = 64;
+const STALE: Duration = Duration::from_millis(500);
 
 struct Button {
    action: u64,
@@ -59,6 +68,8 @@ struct Button {
 static BUTTONS: RwLock<Vec<Button>> = RwLock::new(Vec::new());
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static DRAWN: AtomicBool = AtomicBool::new(false);
+/// The media whose buttons are in, or on their way in or out.
+static FOLLOWED: Mutex<Vec<Followed>> = Mutex::new(Vec::new());
 /// The message the row under the last press renders, the press's event and
 /// when.
 static PRESSED: Mutex<Option<(u64, usize, Instant)>> = Mutex::new(None);
@@ -68,9 +79,17 @@ pub fn active() -> bool {
    ACTIVE.load(Ordering::Acquire)
 }
 
-/// Adds `action`'s button, where the star and mouse listeners were found.
+/// Adds `action`'s button, where everything a drawn button and its press need
+/// was found: the star to sit beside, the wrapped row that names the message,
+/// and Discord's serializer to read it with.
 pub fn added(action: &WasmMediaAction) -> Result<(), UiRefusal> {
-   if !crate::favorite_media::ready() || !modal::listens() || !gpui::located() {
+   if !crate::favorite_media::ready()
+      || !crate::accessories::wraps_chat_rows()
+      || !crate::message::ready()
+      || !modal::listens()
+      || !gpui::located()
+      || !gpui::supports_push_any()
+   {
       return Err(UiRefusal::NotFoundInThisBuild);
    }
    let mut buttons = BUTTONS.write().unwrap_or_else(PoisonError::into_inner);
@@ -115,25 +134,124 @@ fn pressed_row(event: *const c_void) -> Option<u64> {
       .map(|(message, ..)| message)
 }
 
+/// How far the buttons of one media have followed its star.
+#[derive(Clone, Copy)]
+struct Followed {
+   media: (usize, usize),
+   /// Whether the star is to show, since when, and how opaque and how far
+   /// slid in the buttons were then, each from 0 to 1.
+   shown: bool,
+   since: Instant,
+   fade:  f32,
+   slide: f32,
+   drawn: Instant,
+}
+
+impl Followed {
+   fn at(&self, now: Instant) -> (f32, f32) {
+      let target = if self.shown { 1.0 } else { 0.0 };
+      let elapsed = now.saturating_duration_since(self.since).as_secs_f32();
+      let toward = |from: f32, over: Duration| {
+         (target - from).mul_add((elapsed / over.as_secs_f32()).min(1.0), from)
+      };
+      (toward(self.fade, FADE), toward(self.slide, SLIDE))
+   }
+
+   fn settled(&self, now: Instant) -> bool {
+      now.saturating_duration_since(self.since) >= SLIDE
+   }
+}
+
+/// Steps the buttons of `media` toward `shown`, the state the star follows,
+/// and returns how opaque and how far slid in they are now, `None` while
+/// they are out.
+fn follow(media: (usize, usize), shown: bool) -> Option<(f32, f32)> {
+   let now = Instant::now();
+   let mut followed = FOLLOWED.lock().unwrap_or_else(PoisonError::into_inner);
+   let at = followed.iter().position(|one| one.media == media);
+   // One not drawn for a while was scrolled away, so it starts over.
+   let at = at.filter(|&at| {
+      let fresh = now.saturating_duration_since(followed[at].drawn) < STALE;
+      if !fresh {
+         followed.swap_remove(at);
+      }
+      fresh
+   });
+   let Some(at) = at else {
+      if !shown {
+         return None;
+      }
+      if followed.len() >= MAX_FOLLOWED {
+         followed.retain(|one| now.saturating_duration_since(one.drawn) < STALE);
+         followed.truncate(MAX_FOLLOWED - 1);
+      }
+      followed.push(Followed {
+         media,
+         shown,
+         since: now,
+         fade: 0.0,
+         slide: 0.0,
+         drawn: now,
+      });
+      drop(followed);
+      crate::accessories::redraw();
+      return Some((0.0, 0.0));
+   };
+   let one = &mut followed[at];
+   one.drawn = now;
+   if one.shown != shown {
+      let (fade, slide) = one.at(now);
+      *one = Followed {
+         media,
+         shown,
+         since: now,
+         fade,
+         slide,
+         drawn: now,
+      };
+   }
+   let (fade, slide) = one.at(now);
+   let settled = one.settled(now);
+   if settled && !shown {
+      followed.swap_remove(at);
+      return None;
+   }
+   drop(followed);
+   if !settled {
+      // The star's transition has Discord draw these frames, except where
+      // reduced motion turns it off.
+      crate::accessories::redraw();
+   }
+   Some((fade, slide))
+}
+
 /// Puts the buttons beside the star the selector wrote to `out`, an
-/// `Option<AnyElement>`.
+/// `Option<AnyElement>`, for `media`. The star is transparent until `shown`,
+/// the pointer being over the media, and the buttons go with it.
 ///
 /// # Safety
 ///
 /// `out` is the selector's initialized return slot, on the UI thread.
-pub unsafe fn decorate(out: *mut u8) {
+pub unsafe fn decorate(out: *mut u8, media: (usize, usize), shown: bool) {
    // SAFETY: `None` is a zero first word, else `out` holds the element.
    if !active() || unsafe { out.cast::<u64>().read_unaligned() } == 0 {
       return;
    }
+   let Some((fade, slide)) = follow(media, shown) else {
+      return;
+   };
    let buttons = BUTTONS.read().unwrap_or_else(PoisonError::into_inner);
    let Some(mut row) = gpui::h_row(4.0, false) else {
       return;
    };
    gpui::style_div(&mut row, |s| {
       s.set(s.at.position, POSITION_ABSOLUTE);
-      s.length(s.at.inset[0], gpui::gpui_px(TOP_PX));
+      s.length(
+         s.at.inset[0],
+         gpui::gpui_px(SLIDE_PX.mul_add(slide - 1.0, TOP_PX)),
+      );
       s.length(s.at.inset[3], gpui::gpui_px(LEFT_PX));
+      s.float(s.at.opacity, fade);
    });
    for button in buttons.iter() {
       if let Some(mut element) = element(button) {
@@ -219,14 +337,57 @@ unsafe fn press(
       let Some(message) = pressed_row(event.cast()) else {
          return;
       };
+      // Without the message's own fields a plugin has nothing to act on, so
+      // the media keeps the press.
+      let Some(json) = crate::rows::json(message) else {
+         log::debug!("media buttons: no message for the row pressed on");
+         return;
+      };
       // The media under the button would open its viewer.
       // SAFETY: `app` is the live `&mut App` GPUI handed this listener.
       unsafe { modal::stop_propagation(app) };
-      let json = crate::rows::json(message).map_or_else(
-         || format!("{{\"id\":\"{message}\"}}"),
-         |json| json.to_string(),
-      );
       log::debug!("media buttons: pressed on {message}");
       phoenix_runtime::wasm_media_press(data as u64, &json);
    });
+}
+
+#[cfg(test)]
+mod tests {
+   use super::{
+      FADE,
+      Followed,
+      Instant,
+      SLIDE,
+   };
+
+   #[test]
+   fn buttons_turn_back_from_where_they_were() {
+      let start = Instant::now();
+      let mut one = Followed {
+         media: (1, 2),
+         shown: true,
+         since: start,
+         fade:  0.0,
+         slide: 0.0,
+         drawn: start,
+      };
+      assert_eq!(one.at(start + FADE / 2), (0.5, 0.25));
+      assert_eq!(one.at(start + FADE), (1.0, 0.5));
+      assert!(!one.settled(start + FADE));
+      assert_eq!(one.at(start + SLIDE), (1.0, 1.0));
+      assert!(one.settled(start + SLIDE));
+
+      // The pointer leaves with the buttons half way down.
+      let left = start + FADE;
+      let (fade, slide) = one.at(left);
+      one = Followed {
+         shown: false,
+         since: left,
+         fade,
+         slide,
+         ..one
+      };
+      assert_eq!(one.at(left + FADE), (0.0, 0.25));
+      assert_eq!(one.at(left + SLIDE), (0.0, 0.0));
+   }
 }

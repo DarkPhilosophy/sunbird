@@ -550,11 +550,12 @@ extern "C" fn accessory(
          out, window, favorite, id, format, allowed, selected, context,
       )
    };
-   // The star shows while the pointer is over the media, and plugin buttons
-   // with it.
+   // The star is drawn wherever it is allowed and fades in while `selected`,
+   // the pointer being over the media, and plugin buttons with it.
    if allowed != 0 {
+      let item = RENDERING_MEDIA.get().map_or(0, |media| media.item.addr());
       // SAFETY: the selector initialized its return slot on the UI thread.
-      unsafe { crate::media_actions::decorate(out) };
+      unsafe { crate::media_actions::decorate(out, (item, id), selected != 0) };
    }
    out
 }
