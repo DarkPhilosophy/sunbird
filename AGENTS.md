@@ -35,6 +35,7 @@ Read this file before changing code. Every fact here cost someone hours to learn
 | `crates/runtime-mobile/src/host.rs` | Phoenix's host call, event, and field numbers, read at startup from the installed APK's dex name table or the host's Swift name table on iOS (`host::send` and `host::ask` call host modules). |
 | `crates/runtime-mobile/src/picker.rs` | File picker, toasts, clipboard, and links through Phoenix's host modules. |
 | `crates/runtime-mobile/src/install.rs`, `loader.rs` | APK self-update and Android's installer opened through Discord's `FileProvider`. |
+| `crates/runtime-mobile/src/app_icon.rs` | The App icon setting on Android: redraws the installed APK's launcher icon with `patcher::set_icon` and hands it to the installer. |
 | `crates/runtime-desktop` | Desktop runtime for `Discord.exe`, Linux `discord-phoenix`, and macOS `Discord`: access gate, HTTP transport hooks, Sunbird pages in User Settings, message accessories, and the tray (`os.rs` holds per-OS code). |
 | `crates/ui-mobile` | Typed codec for mobile UI-op batches (`src/props.in` is Phoenix's prop table, `templates.json` holds captured layouts, `motion.rs` drives native springs, `mirror.rs` keeps a live view tree for host tests). |
 | `crates/ui-desktop` | Desktop UI host primitives (clipboard, URLs, notifications, tray, GPUI surface hooks), one file per OS. |

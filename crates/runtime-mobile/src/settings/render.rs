@@ -310,6 +310,8 @@ impl Settings {
             | Press::ImportList
             | Press::PickTheme
             | Press::PickIcon
+            | Press::PickAppIcon
+            | Press::RestoreAppIcon
             | Press::OpenSite
             | Press::Measure
             | Press::CheckUpdates

@@ -71,7 +71,7 @@ use crate::settings::{
 /// The Sunbird page: general and developer switches and what this build runs.
 pub fn main_sections(plugins: &[PluginInfo]) -> Vec<Tree> {
    let enabled = plugins.iter().filter(|plugin| plugin.state.is_on()).count();
-   vec![
+   let mut sections = vec![
       section("General", vec![switch_row(
          None,
          "Expand message box",
@@ -81,22 +81,93 @@ pub fn main_sections(plugins: &[PluginInfo]) -> Vec<Tree> {
          None,
       )]),
       debug_section(),
-      section("About", vec![
-         value_row("Version", phoenix_runtime::update::VERSION),
-         value_row("Runtime", "rquickjs"),
-         value_row("Gateway hooks", "registry pointer swap"),
-         // iOS hooks nothing inline: it swaps the bridge's vtable slots.
-         value_row(
-            "Hook library",
-            if cfg!(target_os = "ios") {
-               "vtable slot swap"
-            } else {
-               "ShadowHook"
-            },
-         ),
-         value_row("Enabled", &format!("{enabled} of {}", plugins.len())),
-      ]),
-   ]
+   ];
+   #[cfg(target_os = "android")]
+   sections.extend(app_icon_sections());
+   sections.push(section("About", vec![
+      value_row("Version", phoenix_runtime::update::VERSION),
+      value_row("Runtime", "rquickjs"),
+      value_row("Gateway hooks", "registry pointer swap"),
+      // iOS hooks nothing inline: it swaps the bridge's vtable slots.
+      value_row(
+         "Hook library",
+         if cfg!(target_os = "ios") {
+            "vtable slot swap"
+         } else {
+            "ShadowHook"
+         },
+      ),
+      value_row("Enabled", &format!("{enabled} of {}", plugins.len())),
+   ]));
+   sections
+}
+
+/// Which launcher icon is on and the rows that change it, with how the change
+/// under way stands below them.
+#[cfg(target_os = "android")]
+fn app_icon_sections() -> Vec<Tree> {
+   use patcher::LauncherIcon;
+
+   use crate::app_icon::{
+      self,
+      Installed,
+      State,
+   };
+   let shown = match app_icon::installed() {
+      Installed::Ready(shown) => shown,
+      Installed::Unavailable(reason) => {
+         return vec![
+            section("App icon", Vec::new()),
+            line(reason, Color::Muted.argb()),
+         ];
+      },
+   };
+   let state = app_icon::state();
+   let press = |press| (state != State::Preparing).then_some(press);
+   let mut rows = vec![
+      value_row(
+         "Icon",
+         if shown == LauncherIcon::Discord {
+            "Discord's"
+         } else {
+            "Custom image"
+         },
+      ),
+      button_row("Choose image", ICON_FILE, press(Press::PickAppIcon), false),
+   ];
+   if shown == LauncherIcon::Custom {
+      rows.push(button_row(
+         "Use Discord's icon",
+         ICON_RELOAD,
+         press(Press::RestoreAppIcon),
+         false,
+      ));
+   }
+   let note = match &state {
+      State::Preparing => {
+         Some((
+            "Changing the icon, Android's installer opens when it is ready.",
+            Color::Muted.argb(),
+         ))
+      },
+      State::Handed => {
+         Some((
+            "Android's installer has it. Tap Update there, then open Discord again.",
+            Color::Muted.argb(),
+         ))
+      },
+      State::Failed(error) => Some((error.as_str(), Color::Error.argb())),
+      State::Idle if shown == LauncherIcon::CustomUnkept => {
+         Some((
+            "To go back to Discord's icon, patch Discord again without one.",
+            Color::Muted.argb(),
+         ))
+      },
+      State::Idle => None,
+   };
+   let mut sections = vec![section("App icon", rows)];
+   sections.extend(note.map(|(text, color)| line(text, color)));
+   sections
 }
 
 pub fn plugins_sections(plugins: &[PluginInfo]) -> Vec<Tree> {
