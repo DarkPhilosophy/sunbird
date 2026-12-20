@@ -5,6 +5,7 @@
 #![cfg(any(windows, target_os = "macos", target_os = "linux"))]
 
 mod accessories;
+mod app_icon;
 #[cfg(any(x86_desktop, target_os = "macos"))]
 mod autoscroll;
 mod avatar_viewer;
@@ -1771,6 +1772,7 @@ impl Platform for Desktop {
          }
       }
       std::thread::spawn(discord_version::check);
+      app_icon::start();
       match phoenix_ui_desktop::claim_links() {
          Ok(()) | Err(phoenix_ui_desktop::Error::Unsupported) => {},
          Err(err) => log::info!("discord links stay with Discord: {err}"),

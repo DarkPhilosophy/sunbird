@@ -1268,6 +1268,7 @@ dependencies = [
  "libc",
  "log",
  "phoenix-hook",
+ "phoenix-icon",
  "phoenix-runtime",
  "phoenix-sigs",
  "phoenix-themes",

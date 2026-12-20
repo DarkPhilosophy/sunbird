@@ -541,13 +541,31 @@ then
 else
    echo "Couldn't write Sunbird's icon to $icon, so the menu shows a generic one." >&2
 fi
+# An image chosen in Sunbird's settings (icon=custom in launcher.conf, drawn
+# beside it as icon-<crc>.png) stays on the entries a refresh rewrites. Each
+# keeps its own icon's name beside it, which is what the settings go back to.
+custom_icon=
+runtime_home=${LIBDISCORD_DATA_DIR:-$data/discord-phoenix}/sunbird
+if [ "$(sed -n 's/^ *icon *= *//p' "$runtime_home/launcher.conf" 2>/dev/null | tail -n 1 | tr -d ' \r')" = custom ]; then
+   for found in "$runtime_home"/icon-*.png; do
+      [ -f "$found" ] && custom_icon=$found
+   done
+fi
+# The icon lines of an entry whose own icon is $1.
+icon_lines() {
+   if [ -n "$custom_icon" ]; then
+      printf 'Icon=%s\nX-Sunbird-Icon=%s\n' "$custom_icon" "$1"
+   else
+      printf 'Icon=%s\n' "$1"
+   fi
+}
 cat >"$menu_entry" <<EOF
 [Desktop Entry]
 Type=Application
 Name=Sunbird
 Comment=Discord with Sunbird
 Exec="$home/sunbird"$exec_args %U
-Icon=tools.sunbird.Sunbird
+$(icon_lines tools.sunbird.Sunbird)
 Terminal=false
 Categories=Network;InstantMessaging;
 MimeType=x-scheme-handler/discord;
@@ -576,7 +594,7 @@ Type=Application
 Name=Discord
 Comment=Discord with Sunbird
 Exec="$home/sunbird"$exec_args %U
-Icon=$discord_icon
+$(icon_lines "$discord_icon")
 StartupWMClass=com.discord.libdiscord
 NoDisplay=true
 Terminal=false
@@ -591,7 +609,7 @@ Type=Application
 Name=Sunbird (access gate only)
 Comment=Discord past the access gate, without plugins
 Exec="$home/sunbird" --no-runtime %U
-Icon=tools.sunbird.Sunbird
+$(icon_lines tools.sunbird.Sunbird)
 Terminal=false
 Categories=Network;InstantMessaging;
 EOF
