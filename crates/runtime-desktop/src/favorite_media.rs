@@ -545,11 +545,18 @@ extern "C" fn accessory(
       _ => format,
    };
    // SAFETY: the arguments and metadata lifetime come from the original caller.
-   unsafe {
+   let out = unsafe {
       ACCESSORY.wait()(
          out, window, favorite, id, format, allowed, selected, context,
       )
+   };
+   // The star shows while the pointer is over the media, and plugin buttons
+   // with it.
+   if allowed != 0 {
+      // SAFETY: the selector initialized its return slot on the UI thread.
+      unsafe { crate::media_actions::decorate(out) };
    }
+   out
 }
 
 fn ours(favorite: *const u8, found: &FavoriteMedia) -> bool {

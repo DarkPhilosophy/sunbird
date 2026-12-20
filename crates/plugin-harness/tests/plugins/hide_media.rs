@@ -804,3 +804,23 @@ scenario!(a_pending_hide_does_not_replace_newer_history, |app| {
    assert_eq!(shown.files(), ["new.png"]);
    assert!(shown.titles().is_empty());
 });
+
+scenario!(the_button_on_the_media_hides_it, |app| {
+   let button = app.media_button("Hide media");
+   if matches!(app.host(), Host::Android | Host::Ios) {
+      assert!(button.is_none(), "phones draw no media buttons");
+      return;
+   }
+   app.receive(Event::MessageCreate, &post())
+      .expect("Discord takes the message");
+   app.action_labeled("Show media")
+      .press(&Message::new(900).in_channel(500).saying("look"));
+   assert_eq!(app.edited().expect("the media comes back").files(), [
+      "photo.png"
+   ]);
+
+   button.expect("desktop draws the button").press(&post());
+
+   let hidden = app.edited().expect("the media goes away");
+   assert!(hidden.files().is_empty());
+});

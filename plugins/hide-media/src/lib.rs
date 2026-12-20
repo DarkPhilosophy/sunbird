@@ -60,15 +60,20 @@ use sunbird::plugin::{
       held,
       sql,
    },
-   types::Platform,
+   types::{
+      Icon,
+      Platform,
+   },
    ui::{
       Action,
       Choice as Row,
       Decorator,
+      MediaAction,
       MessageAction,
       Mounted,
       Piece,
       Rendered,
+      add_media_action,
       add_message_action,
       add_message_click,
       decorate,
@@ -130,6 +135,8 @@ struct Options {
 
 const SHOW: u32 = 1;
 const HIDE: u32 = 2;
+/// The Hide media button on the media itself.
+const MEDIA: u32 = 8;
 /// `deferred` tag: show the media of a clicked message.
 const CLICK: u32 = 3;
 /// `deferred` tag: forget the oldest hidden messages no account's cache holds.
@@ -190,6 +197,7 @@ thread_local! {
    static HOOKS: RefCell<Vec<Subscription>> = const { RefCell::new(Vec::new()) };
    static RESPONSES: RefCell<Vec<Interceptor>> = const { RefCell::new(Vec::new()) };
    static ACTIONS: RefCell<Vec<Action>> = const { RefCell::new(Vec::new()) };
+   static MEDIA_BUTTON: RefCell<Option<MediaAction>> = const { RefCell::new(None) };
    static CLICKS: RefCell<Option<Mounted>> = const { RefCell::new(None) };
    /// Clicked hidden messages, until `deferred` shows their media.
    static CLICKED: RefCell<HashMap<u64, Message>> = RefCell::new(HashMap::new());
@@ -1331,8 +1339,8 @@ struct HideMedia;
    // from, as Discord sent it.
    grants: [gateway, rewrite, discord_write, http],
    description: "Hides attachments, link previews and stickers until you show them",
-   version: "1.0.4",
-   min_sunbird: "2026.12.19.1908",
+   version: "1.0.5",
+   min_sunbird: "2026.12.20.1615",
    author: "DarkPhilosophy",
 )]
 impl Plugin for HideMedia {
@@ -1366,6 +1374,15 @@ impl Plugin for HideMedia {
          action("Show media", SHOW)?,
          action("Hide media", HIDE)?,
       ]);
+      // Only desktop draws it, so phones go on without.
+      MEDIA_BUTTON.set(
+         add_media_action(MEDIA, &Row {
+            label:  "Hide media".to_owned(),
+            icon:   Some(Icon::Mana("EyeSlash".to_owned())),
+            danger: false,
+         })
+         .ok(),
+      );
       sync_clicks(&Options::load());
       defer(RECHECK, 0);
       cleanse(false).await;
@@ -1428,7 +1445,7 @@ impl Plugin for HideMedia {
    async fn message_action(tag: u32, _child: Option<u32>, message: &Message) {
       match tag {
          SHOW => reveal(message).await,
-         HIDE => hide(message).await,
+         HIDE | MEDIA => hide(message).await,
          _ => {},
       }
    }

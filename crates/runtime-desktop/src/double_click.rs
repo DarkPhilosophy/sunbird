@@ -134,6 +134,7 @@ fn active() -> bool {
    [&ACTIVE, &CLICKS, &WASM_ACTIVE, &WASM_CLICKS]
       .iter()
       .any(|flag| flag.load(Ordering::Acquire))
+      || crate::media_actions::active()
 }
 
 fn row_json(message: u64) -> String {
@@ -361,6 +362,8 @@ unsafe fn row_press(
       if phase != modal::PHASE_CAPTURE || !modal::hovered(hitbox, window) {
          return;
       }
+      let message = data as u64;
+      crate::media_actions::note_row(message, event.cast_const().cast());
       // SAFETY: GPUI passes the live `MouseDownEvent`.
       let (count, button) = unsafe {
          (
@@ -371,7 +374,6 @@ unsafe fn row_press(
       if button != LEFT {
          return;
       }
-      let message = data as u64;
       let held = Os::keys_held();
       if count == 1 {
          if clicked(message, held) {

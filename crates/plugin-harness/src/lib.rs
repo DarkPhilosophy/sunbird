@@ -26,6 +26,7 @@ pub use app::{
    ChannelAction,
    Draft,
    Event,
+   MediaButton,
    Message,
    Method,
    Panel,

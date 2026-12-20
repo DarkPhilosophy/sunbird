@@ -3344,6 +3344,14 @@ impl ui::Host for Guest {
       self.add_gif_action(tag, row)
    }
 
+   fn add_media_action(
+      &mut self,
+      tag: u32,
+      row: ui::Choice,
+   ) -> Result<Resource<crate::wasm::actions::MediaAction>, ui::UiError> {
+      self.add_media_action(tag, row)
+   }
+
    fn add_completions(
       &mut self,
       rows: Vec<ui::Completion>,
