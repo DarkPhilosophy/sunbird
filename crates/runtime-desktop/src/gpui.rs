@@ -691,6 +691,10 @@ enum Action {
    ApplyUpdates,
    RestartSunbird,
    RestartWithoutPlugins,
+   /// Asks for a PNG to show as the app's icon.
+   ChooseAppIcon,
+   /// Goes back to the install's own icon, or to Discord's.
+   ResetAppIcon(crate::config::AppIcon),
    #[cfg(any(windows, target_os = "linux"))]
    DiscordUpdate(DiscordStep),
    RefreshCatalog,
@@ -935,6 +939,8 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::RestartWithoutPlugins => {
             std::thread::spawn(crate::safe_mode::restart_without_plugins);
          },
+         Action::ChooseAppIcon => crate::app_icon::choose(),
+         Action::ResetAppIcon(to) => crate::app_icon::reset(to),
          #[cfg(any(windows, target_os = "linux"))]
          Action::DiscordUpdate(step) => general::run_discord_step(step),
          Action::RefreshCatalog => {

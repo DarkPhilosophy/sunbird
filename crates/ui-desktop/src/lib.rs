@@ -15,7 +15,10 @@
 #[cfg(windows)] mod windows;
 
 use std::{
-   path::PathBuf,
+   path::{
+      Path,
+      PathBuf,
+   },
    sync::{
       Arc,
       OnceLock,
@@ -28,6 +31,7 @@ use std::{
 
 #[cfg(target_os = "linux")] use linux::Host as Os;
 #[cfg(target_os = "macos")] use macos::Host as Os;
+#[cfg(target_os = "macos")] pub use macos::bundle_info;
 #[cfg(target_os = "macos")] pub use macos::input;
 #[cfg(target_os = "macos")] pub use macos::redraw_windows;
 #[cfg(windows)] use windows::Host as Os;
@@ -294,6 +298,12 @@ trait DesktopHost {
    /// Makes Discord's own start-at-login entry start it through
    /// [`Self::launcher`].
    fn claim_startup() -> Result<(), Error> {
+      Err(Error::Unsupported)
+   }
+
+   /// Shows the image at `icon` as the app's icon, or the install's own for
+   /// `None`.
+   fn set_app_icon(_icon: Option<&Path>) -> Result<(), Error> {
       Err(Error::Unsupported)
    }
 }
@@ -581,6 +591,18 @@ pub fn claim_links() -> Result<(), Error> {
 /// Makes Discord's own "open on startup" switch start Discord with Sunbird.
 pub fn claim_startup() -> Result<(), Error> {
    Os::claim_startup()
+}
+
+/// Shows the image at `icon` as the app's icon, or the install's own for
+/// `None`, wherever this OS lets a running app change it.
+///
+/// On macOS that is this run's Dock tile, from any image `AppKit` reads; the
+/// launcher draws the bundle itself from its next start. On Windows it is an
+/// `.ico` for Discord's windows and for every shortcut that starts the
+/// launcher. On Linux it is a PNG for the menu entries the installer wrote,
+/// which is where desktops take a window's icon from.
+pub fn set_app_icon(icon: Option<&Path>) -> Result<(), Error> {
+   Os::set_app_icon(icon)
 }
 
 static NOTIFICATION_HANDLER: OnceLock<fn(&str, &str)> = OnceLock::new();

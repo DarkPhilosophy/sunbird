@@ -26,6 +26,8 @@ use crate::{
    TrayAction,
 };
 
+mod icon;
+
 const CF_UNICODETEXT: u32 = 13;
 const SM_SWAPBUTTON: i32 = 23;
 const GMEM_MOVEABLE: u32 = 0x0002;
@@ -1361,6 +1363,10 @@ impl DesktopHost for Host {
 
    fn launcher() -> Option<PathBuf> {
       launcher()
+   }
+
+   fn set_app_icon(icon: Option<&Path>) -> Result<(), Error> {
+      icon::set(icon)
    }
 
    fn set_autostart(mode: Autostart) -> Result<(), Error> {

@@ -10,6 +10,7 @@ base64             = { workspace = true }
 crc32fast          = { workspace = true }
 log                = { workspace = true }
 phoenix-hook       = { workspace = true }
+phoenix-icon       = { workspace = true }
 phoenix-runtime    = { features = [ "sqlite" ], workspace = true }
 phoenix-sigs       = { workspace = true }
 phoenix-themes     = { workspace = true }
