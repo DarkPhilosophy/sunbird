@@ -1470,6 +1470,11 @@ impl Platform for Desktop {
       composer::input::insert(self, text)
    }
 
+   #[cfg(any(x86_desktop, arm64_desktop))]
+   fn composer_text(&self) -> Option<String> {
+      composer::input::text(self)
+   }
+
    fn double_taps(&self, on: bool) -> Result<(), UiRefusal> {
       double_click::set_wasm_active(on);
       Ok(())
@@ -1671,6 +1676,7 @@ impl Platform for Desktop {
       // The start thread usually gets here before Discord's first frame, so a
       // hidden saved theme doesn't flash.
       looks::follow_theme_plugins();
+      backdrop::started();
       let Some(state) = phoenix_runtime::state() else {
          return;
       };

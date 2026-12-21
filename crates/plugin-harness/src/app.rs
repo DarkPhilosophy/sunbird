@@ -38,7 +38,6 @@ use phoenix_runtime::{
    arguments::Input,
    discord::{
       self,
-      RequestAction,
    },
    wasm::commands,
 };
@@ -1586,11 +1585,7 @@ impl App {
    fn observed(&self, url: &str, body: Vec<u8>) -> Option<Vec<u8>> {
       let action = discord::observe_request("POST", url, &[], &body).now_or_pass();
       self.session.wait().expect("the plugin settles");
-      match action {
-         RequestAction::Pass => Some(body),
-         RequestAction::Replace(body) | RequestAction::Rewrite { body, .. } => Some(body),
-         RequestAction::Drop | RequestAction::Respond { .. } => None,
-      }
+      action.outgoing(body)
    }
 
    /// Has Discord answer the client's own `read` with `answer`, and returns
@@ -2015,6 +2010,23 @@ impl App {
       RECORDER.composed()
    }
 
+   /// What `text` would be posted as in the open channel, as a plugin asking
+   /// `messages.sent-as` hears it: past the send hooks and the request
+   /// hooks, with nothing sent. `None` when a plugin keeps it from going out.
+   #[must_use]
+   pub fn rehearse(&self, text: &str) -> Option<String> {
+      let channel = RECORDER.discord(|discord| discord.open()).unwrap_or(1);
+      let posted = phoenix_runtime::wasm_sent_as(&channel.to_string(), text.to_owned());
+      self.session.wait().expect("the plugin settles");
+      posted
+   }
+
+   /// Types `text` into the message box, in place of what it held, and sends
+   /// nothing. A plugin reads it while a channel is open.
+   pub fn type_message(&self, text: &str) {
+      RECORDER.type_message(text);
+   }
+
    /// The plugin's setting `key`, as its settings page changes it.
    #[must_use]
    pub const fn setting(&self, key: &'static str) -> Setting<'_> {
@@ -2275,6 +2287,24 @@ impl App {
       let first = self.session.taken()?;
       self.session.taken()?;
       Some(serde_json::from_str(&first).expect("the plugin leaves a message"))
+   }
+
+   /// The message the plugin added on this device only, `None` when it added
+   /// none. Discord takes it like a change [`Self::edited`] reads.
+   #[must_use]
+   pub fn added(&self) -> Option<Received> {
+      while self.session.taken().is_some() {}
+      self.change(Change::Typing {
+         user:    ACCOUNT + 1,
+         channel: 1,
+      });
+      let mut last = self.session.taken()?;
+      let mut message = None;
+      while let Some(next) = self.session.taken() {
+         message = Some(last);
+         last = next;
+      }
+      serde_json::from_str(&message?).ok()
    }
 
    /// What the plugin draws at `spot` for the thing with `id`, by priority,

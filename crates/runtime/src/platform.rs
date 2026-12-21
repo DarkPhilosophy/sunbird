@@ -967,6 +967,8 @@ pub enum MenuTarget {
    Guild,
    /// The toolbar over a hovered message, where a row is a button.
    MessageToolbar,
+   /// A server folder in the server list.
+   Folder,
 }
 
 /// Which side of one of Discord's own menu rows a plugin's row goes.
@@ -1494,6 +1496,11 @@ pub trait Platform: Sync {
 
    fn insert_composer(&self, _text: &str) -> Result<(), UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// What the open channel's message box holds, or `None` without one to read.
+   fn composer_text(&self) -> Option<String> {
+      None
    }
 
    /// Registers a wasm plugin's slash command with the platform's `/` list.
