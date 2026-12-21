@@ -1346,7 +1346,12 @@ unsafe extern "C" fn status_menu_detour(
          if rc.is_null() || unsafe { (*rc).strong } != 1 || unsafe { (*rc).weak } != 1 {
             return;
          }
-         let me = phoenix_runtime::account::current_user().unwrap_or_default();
+         // The rows are about you, so there are none while nobody is known
+         // to be signed in.
+         let Some(me) = phoenix_runtime::account::current_user() else {
+            log::warn!("desktop context menu: no account yet, no rows in the status menu");
+            return;
+         };
          // SAFETY: as above; the vec is the `Rc`'s value, ours to grow.
          add_rows(syms, unsafe { &raw mut (*rc).value }, Target::Status(me));
       });

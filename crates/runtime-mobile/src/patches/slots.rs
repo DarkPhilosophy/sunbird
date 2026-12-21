@@ -434,14 +434,12 @@ impl Patches {
                queue(Job::Evaluate(key.0, key.1));
                return Vec::new();
             }
-            if self.results.contains_key(&key) {
-               // What it said last stays drawn, and the next opening asks
-               // again.
-               self.busy.remove(&key);
-               self.pending.remove(&key);
-               return Vec::new();
-            }
-            Outcome::Text(None)
+            // What it said last stands, and the next opening asks again.
+            self
+               .results
+               .get(&key)
+               .cloned()
+               .unwrap_or(Outcome::Text(None))
          },
          outcome => outcome,
       };
