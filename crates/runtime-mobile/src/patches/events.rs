@@ -110,6 +110,7 @@ impl Patches {
             frames.push(raw);
             continue;
          };
+         self.note_account_press(*node, *event);
          if *event == Prop::PRESS.key() {
             if let Some(question) = self.confirmations.remove(node) {
                question.confirm(self, &mut frames);
@@ -128,6 +129,19 @@ impl Patches {
          0 => Action::Drop,
          1 => Action::Replace(frames.remove(0)),
          _ => Action::Replace(encode_batch(&frames)),
+      }
+   }
+
+   /// Notes the account a press in the account sheet's list brings to the
+   /// front.
+   fn note_account_press(&self, node: i32, event: Key) {
+      if event == Prop::PRESS.key()
+         && let Some(user) = self
+            .mirror
+            .accessibility_id(node)
+            .and_then(aids::account_row)
+      {
+         crate::front::is(user);
       }
    }
 

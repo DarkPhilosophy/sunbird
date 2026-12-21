@@ -734,8 +734,11 @@ unsafe fn send_detour(self_ptr: *const c_void, req: *mut c_void) -> RawPinnedFut
    } else {
       panic::catch_unwind(AssertUnwindSafe(|| {
          // SAFETY: `req` is a live owned `TransportRequest` passed by
-         // `libdiscord_http`, laid out as the locator found.
+         // libdiscord_http, laid out as the locator found.
          let fields = unsafe { fields(req, installed.request) };
+         // SAFETY: `req` is a live owned `TransportRequest`, whose header map
+         // comes first.
+         unsafe { spoof_identity(req.cast(), &fields) };
          // SAFETY: as above, and `self_ptr` is the transport sending it.
          unsafe { outgoing::observe(self_ptr, req, &fields) };
          observe(&fields.method, &fields.url, &fields.headers, fields.body)
@@ -1470,6 +1473,61 @@ fn replace_body(req: &mut HostRequest<'_>, body: Vec<u8>) {
    } else if req.body.tag == req.empty_tag {
       req.body.tag = req.bytes_tag;
       req.body.bytes = make_owned_bytes(body);
+   }
+}
+
+/// Writes into the request's `X-Super-Properties` the platform its token
+/// signed in as, or the one asked for when it has no token: Discord ends a
+/// token which speaks as another platform than its sign-in did.
+///
+/// # Safety
+///
+/// `map` is the live header map of a request `send` owns, which `fields` were
+/// read from.
+unsafe fn spoof_identity(map: *mut RawHeaderMap, fields: &Fields<'_>) {
+   // SAFETY: forwarded from the caller.
+   let map = unsafe { &*map };
+   if map.entries_ptr.is_null() || map.entries_len > MOST_HEADERS {
+      return;
+   }
+   let header = |name: &str| {
+      fields
+         .headers
+         .iter()
+         .find(|(own, _)| own.eq_ignore_ascii_case(name))
+         .map(|(_, value)| value.as_str())
+   };
+   let Some(path) = api_path(&fields.url) else {
+      return;
+   };
+   let Some(replacement) = header("x-super-properties").and_then(|properties| {
+      phoenix_runtime::spoof::request(&fields.method, path, header("authorization"), properties)
+   }) else {
+      return;
+   };
+   for index in 0..map.entries_len {
+      // SAFETY: `entries_ptr` holds `entries_len` initialized buckets, and
+      // the request is ours to change until `send` takes it on.
+      let bucket = unsafe { &mut *map.entries_ptr.cast_mut().add(index) };
+      if bucket.tag & 0xFF == 2 {
+         continue;
+      }
+      // SAFETY: as above.
+      let Some(name) = (unsafe { header_name(bucket) }) else {
+         continue;
+      };
+      if bucket.value.vtable.is_null() {
+         continue;
+      }
+      if !name.eq_ignore_ascii_case("x-super-properties") {
+         continue;
+      }
+      let old = &bucket.value;
+      // SAFETY: drops the old `Bytes` through its own vtable, then puts ours
+      // in its place.
+      unsafe { ((*old.vtable).drop)(old.data.load(Ordering::Relaxed), old.ptr, old.len) };
+      bucket.value = make_owned_bytes(replacement.into_bytes());
+      break;
    }
 }
 

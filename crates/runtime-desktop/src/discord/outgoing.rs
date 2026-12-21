@@ -557,6 +557,10 @@ pub fn send(
          .iter()
          .find(|kept| kept.credential == credential)
          .ok_or(DiscordError::NoSession)?;
+      // As the platform the account's token signed in as, like Discord's
+      // own requests go.
+      let mut headers = headers;
+      phoenix_runtime::spoof::rewrite_headers(method, url, &mut headers);
       Outgoing::build(template, method, url, headers, body).map_err(|why| failed(&why))?
    };
    let _flying = IN_FLIGHT

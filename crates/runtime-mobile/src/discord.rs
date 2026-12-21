@@ -201,8 +201,10 @@ pub fn intercept_call(frame: &[u8]) -> Action {
    };
    let (method, url) = (method.to_owned(), url.to_owned());
    observe_call(&call, keys, &method, &url);
-   let headers = headers(&call.args, keys.headers);
+   let mut headers = headers(&call.args, keys.headers);
+   let presented = present_platform(&mut call, keys, &method, &url, &mut headers);
    match observe_request(&method, &url, &headers, &call.body).now_or_pass() {
+      RequestAction::Pass if presented => Action::Replace(bridge::reencoded(frame, &call)),
       RequestAction::Pass => Action::Pass,
       RequestAction::Drop => Action::Drop,
       RequestAction::Respond { .. } => {
@@ -228,6 +230,57 @@ pub fn intercept_call(frame: &[u8]) -> Action {
          Action::Replace(call.encode())
       },
    }
+}
+
+/// Writes into the request's `X-Super-Properties` the platform its token
+/// signed in as, or the one asked for when it has no token: Discord ends a
+/// token which speaks as another platform than its sign-in did. Whether the
+/// request changed.
+fn present_platform(
+   call: &mut HostCall,
+   keys: Numbers,
+   method: &str,
+   url: &str,
+   headers: &mut [(String, String)],
+) -> bool {
+   const PROPERTIES: &str = "x-super-properties";
+
+   if !crate::PRESENTS_PLATFORMS {
+      return false;
+   }
+   let value = |headers: &[(String, String)]| {
+      headers
+         .iter()
+         .find(|(name, _)| name.eq_ignore_ascii_case(PROPERTIES))
+         .map(|(_, value)| value.clone())
+   };
+   let before = value(headers);
+   phoenix_runtime::spoof::rewrite_headers(method, url, headers);
+   let Some(presented) = value(headers).filter(|after| before.as_ref() != Some(after)) else {
+      return false;
+   };
+   let Value::Obj(ref mut fields) = call.args else {
+      return false;
+   };
+   let mut written = false;
+   for (key, value) in fields.iter_mut() {
+      if *key != keys.headers {
+         continue;
+      }
+      let Value::Arr(pairs) = value else {
+         continue;
+      };
+      for pair in pairs.iter_mut() {
+         if let Value::Arr(parts) = pair
+            && let [Value::Str(name), Value::Str(value)] = parts.as_mut_slice()
+            && name.eq_ignore_ascii_case(PROPERTIES)
+         {
+            value.clone_from(&presented);
+            written = true;
+         }
+      }
+   }
+   written
 }
 
 /// Puts `body` in place of the request's own.
@@ -378,7 +431,12 @@ pub fn send(
    headers: Vec<(String, String)>,
    body: Vec<u8>,
 ) -> Result<Response, DiscordError> {
-   let (url, merged) = session_request(Account::Latest, path, headers)?;
+   let (url, mut merged) = session_request(Account::Latest, path, headers)?;
+   // As the platform the account's token signed in as, like Phoenix's own
+   // requests go.
+   if crate::PRESENTS_PLATFORMS {
+      phoenix_runtime::spoof::rewrite_headers(method, &url, &mut merged);
+   }
    let keys = Numbers::get().ok_or(DiscordError::NoHostNames)?;
    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
    let pairs = merged
