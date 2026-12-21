@@ -473,18 +473,21 @@ impl Patches {
       let place = key.1.clone();
       let was = self.results.insert(key, outcome);
       // The content's tint waits for the last answer about the message, so
-      // that answer draws it even when its own row stays hidden.
+      // that answer draws it even when its own row stays hidden: the tint an
+      // answer gives, or the end of one no answer gives any more.
+      let tinted = matches!(&place, Place::Message(message) if self.tints.contains_key(message));
       let tints = target == Target::Content
          && !self.contributions.iter().any(|known| {
             known.target == target && self.pending.contains(&(known.id, place.clone()))
          })
-         && self.contributions.iter().any(|known| {
-            known.target == target
-               && matches!(
-                  self.results.get(&(known.id, place.clone())),
-                  Some(Outcome::Text(Some(rendered))) if rendered.tint.is_some()
-               )
-         });
+         && (tinted
+            || self.contributions.iter().any(|known| {
+               known.target == target
+                  && matches!(
+                     self.results.get(&(known.id, place.clone())),
+                     Some(Outcome::Text(Some(rendered))) if rendered.tint.is_some()
+                  )
+            }));
       if !tints && (same || (!visible && !was.as_ref().is_some_and(shows))) {
          return Vec::new();
       }
@@ -526,7 +529,18 @@ impl Patches {
 #[cfg(test)]
 mod tests {
    use super::*;
-   use crate::patches::Contribution;
+   use crate::patches::{
+      Contribution,
+      worker::queued,
+   };
+
+   /// How often `id` was asked about `place` since the last look.
+   fn asked(id: ContributionId, place: &Place) -> usize {
+      queued()
+         .iter()
+         .filter(|job| matches!(job, Job::Evaluate(asked, at) if *asked == id && at == place))
+         .count()
+   }
 
    #[test]
    fn an_opening_asks_again_once_an_earlier_answer_comes() {
@@ -549,11 +563,15 @@ mod tests {
 
       // The sheet opens, closes and opens again before the plugin answers.
       patches.ask_again(Target::Action, &place);
+      assert_eq!(asked(id, &place), 1, "the first opening is asked");
       patches.ask_again(Target::Action, &place);
+      assert_eq!(asked(id, &place), 0, "an answer is on its way");
       patches.evaluated(id, place.clone(), Outcome::Shown(false));
       assert!(patches.pending.contains(&key), "the second opening is asked");
+      assert_eq!(asked(id, &place), 1, "the second opening is asked");
 
-      patches.evaluated(id, place, Outcome::Shown(true));
+      patches.evaluated(id, place.clone(), Outcome::Shown(true));
+      assert_eq!(asked(id, &place), 0);
       assert!(!patches.pending.contains(&key));
       assert!(matches!(patches.results.get(&key), Some(Outcome::Shown(true))));
    }
@@ -579,11 +597,15 @@ mod tests {
       // The sheet opens again before the plugin said anything about the row.
       patches.ask_again(Target::Action, &place);
       assert!(patches.pending.contains(&key), "the first opening is asked");
+      assert_eq!(asked(id, &place), 1, "the first opening is asked");
       patches.ask_again(Target::Action, &place);
+      assert_eq!(asked(id, &place), 0, "an answer is on its way");
       patches.evaluated(id, place.clone(), Outcome::Shown(false));
       assert!(patches.pending.contains(&key), "the second opening is asked");
+      assert_eq!(asked(id, &place), 1, "the second opening is asked");
 
-      patches.evaluated(id, place, Outcome::Shown(true));
+      patches.evaluated(id, place.clone(), Outcome::Shown(true));
+      assert_eq!(asked(id, &place), 0);
       assert!(!patches.pending.contains(&key));
    }
 }
