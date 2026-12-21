@@ -21,6 +21,7 @@ pub mod commands;
 pub mod decorations;
 pub mod endpoint;
 pub mod entities;
+mod files;
 pub mod imports;
 pub mod json;
 pub mod pages;
@@ -164,7 +165,7 @@ impl Manifest {
 }
 
 /// One interface a plugin may import, and the grant that allows it.
-const GRANTED: [(&str, Option<Permission>); 25] = [
+const GRANTED: [(&str, Option<Permission>); 26] = [
    ("types", None),
    ("entities", None),
    ("host", None),
@@ -184,6 +185,7 @@ const GRANTED: [(&str, Option<Permission>); 25] = [
    ("discord", Some(Permission::DiscordRead)),
    ("discord-write", Some(Permission::DiscordWrite)),
    ("http", Some(Permission::Http)),
+   ("files", Some(Permission::Files)),
    ("messages", Some(Permission::Messages)),
    ("native", Some(Permission::Native)),
    ("gateway-send", Some(Permission::GatewaySend)),

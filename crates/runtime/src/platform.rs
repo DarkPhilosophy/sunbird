@@ -5,7 +5,10 @@
 
 use std::{
    ffi::c_void,
-   path::Path,
+   path::{
+      Path,
+      PathBuf,
+   },
    str::FromStr,
    sync::Arc,
    time::{
@@ -368,6 +371,12 @@ pub enum Decoration {
    MessageContent,
    /// After a message's timestamp, by message id.
    MessageHeader,
+   /// A small mark on a message, by message id: after the author's name
+   /// where the message shows one, else beside its text while the pointer is
+   /// over the message, or under its content where a row cannot tell the
+   /// pointer is over it. Phones draw it after the timestamp, or beside the
+   /// text of a message that shows none.
+   MessageMark,
    /// A message's body text, which a decorator's tint mixes into, by message
    /// id.
    MessageText,
@@ -1522,6 +1531,11 @@ pub trait Platform: Sync {
       None
    }
 
+   /// Starts `gesture` on `message` as a double tap that picked it would.
+   fn start_gesture(&self, _message: u64, _gesture: Gesture) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
    /// Registers a wasm plugin's slash command with the platform's `/` list.
    fn command_added(&self, _command: &WasmCommand) -> Result<(), CommandRefusal> {
       Err(CommandRefusal::NotOnThisPlatform)
@@ -1636,6 +1650,16 @@ pub trait Platform: Sync {
 
    fn open_themes_folder(&self) -> Result<(), LookError> {
       Err(LookError::NotOnThisPlatform)
+   }
+
+   /// Show an existing export directory in the file manager. Blocks.
+   fn show_folder(&self, _dir: &Path) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// Native Save As dialog. Blocks until the user chooses a path or cancels.
+   fn save_path(&self, _suggested: &str) -> Result<Option<PathBuf>, UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
    }
 
    fn font_families(&self) -> Result<Vec<String>, LookError> {

@@ -599,6 +599,10 @@ fn view_event(
    if message.is_some_and(|message| double_tap::tapped(node, event, payload, message)) {
       return Vec::new();
    }
+   // A click a plugin took is kept from Discord, which the held frame is.
+   if frame.is_some() && message.is_some_and(|message| double_tap::clicked(event, message)) {
+      return Vec::new();
+   }
    let consumed = phoenix_runtime::engine().is_some_and(|engine| {
       view::view_event(
          &engine,

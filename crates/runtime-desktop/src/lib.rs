@@ -66,6 +66,7 @@ mod gpui_theme;
 mod headers;
 mod health;
 mod holds;
+mod icon_packs;
 mod icons;
 mod idle_timeout;
 mod js;
@@ -166,6 +167,7 @@ use phoenix_runtime::{
    DiscordBuild,
    Error,
    FloatingPanelLook,
+   Gesture,
    HeldKeys,
    Here,
    Holding,
@@ -521,6 +523,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    };
 
    phoenix_runtime::set_platform(&Desktop);
+   icon_packs::load(home);
    // Before any hook: the first request must know what its token signed in
    // as.
    phoenix_runtime::spoof::remember_in(home.join(PLATFORM_SIGN_INS));
@@ -1475,6 +1478,16 @@ impl Platform for Desktop {
       composer::input::text(self)
    }
 
+   #[cfg(any(x86_desktop, target_os = "macos"))]
+   fn start_gesture(&self, message: u64, gesture: Gesture) -> Result<(), UiRefusal> {
+      double_click::pane::queue(message, gesture)
+   }
+
+   #[cfg(not(any(x86_desktop, target_os = "macos")))]
+   fn start_gesture(&self, _message: u64, _gesture: Gesture) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
    fn double_taps(&self, on: bool) -> Result<(), UiRefusal> {
       double_click::set_wasm_active(on);
       Ok(())
@@ -1573,6 +1586,14 @@ impl Platform for Desktop {
       let dir = looks::themes_dir();
       std::thread::spawn(move || gpui_theme::open_dir(&dir));
       Ok(())
+   }
+
+   fn show_folder(&self, dir: &Path) -> Result<(), UiRefusal> {
+      gpui_theme::show_dir(dir).map_err(|_| UiRefusal::Failed)
+   }
+
+   fn save_path(&self, suggested: &str) -> Result<Option<PathBuf>, UiRefusal> {
+      phoenix_ui_desktop::save_path(suggested).map_err(|_| UiRefusal::Failed)
    }
 
    fn font_families(&self) -> Result<Vec<String>, LookError> {
@@ -2177,6 +2198,7 @@ fn redecorate(decoration: Decoration, id: Option<u64>) {
    match decoration {
       Decoration::MessageContent
       | Decoration::MessageHeader
+      | Decoration::MessageMark
       | Decoration::MessageContentMarkup
       | Decoration::MessageText
       | Decoration::MessageEdits

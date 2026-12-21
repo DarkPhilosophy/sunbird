@@ -90,6 +90,7 @@ fn config_path(home: &Path) -> PathBuf {
 /// Phoenix at them. Runs once, before the guest's first render where it can:
 /// from the loader's constructor on Android, and ahead of the bridge on iOS.
 pub fn start(image: &'static Image<'static>, home: &Path) {
+   crate::icons::load(home);
    let began = Instant::now();
    let found = Tables::find(image);
    let located = began.elapsed();

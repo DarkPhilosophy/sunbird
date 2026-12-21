@@ -96,6 +96,21 @@ type RenderRowFn = unsafe extern "C" fn(
    #[cfg(not(windows))] f0: f32,
 ) -> *mut RawAnyElement;
 
+/// Whether a piece draws in a message's header.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Header {
+   /// Under the content, on a line of its own.
+   #[default]
+   No,
+   /// From a `message-header` decorator: drawn after the author's name where
+   /// the message has a header, under its content where it has none.
+   Piece,
+   /// From a `message-mark` decorator: a header piece too, but where the
+   /// message has no header, drawn beside its text while the pointer is over
+   /// the message, when a row can tell.
+   Mark,
+}
+
 /// One rendered plugin message accessory line for Desktop GPUI.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RenderedAccessory {
@@ -111,9 +126,8 @@ pub struct RenderedAccessory {
    pub icons:      Vec<gpui::Icon>,
    /// Where in a channel row it draws.
    pub side:       Side,
-   /// From a `message-header` decorator: drawn after the author's name where
-   /// the message has a header, under its content where it has none.
-   pub header:     bool,
+   /// Whether it draws in the message's header, and as what.
+   pub header:     Header,
    /// `text` as Discord markup with the names it shows, drawn in its place
    /// under a message.
    pub markup:     Option<Arc<crate::markup::Prepared>>,
@@ -151,7 +165,7 @@ impl RenderedAccessory {
          text_color: None,
          icons: rendered.icons().take(8).filter_map(icon_of).collect(),
          side,
-         header: false,
+         header: Header::No,
          markup: None,
          edits: Vec::new(),
          row: None,
@@ -206,7 +220,11 @@ impl RenderedAccessory {
          },
          _ => {
             Self {
-               header: decoration == Decoration::MessageHeader,
+               header: match decoration {
+                  Decoration::MessageHeader => Header::Piece,
+                  Decoration::MessageMark => Header::Mark,
+                  _ => Header::No,
+               },
                markup: (decoration == Decoration::MessageContentMarkup)
                   .then(|| crate::markup::prepare(&rendered.text(), message_id))
                   .flatten(),
@@ -308,11 +326,12 @@ pub fn active() -> bool {
 }
 
 /// The places wasm decorators draw on a message.
-const MESSAGE_PLACES: [Decoration; 8] = [
+const MESSAGE_PLACES: [Decoration; 9] = [
    Decoration::MessageContent,
    Decoration::MessageHeader,
    Decoration::MessageContentMarkup,
    Decoration::MessageText,
+   Decoration::MessageMark,
    Decoration::MessageEdits,
    Decoration::MessageRow,
    Decoration::MessageToolbar,
@@ -522,7 +541,7 @@ fn lookup_cached(message_id: u64, render: RenderContext) -> Option<Vec<RenderedA
          .get(message_id)?
          .shown()
          .iter()
-         .filter(|item| !(in_header && item.header))
+         .filter(|item| !(in_header && item.header != Header::No))
          .cloned()
          .collect::<Vec<_>>();
       (!items.is_empty()).then_some(items)
@@ -582,14 +601,22 @@ pub fn render_now<T>(slow: &AtomicBool, render: impl FnOnce(&Engine) -> T) -> Op
 /// workers.
 pub const INLINE_BUDGET: Duration = Duration::from_millis(2);
 
-/// What `message-header` decorators drew for `message_id`, for its header.
+/// What `message-header` and `message-mark` decorators drew for `message_id`,
+/// for its header. While they draw anew, it is what they drew last.
 pub fn header_items(message_id: u64) -> Vec<RenderedAccessory> {
-   match CACHE.read().ok().as_deref().and_then(|map| map.get(message_id)) {
-      Some(CacheEntry::Ready(items) | CacheEntry::Partial(items)) => {
-         items.iter().filter(|item| item.header).cloned().collect()
-      },
-      _ => Vec::new(),
-   }
+   CACHE
+      .read()
+      .ok()
+      .as_deref()
+      .and_then(|map| map.get(message_id))
+      .map_or_else(Vec::new, |entry| {
+         entry
+            .shown()
+            .iter()
+            .filter(|item| item.header != Header::No)
+            .cloned()
+            .collect()
+      })
 }
 
 /// Fast read-only tint lookup for the header detours (called inside
@@ -1045,9 +1072,17 @@ fn add_accessories(sret: *mut RawAnyElement, message_id: u64, render: RenderCont
    let tint = items.iter().rev().find_map(|item| item.tint);
    let row = items.iter().rev().find_map(|item| item.row);
    // A message without a header draws its `message-header` pieces as one row,
-   // icons included, under the content.
-   let (header, rest): (Vec<_>, Vec<_>) = items.into_iter().partition(|item| item.header);
-   let header = header.iter().map(RenderedAccessory::piece).collect::<Vec<_>>();
+   // icons included, under the content, and its `message-mark` pieces beside
+   // its text.
+   let (header, rest): (Vec<_>, Vec<_>) = items.into_iter().partition(|item| item.header != Header::No);
+   let (marks, header): (Vec<_>, Vec<_>) = header.into_iter().partition(|item| item.header == Header::Mark);
+   let pieces = |items: &[RenderedAccessory]| {
+      items
+         .iter()
+         .map(RenderedAccessory::piece)
+         .collect::<Vec<_>>()
+   };
+   let (header, marks) = (pieces(&header), pieces(&marks));
    let lines = rest
       .into_iter()
       .filter(|item| !item.text.is_empty())
@@ -1059,13 +1094,13 @@ fn add_accessories(sret: *mut RawAnyElement, message_id: u64, render: RenderCont
          }
       })
       .collect::<Vec<_>>();
-   if lines.is_empty() && header.is_empty() && tint.is_none() && row.is_none() {
+   if lines.is_empty() && header.is_empty() && marks.is_empty() && tint.is_none() && row.is_none() {
       return;
    }
 
    let _ = std::panic::catch_unwind(|| {
       gpui::with_app(render.app, || {
-         gpui::wrap_with_accessories(sret, &header, message_id, &lines, tint, row);
+         gpui::wrap_with_accessories(sret, &header, &marks, message_id, &lines, tint, row);
       });
    });
 }

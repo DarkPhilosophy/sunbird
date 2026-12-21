@@ -166,8 +166,12 @@ pub struct Rendered {
    /// Under a message's content: the color of its author and text (32-bit
    /// ARGB).
    pub tint:  Option<i64>,
-   /// Images drawn after names by member and header decorations.
+   /// Images drawn after names by member and header decorations, and as a
+   /// message's mark.
    pub icons: Vec<String>,
+   /// The color a message's mark fills its images with (32-bit ARGB), which
+   /// other places show as they are.
+   pub icon_tint: Option<i64>,
 }
 
 /// A plugin's answer for one place: the text it renders, or whether its row

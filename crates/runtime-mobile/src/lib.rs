@@ -17,6 +17,7 @@ mod favorite_media;
 mod front;
 #[cfg(target_os = "ios")] mod objc;
 mod host;
+mod icons;
 #[cfg(target_os = "android")] mod install;
 mod js;
 #[cfg(target_os = "android")] mod jvm;
@@ -355,6 +356,11 @@ impl Platform for Mobile {
 
    fn double_taps(&self, on: bool) -> Result<(), UiRefusal> {
       patches::double_tap::set(on);
+      Ok(())
+   }
+
+   fn message_clicks(&self, on: bool) -> Result<(), UiRefusal> {
+      patches::double_tap::set_clicks(on);
       Ok(())
    }
 

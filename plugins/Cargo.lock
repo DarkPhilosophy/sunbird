@@ -292,7 +292,7 @@ checksum = "3d3067d79b975e8844ca9eb072e16b31c3c1c36928edf9c6789548c524d0d954"
 
 [[package]]
 name = "ignore-calls"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -474,7 +474,7 @@ dependencies = [
 
 [[package]]
 name = "notification-volume"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -704,7 +704,7 @@ dependencies = [
 
 [[package]]
 name = "sunbird-sdk"
-version = "0.8.6"
+version = "0.8.7"
 dependencies = [
  "sunbird-sdk-macros",
  "talc",
@@ -713,7 +713,7 @@ dependencies = [
 
 [[package]]
 name = "sunbird-sdk-macros"
-version = "0.8.6"
+version = "0.8.7"
 dependencies = [
  "proc-macro2",
  "quote",

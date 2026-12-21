@@ -26,6 +26,8 @@ wasmtime::component::bindgen!({
       "sunbird:plugin/entities.media": crate::wasm::entities::Entity,
       "sunbird:plugin/entities.message": crate::wasm::entities::Entity,
       "sunbird:plugin/entities.user": crate::wasm::entities::Entity,
+      "sunbird:plugin/files.file": crate::wasm::files::Output,
+      "sunbird:plugin/files.folder": crate::wasm::files::Folder,
       "sunbird:plugin/gateway.payload": crate::wasm::imports::Payload,
       "sunbird:plugin/json.value": crate::wasm::entities::Entity,
       "sunbird:plugin/gateway.subscription": crate::wasm::imports::Subscription,

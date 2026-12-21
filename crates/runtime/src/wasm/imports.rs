@@ -3774,6 +3774,17 @@ impl ui::Host for Guest {
          .map_err(refusal)
    }
 
+   fn start_gesture(&mut self, message: u64, gesture: ui::Gesture) -> Result<(), ui::UiError> {
+      let gesture = match gesture {
+         ui::Gesture::Reply => crate::Gesture::Reply,
+         ui::Gesture::Edit => crate::Gesture::Edit,
+      };
+      crate::platform()
+         .ok_or(ui::UiError::NotOnThisPlatform)?
+         .start_gesture(message, gesture)
+         .map_err(refusal)
+   }
+
    fn toast(&mut self, text: String) {
       crate::toast(&text);
    }
