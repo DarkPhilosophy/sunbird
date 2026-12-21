@@ -2434,6 +2434,7 @@ const MARK_GUTTER: f32 = 3.5;
 /// The marks that fit [`MARK_GUTTER`] whole, in px at 100% zoom as
 /// [`inline_row`] lays them out: an icon that would be cut is left out with
 /// all after it. A piece drawn as text is kept and cut where the room ends.
+/// A piece with neither draws nothing and takes no room.
 #[cfg(x86_desktop)]
 fn fitting(marks: &[Piece]) -> Vec<Piece> {
    const ICON: f32 = icon_px(NAME_PIECE_PX);
@@ -2442,6 +2443,10 @@ fn fitting(marks: &[Piece]) -> Vec<Piece> {
    let mut kept = Vec::<Piece>::new();
    for piece in marks {
       if piece.icons.is_empty() {
+         // One whose icon could not be drawn, say.
+         if piece.text.is_empty() {
+            continue;
+         }
          kept.push(piece.clone());
          break;
       }
@@ -3327,5 +3332,19 @@ mod tests {
       assert_eq!(kept(&[2, 2]), [2, 1]);
       assert_eq!(kept(&[4, 1]), [3], "none is drawn after one that was left out");
       assert_eq!(kept(&[1, 0, 1]), [1, 0], "text is kept, and ends the marks");
+   }
+
+   #[cfg(x86_desktop)]
+   #[test]
+   fn a_mark_that_draws_nothing_hides_none_after_it() {
+      let mut pieces = marks(&[1, 0, 1]);
+      pieces[1].text.clear();
+
+      let kept = super::fitting(&pieces)
+         .iter()
+         .map(|piece| piece.icons.len())
+         .collect::<Vec<_>>();
+
+      assert_eq!(kept, [1, 1]);
    }
 }
