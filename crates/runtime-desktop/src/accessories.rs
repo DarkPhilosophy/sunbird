@@ -603,18 +603,22 @@ pub fn render_now<T>(slow: &AtomicBool, render: impl FnOnce(&Engine) -> T) -> Op
 /// workers.
 pub const INLINE_BUDGET: Duration = Duration::from_millis(2);
 
-/// What `message-header` decorators drew for `message_id`, for its header.
+/// What `message-header` and `message-mark` decorators drew for `message_id`,
+/// for its header. While they draw anew, it is what they drew last.
 pub fn header_items(message_id: u64) -> Vec<RenderedAccessory> {
-   match CACHE.read().ok().as_deref().and_then(|map| map.get(message_id)) {
-      Some(CacheEntry::Ready(items) | CacheEntry::Partial(items)) => {
-         items
+   CACHE
+      .read()
+      .ok()
+      .as_deref()
+      .and_then(|map| map.get(message_id))
+      .map_or_else(Vec::new, |entry| {
+         entry
+            .shown()
             .iter()
             .filter(|item| item.header != Header::No)
             .cloned()
             .collect()
-      },
-      _ => Vec::new(),
-   }
+      })
 }
 
 /// Fast read-only tint lookup for the header detours (called inside

@@ -370,7 +370,9 @@ pub enum Decoration {
    MessageHeader,
    /// A small mark on a message, by message id: after the author's name
    /// where the message shows one, else beside its text while the pointer is
-   /// over the message. Phones draw it after the timestamp.
+   /// over the message, or under its content where a row cannot tell the
+   /// pointer is over it. Phones draw it after the timestamp, or beside the
+   /// text of a message that shows none.
    MessageMark,
    /// A message's body text, which a decorator's tint mixes into, by message
    /// id.

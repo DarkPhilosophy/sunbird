@@ -2427,6 +2427,9 @@ pub fn wrap_with_accessories(
 const MARK_LEFT: f32 = 3.0;
 #[cfg(x86_desktop)]
 const MARK_TOP: f32 = 0.3125;
+/// From where the marks start to where the text does.
+#[cfg(x86_desktop)]
+const MARK_GUTTER: f32 = 1.5;
 
 /// `marks` over the row of a message without a header, left of its text and
 /// seen only while the pointer is over the row, so they take no line. `None`
@@ -2454,7 +2457,16 @@ fn mark_layer(b: &Builder, marks: &[Piece]) -> Option<RawDiv> {
       log::warn!("message marks: no native hover style, so they draw under the content");
       return None;
    }
-   Some(b.push_div(layer, inline_row(b, marks, NAME_PIECE_PX)))
+   // Marks past the gutter are cut off rather than drawn over the text. They
+   // keep their width, so the ones that fit are whole.
+   let mut row = inline_row(b, marks, NAME_PIECE_PX);
+   b.style_div(&mut row, |s| s.float(s.at.flex_shrink, 0.0));
+   let mut gutter = b.h_row_gap(gpui_px(0.0), false);
+   b.style_div(&mut gutter, |s| {
+      s.length(s.at.size[0], gpui_rems(MARK_GUTTER));
+      s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
+   });
+   Some(b.push_div(layer, b.push_div(gutter, row)))
 }
 
 #[cfg(not(x86_desktop))]

@@ -427,7 +427,8 @@ pub fn render(contribution: ContributionId, id: &str) -> Option<Outcome> {
             .collect(),
          icon_tint: rendered
             .icons()
-            .find_map(|icon| icon.color)
+            .next()
+            .and_then(|icon| icon.color)
             .map(i64::from),
       }
    });
