@@ -153,6 +153,9 @@ impl Patches {
             ],
          });
       }
+      if target.reopens() {
+         self.ask_again(target, &placement.place);
+      }
       if target == Target::ActionTop
          && let Some(first) = placement.before
       {
@@ -187,6 +190,23 @@ impl Patches {
       let index = self.slots.len() - 1;
       self.fill(index, out);
       Some(placement.parent)
+   }
+
+   /// Asks the plugins again whether `target`'s conditional rows show at
+   /// `place`. What they said last stays drawn until they answer.
+   fn ask_again(&mut self, target: Target, place: &Place) {
+      let known = self
+         .contributions
+         .iter()
+         .filter(|contribution| contribution.target == target.drawn_by() && contribution.conditional)
+         .map(|contribution| (contribution.id, place.clone()))
+         .filter(|key| self.results.contains_key(key))
+         .collect::<Vec<_>>();
+      for key in known {
+         if self.pending.insert(key.clone()) {
+            queue(Job::Evaluate(key.0, key.1));
+         }
+      }
    }
 
    /// Draws slot `index` anew into `out`. The caller deletes what it held.
@@ -414,6 +434,13 @@ impl Patches {
                queue(Job::Evaluate(key.0, key.1));
                return Vec::new();
             }
+            if self.results.contains_key(&key) {
+               // What it said last stays drawn, and the next opening asks
+               // again.
+               self.busy.remove(&key);
+               self.pending.remove(&key);
+               return Vec::new();
+            }
             Outcome::Text(None)
          },
          outcome => outcome,
@@ -434,9 +461,14 @@ impl Patches {
       let shows =
          |outcome: &Outcome| !matches!(outcome, Outcome::Text(None) | Outcome::Shown(false));
       let visible = shows(&outcome);
+      // A row that shows as it did stays as it is drawn.
+      let same = matches!(
+         (self.results.get(&key), &outcome),
+         (Some(Outcome::Shown(was)), Outcome::Shown(now)) if was == now
+      );
       let place = key.1.clone();
       let was = self.results.insert(key, outcome);
-      if !visible && !was.as_ref().is_some_and(shows) {
+      if same || (!visible && !was.as_ref().is_some_and(shows)) {
          return Vec::new();
       }
       let mut out = Vec::new();

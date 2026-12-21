@@ -1414,6 +1414,24 @@ impl App {
       }
    }
 
+   /// Every row the plugin added to the menu where you set your status, in
+   /// the order it added them. They answer as rows on yourself. Empty on a
+   /// client with no such menu.
+   #[must_use]
+   pub fn status_actions(&self) -> Vec<UserAction<'_>> {
+      RECORDER
+         .actions(MenuTarget::Status)
+         .into_iter()
+         .map(|(id, label)| {
+            UserAction {
+               app: self,
+               id,
+               label,
+            }
+         })
+         .collect()
+   }
+
    /// Every row the plugin added to the menu on a user, in the order it
    /// added them. Empty on a client with no such menu.
    #[must_use]

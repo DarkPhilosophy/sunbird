@@ -31,7 +31,7 @@ impl MenuTarget {
    /// Phones open a profile where Desktop has a person's menu.
    pub const fn on_mobile(self) -> Result<(), UiRefusal> {
       match self {
-         Self::Message | Self::Channel | Self::Guild => Ok(()),
+         Self::Message | Self::Channel | Self::Guild | Self::Status => Ok(()),
          Self::User | Self::MessageToolbar => Err(UiRefusal::NotOnThisPlatform),
       }
    }

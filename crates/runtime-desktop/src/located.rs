@@ -307,6 +307,8 @@ pub static TARGET_MENUS: Locator<TargetMenus> = Locator::new("menu::target_menus
    let item = MESSAGE_CONTEXT_MENU.get(ix)?.layout.size;
    menu::target_menus(ix, item)
 });
+pub static STATUS_MENU: Locator<usize> =
+   Locator::new("menu::status_menu", |ix| menu::status_menu(ix));
 #[cfg(x86_desktop)]
 pub static SERVER_DROPDOWN: Locator<menu::ServerDropdown> =
    Locator::new("menu::server_dropdown", |ix| {
@@ -595,6 +597,7 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
       &PICTURE,
       &TARGET_MENUS,
+      &STATUS_MENU,
       #[cfg(x86_desktop)]
       &SERVER_DROPDOWN,
       &DM_ROW,

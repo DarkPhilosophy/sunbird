@@ -1468,7 +1468,7 @@ declare namespace Phoenix {
   /// menu can read either. Unlike `UiContext.channelId`, a channel menu's
   /// `channelId` is the channel that was right clicked, not the open one.
   interface MenuContext {
-    target: "user" | "channel" | "guild";
+    target: "user" | "channel" | "guild" | "status";
     id: string;
     userId?: string;
     channelId?: string;
@@ -1973,10 +1973,11 @@ declare namespace Phoenix {
     }): Remover;
     /// A row in the context menu on a person (the member list, a message's
     /// author, a voice channel, a DM), on a channel in the channel list, or on
-    /// a server in the server list, under Discord's own rows. The menu closes
-    /// on press. Desktop only.
+    /// a server in the server list, under Discord's own rows, or under the
+    /// statuses in the menu where you set your status (`status`, on your own
+    /// id). The menu closes on press. Desktop only.
     addMenuAction?(options: {
-      target: "user" | "channel" | "guild";
+      target: "user" | "channel" | "guild" | "status";
       label: string;
       icon?: Icon;
       danger?: boolean;

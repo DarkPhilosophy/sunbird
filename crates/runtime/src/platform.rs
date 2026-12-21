@@ -967,6 +967,8 @@ pub enum MenuTarget {
    Guild,
    /// The toolbar over a hovered message, where a row is a button.
    MessageToolbar,
+   /// The menu where you set your status, on yourself.
+   Status,
 }
 
 /// Which side of one of Discord's own menu rows a plugin's row goes.

@@ -245,6 +245,7 @@ pub fn supports(target: MenuTarget) -> bool {
       MenuTarget::User => TARGET_ORIG[0].get().is_some(),
       MenuTarget::Channel => TARGET_ORIG[1].get().is_some() || TARGET_ORIG[3].get().is_some(),
       MenuTarget::Guild => TARGET_ORIG[2].get().is_some(),
+      MenuTarget::Status => STATUS_ORIG.get().is_some(),
       #[cfg(x86_desktop)]
       MenuTarget::MessageToolbar => crate::message_toolbar::ready(),
       #[cfg(not(x86_desktop))]
@@ -264,6 +265,8 @@ pub enum Target {
    User(u64),
    Channel(u64),
    Guild(u64),
+   /// The menu where you set your status, on your own id.
+   Status(u64),
 }
 
 impl Target {
@@ -273,18 +276,23 @@ impl Target {
          Self::User(_) => MenuTarget::User,
          Self::Channel(_) => MenuTarget::Channel,
          Self::Guild(_) => MenuTarget::Guild,
+         Self::Status(_) => MenuTarget::Status,
       }
    }
 
    const fn id(self) -> u64 {
       match self {
-         Self::Message { id, .. } | Self::User(id) | Self::Channel(id) | Self::Guild(id) => id,
+         Self::Message { id, .. }
+         | Self::User(id)
+         | Self::Channel(id)
+         | Self::Guild(id)
+         | Self::Status(id) => id,
       }
    }
 }
 
 /// One slot per [`MenuTarget`].
-const KINDS: usize = 5;
+const KINDS: usize = 6;
 
 const fn slot(kind: MenuTarget) -> usize {
    match kind {
@@ -293,6 +301,7 @@ const fn slot(kind: MenuTarget) -> usize {
       MenuTarget::Channel => 2,
       MenuTarget::Guild => 3,
       MenuTarget::MessageToolbar => 4,
+      MenuTarget::Status => 5,
    }
 }
 
@@ -336,7 +345,7 @@ static WASM_ACTIONS: RwLock<Vec<ActionMeta>> = RwLock::new(Vec::new());
 
 /// Maps an opaque click token stored inside `RcInner::action_id` to the
 /// `(action_id, message_id, channel_id)` to invoke when the user clicks it.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PendingClick {
    action: u64,
    target: Target,
@@ -349,10 +358,22 @@ struct ClickTable<T = PendingClick> {
    map:   HashMap<u64, T>,
 }
 
-impl<T> ClickTable<T> {
-   /// Keeps `value` under a fresh token, forgetting the oldest past
-   /// [`MAX_PENDING_CLICKS`].
+impl<T: PartialEq> ClickTable<T> {
+   /// Keeps `value` under a token, forgetting the oldest past
+   /// [`MAX_PENDING_CLICKS`]. A value already kept keeps its token: a menu
+   /// Discord rebuilds every frame, like the status dropdown, would otherwise
+   /// push its rows' tokens out before they are clicked.
    fn insert(&mut self, value: T) -> u64 {
+      if let Some(at) = self
+         .order
+         .iter()
+         .rposition(|token| self.map.get(token) == Some(&value))
+      {
+         let token = self.order[at];
+         self.order.remove(at);
+         self.order.push_back(token);
+         return token;
+      }
       let token = NEXT_CLICK_TOKEN.fetch_add(1, Ordering::Relaxed);
       while self.order.len() >= MAX_PENDING_CLICKS {
          if let Some(old) = self.order.pop_front() {
@@ -375,7 +396,7 @@ static CLICKS: LazyLock<Mutex<ClickTable>> = LazyLock::new(|| {
 static WORKER_TX: OnceLock<mpsc::Sender<PendingClick>> = OnceLock::new();
 
 /// A plugin submenu's children, found again when its builder runs.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct PendingSubmenu {
    parent: u64,
    target: Target,
@@ -557,7 +578,9 @@ fn ensure_worker() -> &'static mpsc::Sender<PendingClick> {
                });
                let message = match click.target {
                   Target::Message { id, channel } => Some((id, channel)),
-                  Target::User(_) | Target::Channel(_) | Target::Guild(_) => None,
+                  Target::User(_) | Target::Channel(_) | Target::Guild(_) | Target::Status(_) => {
+                     None
+                  },
                };
                match (owner, message) {
                   (Some(Owner::Wasm { action, child }), Some((id, channel))) => {
@@ -681,8 +704,11 @@ pub fn press(token: u64) {
       .map
       .get(&token)
       .copied();
-   if let Some(click) = click {
-      let _ = ensure_worker().send(click);
+   match click {
+      Some(click) => {
+         let _ = ensure_worker().send(click);
+      },
+      None => log::warn!("desktop context menu: a click on a row no longer kept"),
    }
 }
 
@@ -890,6 +916,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       menu.layout,
    );
    install_target_menus(image, ix);
+   install_status_menu(image, ix);
    #[cfg(x86_desktop)]
    install_dropdown(image, ix);
 }
@@ -1243,6 +1270,89 @@ unsafe extern "C" fn target_detour<const KIND: usize>(
    let out = unsafe { build(sret, a1, a2, a3, s0, s1, s2, s3) };
    BUILDING.set(held);
    out
+}
+
+/// The account panel's status dropdown builder, `fn(out, open, id, len,
+/// items: &Rc<Vec<MenuItem>>, cx)`.
+type StatusMenuFn =
+   unsafe extern "C" fn(*mut c_void, usize, *const u8, usize, *mut *mut c_void, usize) -> *mut c_void;
+
+static STATUS_ORIG: OnceLock<StatusMenuFn> = OnceLock::new();
+/// The id the account panel gives the dropdown where you set your status.
+const STATUS_MENU_ID: &[u8] = b"account-status";
+
+/// Hooks the dropdown the account panel opens to set a status, so plugin
+/// rows show under Invisible. Its items reach it in an `Rc` only it holds.
+fn install_status_menu(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+   if MENU_SYMS.get().is_none() {
+      return;
+   }
+   let build = match crate::located::STATUS_MENU.get(ix) {
+      Ok(build) => build,
+      Err(err) => {
+         log::warn!("desktop context menu: {err}, no rows in the status menu");
+         return;
+      },
+   };
+   let detour = status_menu_detour as *const () as usize;
+   let hooked = if crate::X86_CODE {
+      // SAFETY: runs before Discord's threads, `build` is the located
+      // builder, and the detour has its ABI.
+      unsafe { crate::hook::<StatusMenuFn>(image, build, detour, "status menu") }
+   } else {
+      None
+   };
+   if let Some(original) = hooked {
+      let _ = STATUS_ORIG.set(original);
+      log::info!("desktop context menu: hooked the status menu @ {build:#x}");
+   }
+}
+
+/// `Rc`'s allocation: the counts, then the value.
+#[repr(C)]
+struct RcBox {
+   strong: usize,
+   weak:   usize,
+   value:  RawMenuVec,
+}
+
+/// Pushes the plugins' status rows into the statuses' items, then builds
+/// the dropdown as Discord would.
+unsafe extern "C" fn status_menu_detour(
+   out: *mut c_void,
+   open: usize,
+   id: *const u8,
+   len: usize,
+   items: *mut *mut c_void,
+   cx: usize,
+) -> *mut c_void {
+   let original = *STATUS_ORIG
+      .get()
+      .expect("status_menu_detour only runs after STATUS_ORIG is set");
+   // The same builder makes the account panel's other dropdowns, like the
+   // account switcher, whose rows would get the status rows too.
+   // SAFETY: `id` and `len` are the menu's id string, which the panel passes
+   // from a static.
+   let is_status = !id.is_null() && unsafe { std::slice::from_raw_parts(id, len) } == STATUS_MENU_ID;
+   if is_status
+      && !items.is_null()
+      && active(MenuTarget::Status) > 0
+      && let Some(syms) = MENU_SYMS.get()
+   {
+      let _ = std::panic::catch_unwind(|| {
+         // SAFETY: `items` points at the `Rc` the panel just made of the
+         // statuses' items, which nothing else holds yet.
+         let rc = unsafe { *items }.cast::<RcBox>();
+         if rc.is_null() || unsafe { (*rc).strong } != 1 || unsafe { (*rc).weak } != 1 {
+            return;
+         }
+         let me = phoenix_runtime::account::current_user().unwrap_or_default();
+         // SAFETY: as above; the vec is the `Rc`'s value, ours to grow.
+         add_rows(syms, unsafe { &raw mut (*rc).value }, Target::Status(me));
+      });
+   }
+   // SAFETY: forwards every argument to the original builder.
+   unsafe { original(out, open, id, len, items, cx) }
 }
 
 /// Appends the plugin rows to the items a builder just finished, which is the
@@ -1982,7 +2092,9 @@ fn action_item(syms: &MenuSymbols, action: &ActionMeta, target: Target) -> Optio
    let at = &syms.layout;
    let mut item = RawMenuItem::zeroed();
    item.put(0, at.action_tag);
-   item.put(at.on_click_tag, 0u64);
+   // The status dropdown's own rows carry 1 here, and it calls no handler
+   // under 0, which context menus use.
+   item.put(at.on_click_tag, u64::from(matches!(target, Target::Status(_))));
    item.put(at.on_click, rc_ptr);
    item.put(at.on_click + 8, &raw const MENU_ACTION_VTBL);
    Some(finish_item(syms, item, at.props, action))
@@ -2042,7 +2154,22 @@ fn submenu_item(
    item.put(0, submenu.tag);
    item.put(submenu.builder, rc_ptr);
    item.put(submenu.builder + 8, ptr::from_ref(vtbl));
-   item.put(submenu.kind, submenu.kind_value);
+   if matches!(target, Target::Status(_)) {
+      // The status dropdown's own submenus (Idle, Do Not Disturb, Invisible)
+      // carry a click handler past the builder, `Some` under 1, and it keeps
+      // only those open as the pointer moves into them.
+      let click = register_click(PendingClick {
+         action: action.id,
+         target,
+      });
+      let click = gpui::alloc_rc_u64(click)
+         .or_else(|| (!crate::X86_CODE).then(|| gpui::pinned_rc_u64(click)))?;
+      item.put(submenu.kind, 1u64);
+      item.put(submenu.kind + 8, click);
+      item.put(submenu.kind + 16, &raw const MENU_ACTION_VTBL);
+   } else {
+      item.put(submenu.kind, submenu.kind_value);
+   }
    Some(finish_item(syms, item, submenu.props, action))
 }
 
@@ -2294,6 +2421,7 @@ mod arm64 {
       let _ = IDS.set((menu.message_id_offset, menu.channel_id_offset, menu.message));
       log::info!("desktop context menu: hooked MessageContextMenu {menu:x?}");
       super::install_target_menus(image, ix);
+      super::install_status_menu(image, ix);
       #[cfg(x86_desktop)]
       super::install_dropdown(image, ix);
    }
@@ -2481,12 +2609,29 @@ fn press_item(
 
 #[cfg(test)]
 mod tests {
-   use super::{
-      ItemIds,
-      MAX_PENDING_CLICKS,
-      PendingClick,
-      Target,
-   };
+   use super::*;
+
+   #[test]
+   fn a_row_rebuilt_every_frame_keeps_its_click_token() {
+      let mut table = ClickTable {
+         order: VecDeque::new(),
+         map:   HashMap::new(),
+      };
+      let row = PendingClick {
+         action: 7,
+         target: Target::Status(1),
+      };
+      let token = table.insert(row);
+      for n in 0..MAX_PENDING_CLICKS as u64 * 2 {
+         assert_eq!(table.insert(row), token);
+         table.insert(PendingClick {
+            action: 8 + n % 9,
+            target: Target::Status(1),
+         });
+      }
+      assert_eq!(table.map.get(&token).copied(), Some(row));
+      assert!(table.order.len() <= MAX_PENDING_CLICKS);
+   }
 
    #[test]
    fn rebuilding_a_large_menu_keeps_its_parent_and_switching_servers_expires_it() {

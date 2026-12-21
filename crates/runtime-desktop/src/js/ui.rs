@@ -933,6 +933,8 @@ fn build_menu_context<'js>(
       MenuTarget::User => ("user", "userId"),
       MenuTarget::Channel => ("channel", "channelId"),
       MenuTarget::Guild => ("guild", "guildId"),
+      // The status menu is on yourself.
+      MenuTarget::Status => ("status", "userId"),
       // Message rows are called with `build_message_context` instead.
       MenuTarget::Message | MenuTarget::MessageToolbar => ("message", "messageId"),
    };
@@ -1145,9 +1147,10 @@ fn menu_target(ctx: &Ctx<'_>, name: &str) -> rquickjs::Result<MenuTarget> {
       "user" => Ok(MenuTarget::User),
       "channel" => Ok(MenuTarget::Channel),
       "guild" => Ok(MenuTarget::Guild),
+      "status" => Ok(MenuTarget::Status),
       _ => Err(Exception::throw_type(
          ctx,
-         "addMenuAction target must be user, channel or guild",
+         "addMenuAction target must be user, channel, guild or status",
       )),
    }
 }

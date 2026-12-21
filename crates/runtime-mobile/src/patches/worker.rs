@@ -457,6 +457,7 @@ fn evaluate(contribution: ContributionId, place: Place) -> Vec<Op> {
    };
    let owned = match &place {
       _ if action => wasm::visible(contribution, subject(&place, &context)),
+      _ if target == Some(Target::Status) => wasm::visible(contribution, None),
       Place::Message(id) | Place::User(Some(id)) => wasm::render(contribution, id),
       _ => None,
    };
