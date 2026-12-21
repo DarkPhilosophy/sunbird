@@ -1340,7 +1340,7 @@ struct HideMedia;
    grants: [gateway, rewrite, discord_write, http],
    description: "Hides attachments, link previews and stickers until you show them",
    version: "1.0.5",
-   min_sunbird: "2026.12.20.1615",
+   min_sunbird: "2026.12.21.2140",
    author: "DarkPhilosophy",
 )]
 impl Plugin for HideMedia {
