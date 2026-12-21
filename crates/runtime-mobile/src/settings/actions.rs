@@ -45,6 +45,16 @@ pub fn act(job: &mut Job, haptics: &mut super::haptics::Haptics) {
       },
       Job::Log => LOG_QUEUED.store(false, Ordering::Relaxed),
       Job::NavigateTo(_) | Job::Draft(..) | Job::Refresh | Job::ThemeChanged => {},
+      Job::PickedIcon(ref picked) => {
+         match picked {
+            Ok(Some((file, bytes))) => icon_status(install_icon(file, bytes)),
+            Ok(None) => {},
+            Err(err) => {
+               log::error!("file picker: {err}");
+               icon_status(Err(format!("The file picker failed: {err}")));
+            },
+         }
+      },
       Job::PickedTheme(ref picked) => {
          let result = match picked {
             Ok(Some((file, bytes))) => crate::themes::looks::import(file, bytes),
@@ -88,6 +98,7 @@ const fn feedback(pressed: Press) -> bool {
          | Press::ToggleRemoteShell
          | Press::ToggleChannel
          | Press::ToggleTheme(_)
+         | Press::SelectIconPack(_)
          | Press::ThemeParam(..)
          | Press::ToggleHideInstalled
          | Press::OpenPlugin(_)
@@ -119,6 +130,7 @@ fn submit(field: Field) {
          installed(phoenix_runtime::install(input), input);
       },
       Field::ThemeUrl if !input.is_empty() => theme_status(crate::themes::looks::download(input)),
+      Field::IconUrl if !input.is_empty() => icon_status(download_icon(input)),
       Field::ThemeParam(theme, at) => pick_param(theme, at, |param, _| typed(param, input)),
       Field::Repository if !input.is_empty() => add_repo(draft.clone()),
       Field::Setting(index, at) => {
@@ -157,6 +169,7 @@ fn submit(field: Field) {
       Field::Eval
       | Field::Install
       | Field::ThemeUrl
+      | Field::IconUrl
       | Field::Repository
       | Field::Search(_)
       | Field::Code(_) => {},
@@ -258,6 +271,9 @@ fn press(pressed: Press) {
          phoenix_runtime::set_remote_shell_enabled(!phoenix_runtime::remote_shell_enabled());
       },
       Press::ToggleChannel => toggle_channel(),
+      Press::SelectIconPack(index) => select_icon_pack(index),
+      Press::DeleteIconPack(index) => delete_icon_pack(index),
+      Press::PickIcon => crate::picker::pick(crate::settings::picked_icon),
       Press::ToggleHideInstalled => {
          let mut settings = settings();
          settings.hide_installed = !settings.hide_installed;
@@ -276,6 +292,7 @@ fn press(pressed: Press) {
       | Press::OpenUpdater
       | Press::OpenImport(_)
       | Press::OpenThemes
+      | Press::OpenIconPack(_)
       | Press::OpenConsole
       | Press::OpenPlugin(_)
       | Press::OpenTheme(_)
@@ -322,6 +339,78 @@ fn import_list(picked: crate::picker::Picked) {
          log::error!("import plugin list: {err}");
          phoenix_runtime::toast(&format!("Import failed: {err}"));
       },
+   }
+}
+
+/// Downloads the icon pack at `url` and shows it.
+fn download_icon(url: &str) -> Result<String, String> {
+   let home = phoenix_runtime::state()
+      .map(|state| state.home.clone())
+      .ok_or("Phoenix has not started")?;
+   let name = crate::icons::download(&home, url)?;
+   crate::icons::flush();
+   Ok(format!("Imported {name}"))
+}
+
+/// Installs the icon pack file the picker returned.
+fn install_icon(file: &str, bytes: &[u8]) -> Result<String, String> {
+   let home = phoenix_runtime::state()
+      .map(|state| state.home.clone())
+      .ok_or("Phoenix has not started")?;
+   let hint = file.trim_end_matches(".json");
+   let name = crate::icons::install(&home, hint, bytes)?;
+   crate::icons::flush();
+   Ok(format!("Imported {name}"))
+}
+
+/// Shows an icon import's outcome as a toast, and keeps a failure in the log.
+fn icon_status(result: Result<String, String>) {
+   match result {
+      Ok(done) => {
+         let _ = crate::picker::toast(&done);
+      },
+      Err(err) => {
+         log::error!("icons: {err}");
+         let _ = crate::picker::toast(&err);
+      },
+   }
+}
+
+/// Shows icon pack `index`, or Discord's own icons, and keeps it for the
+/// next start.
+fn select_icon_pack(index: Option<usize>) {
+   let folder = index.and_then(|index| {
+      crate::icons::packs()
+         .get(index)
+         .map(|pack| pack.folder.clone())
+   });
+   let Some(home) = phoenix_runtime::state().map(|state| state.home.clone()) else {
+      return;
+   };
+   let result = folder.map_or_else(
+      || crate::icons::set_active(&home, None),
+      |folder| crate::icons::toggle(&home, &folder),
+   );
+   if let Err(err) = result {
+      log::error!("icons: {err}");
+      return;
+   }
+   crate::icons::flush();
+}
+
+/// Deletes pack `index` and shows what is left.
+fn delete_icon_pack(index: usize) {
+   let Some(pack) = crate::icons::packs().get(index).cloned() else {
+      return;
+   };
+   let Some(home) = phoenix_runtime::state().map(|state| state.home.clone()) else {
+      return;
+   };
+   let result = crate::icons::remove(&home, &pack.folder);
+   crate::icons::flush();
+   if let Err(err) = result {
+      log::error!("icons: {err}");
+      let _ = crate::picker::toast(&err);
    }
 }
 

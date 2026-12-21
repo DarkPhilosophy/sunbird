@@ -188,16 +188,24 @@ fn ops(batch: &[u8]) -> (Action, MutexGuard<'static, ()>) {
       Action::Pass
    };
    let percent = crate::themes::radius();
-   if percent != 100 {
+   let tracking = crate::icons::tracking();
+   if percent != 100 || tracking {
       let bytes = match &action {
          Action::Drop => return (action, guard),
          Action::Pass => batch,
          Action::Replace(bytes) => bytes,
       };
-      if let Ok(mut ops) = decode(bytes)
-         && scale_radii(&mut ops, percent)
-      {
-         return (Action::Replace(encode(&ops)), guard);
+      if let Ok(mut ops) = decode(bytes) {
+         let mut changed = false;
+         if percent != 100 {
+            changed |= scale_radii(&mut ops, percent);
+         }
+         if tracking {
+            changed |= crate::icons::swap_icons(&mut ops);
+         }
+         if changed {
+            return (Action::Replace(encode(&ops)), guard);
+         }
       }
    }
    (action, guard)
@@ -243,11 +251,25 @@ pub fn ready() -> bool {
 /// Returns false until the guest has called the host once. Never call it on
 /// the main thread, the guest may hold the UI lock while it waits on that
 /// thread.
-pub fn apply_ops(mut ops: Vec<Op>) -> bool {
+pub fn apply_ops(ops: Vec<Op>) -> bool {
+   let _guard = UI_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+   send_ops(ops)
+}
+
+/// Sends UI ops built while holding the UI lock, so the ids they name cannot
+/// change between building and sending.
+pub fn apply_ops_with(build: impl FnOnce() -> Vec<Op>) -> bool {
+   let _guard = UI_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+   send_ops(build())
+}
+
+fn send_ops(mut ops: Vec<Op>) -> bool {
    scale_radii(&mut ops, crate::themes::radius());
+   if crate::icons::tracking() {
+      crate::icons::swap_icons(&mut ops);
+   }
    let mut frame = vec![0; 4];
    frame.extend(encode(&ops));
-   let _guard = UI_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
    invoke(&frame)
 }
 

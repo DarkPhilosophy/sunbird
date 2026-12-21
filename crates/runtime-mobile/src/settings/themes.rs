@@ -59,12 +59,20 @@ pub fn sections(status: Option<&(String, i64)>) -> Vec<Tree> {
    let listed = looks::list();
    let active = looks::active_file();
    let mut sections = vec![
-      section("", vec![button_row(
-         Import::Theme.title(),
-         ICON_THEMES,
-         Some(Press::OpenImport(Import::Theme)),
-         true,
-      )]),
+      section("", vec![
+         button_row(
+            Import::Theme.title(),
+            ICON_THEMES,
+            Some(Press::OpenImport(Import::Theme)),
+            true,
+         ),
+         button_row(
+            Import::Icons.title(),
+            super::ICON_FILE,
+            Some(Press::OpenImport(Import::Icons)),
+            true,
+         ),
+      ]),
       search_section(Search::Themes),
    ];
    sections.extend(health_notices(&themes::health()));
@@ -92,11 +100,34 @@ pub fn sections(status: Option<&(String, i64)>) -> Vec<Tree> {
       ));
       sections.push(item);
    }
+   let showing = crate::icons::showing();
+   let packs = crate::icons::packs();
+   sections.push(section("Icon packs", Vec::new()));
+   for (index, pack) in packs.iter().enumerate() {
+      let subtitle = pack.description.clone();
+      let row = switch_row(
+         pack.preview.as_deref(),
+         &pack.name,
+         (!subtitle.is_empty()).then_some(subtitle.as_str()),
+         showing.as_deref() == Some(pack.folder.as_str()),
+         Press::SelectIconPack(Some(index)),
+         Some(super::pages::settings_button(
+            &pack.name,
+            Press::OpenIconPack(index),
+         )),
+      );
+      let mut item = section("", vec![row]);
+      item.filter = Some(Filter::Card(
+         pack.name.as_str().into(),
+         subtitle.into_boxed_str(),
+      ));
+      sections.push(item);
+   }
    sections.push(empty_results(
-      if listed.is_empty() {
-         "No themes yet"
+      if listed.is_empty() && packs.is_empty() {
+         "No themes or icon packs yet"
       } else {
-         "No themes found"
+         "No themes or icon packs found"
       },
       ICON_THEMES,
    ));
@@ -216,6 +247,48 @@ pub fn update_radius(
    }
 }
 
+/// Pack `index`'s page: its switch, what it holds, and uninstalling it.
+pub fn icon_pack_page(index: usize) -> (String, Vec<Tree>) {
+   let Some(pack) = crate::icons::packs().get(index).cloned() else {
+      return ("Icon pack".to_owned(), Vec::new());
+   };
+   let showing = crate::icons::showing().as_deref() == Some(pack.folder.as_str());
+   let switch = switch_row(
+      pack.preview.as_deref(),
+      "Enabled",
+      None,
+      showing,
+      Press::SelectIconPack(Some(index)),
+      None,
+   );
+   let mut info = vec![
+      value_row("Name", &pack.name),
+      value_row("Icons", &pack.icons.to_string()),
+      value_row("Folder", &pack.folder),
+   ];
+   if !pack.author.is_empty() {
+      info.push(value_row("Author", &pack.author));
+   }
+   if !pack.version.is_empty() {
+      info.push(value_row("Version", &pack.version));
+   }
+   if !pack.description.is_empty() {
+      info.push(value_row("Description", &pack.description));
+   }
+   (
+      pack.name,
+      vec![
+         section("", vec![switch]),
+         section("Info", info),
+         section("", vec![danger(button_row(
+            "Uninstall",
+            ICON_DELETE,
+            Some(Press::DeleteIconPack(index)),
+            false,
+         ))]),
+      ],
+   )
+}
 /// Why theming is off, or a restart it waits on.
 fn health_notices(health: &Health) -> Vec<Tree> {
    match health {
