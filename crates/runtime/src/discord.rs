@@ -29,7 +29,10 @@ use std::{
       },
       mpsc,
    },
-   task::Waker,
+   task::{
+      Wake,
+      Waker,
+   },
    thread,
    time::{
       Duration,
@@ -354,6 +357,7 @@ impl Verdict {
             expired: Some(expired),
             ..Slot::default()
          }),
+         preview: None,
       }
    }
 
@@ -798,6 +802,31 @@ impl RequestAction {
    }
 }
 
+/// What the request of `later`, which a plugin holds, goes out as: waited for
+/// on this thread for `wait` at most, then as at its deadline.
+fn awaited(later: Later, wait: Duration) -> RequestAction {
+   struct Unpark(thread::Thread);
+
+   impl Wake for Unpark {
+      fn wake(self: Arc<Self>) {
+         self.0.unpark();
+      }
+   }
+
+   let waker = Waker::from(Arc::new(Unpark(thread::current())));
+   let deadline = Instant::now() + wait;
+   loop {
+      if let Some(action) = later.poll(&waker) {
+         return action;
+      }
+      let left = deadline.saturating_duration_since(Instant::now());
+      if left.is_zero() {
+         return later.ended();
+      }
+      thread::park_timeout(left);
+   }
+}
+
 fn hooked(method: &str, path: &str, body: &[u8], wait: Option<Duration>) -> Observed {
    let matched = matching_request_hooks(method, path);
    if matched.is_empty() || private_edit(path, body) {
@@ -817,6 +846,18 @@ fn hooked(method: &str, path: &str, body: &[u8], wait: Option<Duration>) -> Obse
       {
          crate::wasm::imports::Intercepted::Now(action) => Observed::Now(action),
          crate::wasm::imports::Intercepted::Held(held) => {
+            if let Some(wait) = wait {
+               return Observed::Now(awaited(
+                  Later {
+                     verdict: held,
+                     wasm:    Vec::new(),
+                     method:  method.to_owned(),
+                     path:    path.to_owned(),
+                     body:    body.to_vec(),
+                  },
+                  wait,
+               ));
+            }
             if !held.expire_later() {
                // Nothing can end the hold at its deadline, so it ends now.
                // A release that already came is what it goes with.
@@ -1224,6 +1265,23 @@ mod tests {
       assert_eq!(profile["country"], "TR");
       assert_eq!(premium_profile(br#"{"error":{"status":401}}"#), None);
       assert_eq!(premium_profile(b"not json"), None);
+   }
+
+   #[test]
+   fn a_preview_waits_for_the_plugin_holding_its_request() {
+      let held = |expired: &[u8]| Arc::new(Verdict::expiring_as(RequestAction::Replace(expired.to_vec())));
+      let verdict = held(b"as it was");
+      let settles = Arc::clone(&verdict);
+      let plugin = thread::spawn(move || {
+         thread::sleep(Duration::from_millis(20));
+         settles.settle(RequestAction::Replace(b"translated".to_vec()));
+      });
+      let action = awaited(Later::held(verdict), Duration::from_secs(30));
+      assert!(matches!(action, RequestAction::Replace(body) if body == b"translated"));
+      plugin.join().expect("the plugin settles it");
+
+      let action = awaited(Later::held(held(b"as it was")), Duration::ZERO);
+      assert!(matches!(action, RequestAction::Replace(body) if body == b"as it was"));
    }
 
    #[test]
