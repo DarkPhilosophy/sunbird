@@ -448,17 +448,19 @@ impl Patches {
       };
       self.busy.remove(&key);
       self.pending.remove(&key);
-      if self.stale.remove(&key) && self.pending.insert(key.clone()) {
-         queue(Job::Evaluate(key.0, key.1.clone()));
-      }
+      let again = self.stale.remove(&key);
       let Some(target) = self
          .contributions
          .iter()
          .find(|known| known.id == contribution)
          .map(|known| known.target)
       else {
+         // Its plugin left while the answer was on its way, so nothing is asked again.
          return Vec::new();
       };
+      if again && self.pending.insert(key.clone()) {
+         queue(Job::Evaluate(key.0, key.1.clone()));
+      }
       if self.results.len() >= RESULTS_CAP {
          self.results.clear();
       }
@@ -607,5 +609,36 @@ mod tests {
       patches.evaluated(id, place.clone(), Outcome::Shown(true));
       assert_eq!(asked(id, &place), 0);
       assert!(!patches.pending.contains(&key));
+   }
+
+   #[test]
+   fn an_answer_for_a_row_that_left_asks_nothing() {
+      let id = ContributionId::next();
+      let mut patches = Patches::default();
+      patches.contributions.push(Contribution {
+         id,
+         plugin: "plugin".to_owned(),
+         target: Target::Action,
+         label: "Row".to_owned(),
+         icon: None,
+         tint: None,
+         danger: false,
+         priority: 0,
+         conditional: true,
+      });
+      let place = Place::Message("1".to_owned());
+      let key = (id, place.clone());
+
+      // The sheet opens twice, then the plugin unloads before it answers.
+      patches.ask_again(Target::Action, &place);
+      patches.ask_again(Target::Action, &place);
+      assert_eq!(asked(id, &place), 1, "only the first opening is asked");
+      assert!(patches.stale.contains(&key));
+      patches.contributions.clear();
+
+      patches.evaluated(id, place.clone(), Outcome::Shown(true));
+      assert_eq!(asked(id, &place), 0, "no one is left to ask");
+      assert!(!patches.pending.contains(&key));
+      assert!(!patches.stale.contains(&key));
    }
 }

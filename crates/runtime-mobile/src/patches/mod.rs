@@ -847,6 +847,10 @@ pub fn forget(plugin: &str) {
    state
       .results
       .retain(|(contribution, _), _| !gone.contains(contribution));
+   // An answer on its way for one of them asks nothing further.
+   state
+      .stale
+      .retain(|(contribution, _)| !gone.contains(contribution));
    let had_commands = state
       .commands
       .iter()
