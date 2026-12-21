@@ -1596,18 +1596,16 @@ impl discord_write::Host for Guest {
    }
 
    fn release_request(&mut self, token: u64, body: Option<String>) {
+      let held = take_held(&mut lock(&HELD), &self.session, token);
       if matches!(self.hold, HoldAsk::Asked(asked) if asked == token) {
-         // Let go of in the `on-request` that held it, before it is kept.
+         // Let go of in the `on-request` that held it, before it is kept. A
+         // request the token held before goes too, as when it is held again.
          self.hold = HoldAsk::Released(body);
+         if let Some(held) = held {
+            held.let_go();
+         }
          return;
       }
-      let held = {
-         let mut list = lock(&HELD);
-         list
-            .iter()
-            .position(|held| held.session.ptr_eq(&self.session) && held.token == token)
-            .map(|index| list.remove(index))
-      };
       let Some(held) = held else {
          return;
       };
@@ -1659,6 +1657,57 @@ impl HeldRequest {
 }
 
 static HELD: Mutex<Vec<HeldRequest>> = Mutex::new(Vec::new());
+
+/// The request `session` holds under `token`, out of `held`.
+fn take_held(held: &mut Vec<HeldRequest>, session: &Weak<Session>, token: u64) -> Option<HeldRequest> {
+   let index = held
+      .iter()
+      .position(|held| held.session.ptr_eq(session) && held.token == token)?;
+   Some(held.remove(index))
+}
+
+/// Keeps the request `session` holds under `token` for `release-request`, and
+/// gives the verdict letting go of it settles. `body` is the request as the
+/// hooks before the holding one left it, `changed` when they edited it.
+fn keep_held(
+   session: &Arc<Session>,
+   token: u64,
+   body: &[u8],
+   changed: bool,
+) -> Arc<crate::discord::Verdict> {
+   let verdict = Arc::new(crate::discord::Verdict::expiring_as(if changed {
+      RequestAction::Replace(body.to_vec())
+   } else {
+      RequestAction::Pass
+   }));
+   let owner = Arc::downgrade(session);
+   let mut held = lock(&HELD);
+   // A token held again lets go of the request it held before.
+   if let Some(before) = take_held(&mut held, &owner, token) {
+      before.let_go();
+   }
+   if held.len() >= MAX_HELD {
+      held.remove(0).let_go();
+   }
+   held.push(HeldRequest {
+      session: owner,
+      token,
+      body: body.to_vec(),
+      changed,
+      verdict: Arc::clone(&verdict),
+   });
+   drop(held);
+   verdict
+}
+
+/// How the `on-request` that just returned left its hold on the request.
+enum Hold {
+   None,
+   /// Held until the plugin lets go of it, which settles the verdict.
+   Kept(Arc<crate::discord::Verdict>),
+   /// Held and let go of before returning, with the body to send if any.
+   Released(Option<String>),
+}
 /// Held requests kept at most, the oldest let go first.
 const MAX_HELD: usize = 64;
 
@@ -1990,7 +2039,7 @@ pub fn intercept_request_holding(
       let (lease, body) = body_of(Arc::new(current.clone()), true);
       let verdict = session.blocking(async |accessor, exports| {
          let Some(handler) = exports.discord_write.as_ref() else {
-            return Ok((RequestVerdict::Keep, HoldAsk::Closed));
+            return Ok((RequestVerdict::Keep, Hold::None));
          };
          let body = accessor.with(|mut access| {
             let guest = access.get();
@@ -2001,47 +2050,48 @@ pub fn intercept_request_holding(
          let verdict = handler
             .call_on_request(accessor, tag, request, borrowed)
             .await;
-         let asked = accessor.with(|mut access| {
+         let keeps = matches!(verdict, Ok(RequestVerdict::Keep));
+         let hold = accessor.with(|mut access| {
             let guest = access.get();
             let asked = std::mem::replace(&mut guest.hold, HoldAsk::Closed);
-            guest.table.delete(body).map(|_| asked)
+            guest.table.delete(body).map(|_| match asked {
+               // Kept before the store is free for the plugin's tasks, so a
+               // `release-request` from one of them finds the request.
+               HoldAsk::Asked(token) if keeps => {
+                  Hold::Kept(keep_held(&session, token, &current, changed))
+               },
+               HoldAsk::Released(body) if keeps => Hold::Released(body),
+               _ => Hold::None,
+            })
          })?;
-         verdict.map(|verdict| (verdict, asked))
+         verdict.map(|verdict| (verdict, hold))
       });
       lease.end();
-      if let Some((RequestVerdict::Keep, HoldAsk::Asked(token))) = verdict {
-         let verdict = Arc::new(crate::discord::Verdict::expiring_as(if changed {
-            RequestAction::Replace(current.clone())
-         } else {
-            RequestAction::Pass
-         }));
-         let owner = Arc::downgrade(&session);
-         let mut held = lock(&HELD);
-         // A token held again lets go of the request it held before.
-         if let Some(index) = held
-            .iter()
-            .position(|held| held.session.ptr_eq(&owner) && held.token == token)
-         {
-            held.remove(index).let_go();
-         }
-         if held.len() >= MAX_HELD {
-            held.remove(0).let_go();
-         }
-         held.push(HeldRequest {
-            session: owner,
-            token,
-            body: current,
-            changed,
-            verdict: Arc::clone(&verdict),
-         });
-         drop(held);
-         return Intercepted::Held(verdict);
-      }
-      let text = match verdict.map(|(verdict, asked)| match (verdict, asked) {
-         // Held and let go of with a body before returning.
-         (RequestVerdict::Keep, HoldAsk::Released(Some(text))) => RequestVerdict::Replace(text),
-         (verdict, _) => verdict,
-      }) {
+      let verdict = match verdict {
+         Some((_, Hold::Kept(verdict))) => return Intercepted::Held(verdict),
+         // Let go of as a later release would: the hooks after this one are
+         // not asked, and without a body it goes as the earlier ones left it.
+         Some((_, Hold::Released(body))) => {
+            let body = body.filter(|text| {
+               let foreign = adds_foreign(&session.shared, &current, text);
+               if foreign {
+                  log::warn!(
+                     "[{}] released a request adding a foreign host, sent as it was",
+                     session.shared.name
+                  );
+               }
+               !foreign
+            });
+            return Intercepted::Now(match body {
+               Some(text) => RequestAction::Replace(text.into_bytes()),
+               None if changed => RequestAction::Replace(current),
+               None => RequestAction::Pass,
+            });
+         },
+         Some((verdict, Hold::None)) => Some(verdict),
+         None => None,
+      };
+      let text = match verdict {
          Some(RequestVerdict::Drop) => return Intercepted::Now(RequestAction::Drop),
          Some(RequestVerdict::Replace(text)) => text,
          Some(RequestVerdict::Keep) => {

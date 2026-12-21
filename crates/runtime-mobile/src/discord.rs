@@ -21,6 +21,7 @@ use std::{
       atomic::{
          AtomicI32,
          AtomicU64,
+         AtomicUsize,
          Ordering,
       },
       mpsc::{
@@ -271,10 +272,20 @@ struct Held {
 /// settle or expire.
 const HELD_TIMEOUT: Duration = Duration::from_secs(90);
 
+/// Requests held at once at most, each on a thread of its own. One past
+/// them goes as its hooks leave it right then.
+const MOST_WAITING: usize = 64;
+static WAITING: AtomicUsize = AtomicUsize::new(0);
+
 /// Keeps `held` from the host until its hooks settle, then sends it as they
 /// leave it. The guest's call returns meanwhile, and the reply reaches it
 /// by the request's id like any other.
 fn hold(held: Held) -> Action {
+   if WAITING.fetch_add(1, Ordering::Relaxed) >= MOST_WAITING {
+      WAITING.fetch_sub(1, Ordering::Relaxed);
+      log::warn!("discord onRequest: too many requests held, sending one now");
+      return acted(held.call, held.keys, &held.url, held.later.ended());
+   }
    let (sender, receiver) = mpsc::channel::<Held>();
    let waits = thread::Builder::new()
       .name("sunbird-held-request".to_owned())
@@ -282,8 +293,10 @@ fn hold(held: Held) -> Action {
          if let Ok(held) = receiver.recv() {
             held.send();
          }
+         WAITING.fetch_sub(1, Ordering::Relaxed);
       });
    if waits.is_err() {
+      WAITING.fetch_sub(1, Ordering::Relaxed);
       // Nothing can wait for the hooks, so it goes as they leave it now.
       log::warn!("discord onRequest: no thread to hold a request on, sending it now");
       return acted(held.call, held.keys, &held.url, held.later.ended());

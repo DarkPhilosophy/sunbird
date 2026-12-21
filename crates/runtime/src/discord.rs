@@ -752,7 +752,11 @@ pub fn observe_request(
          crate::wasm::imports::Intercepted::Held(held) => {
             if !held.expire_later() {
                // Nothing can end the hold at its deadline, so it ends now.
-               let unheld = held.lock().expired.take();
+               // A release that already came is what it goes with.
+               let mut slot = held.lock();
+               let settled = slot.action.take();
+               let unheld = settled.or_else(|| slot.expired.take());
+               drop(slot);
                return Observed::Now(unheld.unwrap_or(RequestAction::Pass));
             }
             Observed::Later(Later {
