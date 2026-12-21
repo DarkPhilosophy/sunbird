@@ -164,7 +164,8 @@ impl Followed {
    /// Takes a draw at `now` saying `shown`. Nothing draws while the pointer
    /// rests, so a gap between draws changes nothing by itself, but a change
    /// found after one was made out of sight, where the star starts over
-   /// too: nothing fades. False when that leaves the buttons out.
+   /// too: buttons to hide are out at once, and buttons to show come in from
+   /// nothing, as on a first draw. False when that leaves the buttons out.
    fn redrawn(&mut self, shown: bool, now: Instant) -> bool {
       let unseen = now.saturating_duration_since(self.drawn) >= STALE;
       self.drawn = now;
@@ -434,5 +435,19 @@ mod tests {
       let left = start + STALE / 2;
       assert!(one.redrawn(false, left));
       assert_eq!(one.at(left + FADE / 2), (0.5, 0.75));
+   }
+
+   #[test]
+   fn buttons_come_in_with_the_star_after_a_gap() {
+      let start = Instant::now();
+      // The pointer left as the media stopped drawing, the buttons still in.
+      let mut one = hovered(start);
+      assert!(one.redrawn(false, start));
+      // It draws again under the pointer, where the star fades in from
+      // nothing, and so do they rather than showing at once.
+      let back = start + STALE * 4;
+      assert!(one.redrawn(true, back));
+      assert_eq!(one.at(back), (0.0, 0.0));
+      assert_eq!(one.at(back + FADE), (1.0, 0.5));
    }
 }
