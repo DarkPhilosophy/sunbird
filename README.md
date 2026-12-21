@@ -334,6 +334,8 @@ A new plugin is a `plugins/<name>/` crate with a `Cargo.toml` and `src/lib.rs`, 
 
 Rust plugins declare `grants` instead of `// @permissions`: `gateway` for gateway events and the message cache, `rewrite` to change or drop them, `discord_read` and `discord_write` for Discord API calls as you, `http` for `fetch`-style requests to other hosts, `messages` for outgoing message text, `native` for loading native libraries (which asks the user first), `gateway_send` for the frames the client sends, and `global_shortcuts` for shortcuts pressed in any app. Each grant adds the matching `with-*` world from [`wit/worlds.wit`](wit/worlds.wit), and a handler that needs a grant the plugin did not declare fails to compile.
 
+With `grants: [files]`, Rust plugins can [save new files](wit/files.wit) on Windows, macOS and Linux (Zenity or KDialog). `files::save_as("chat.html".into()).await?` shows Save As and returns `None` on cancel. For related files, `files::new_folder()?` creates a fresh directory under Sunbird's `exports`. Use `folder.create("chat.html")?` for each file and `folder.show().await?` to reveal the folder. Both flows support `file.write(chunk).await?` and `file.name()` for relative links. Plugins cannot read files or overwrite existing names. Android and iOS return `not-on-this-platform`.
+
 The repository's bundler also builds a JavaScript plugin from TypeScript: `plugins/<name>/src/index.ts` with a `manifest.ts` exporting a `Phoenix.Manifest`, which it turns into the same `// @` header lines.
 
 ## How it works

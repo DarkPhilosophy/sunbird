@@ -12,7 +12,10 @@ use std::{
       Display,
       Formatter,
    },
-   path::Path,
+   path::{
+      Path,
+      PathBuf,
+   },
    str::FromStr,
    sync::{
       Arc,
@@ -1159,6 +1162,15 @@ impl Platform for Recorder {
 
    fn open_themes_folder(&self) -> Result<(), LookError> {
       self.asked("open_themes_folder".to_owned(), Host::desktop_look)
+   }
+
+   fn show_folder(&self, _dir: &Path) -> Result<(), UiRefusal> {
+      self.asked("show_folder".to_owned(), Host::desktop_ui)
+   }
+
+   fn save_path(&self, suggested: &str) -> Result<Option<PathBuf>, UiRefusal> {
+      self.asked(format!("save_path {suggested}"), Host::desktop_ui)?;
+      Ok(None)
    }
 
    fn font_families(&self) -> Result<Vec<String>, LookError> {

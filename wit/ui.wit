@@ -127,6 +127,15 @@ interface ui {
       checked: bool,
    }
 
+   /// Swatches for `default` and each preset, then a custom one showing `color` when it is
+   /// neither.
+   record color-swatches {
+      color: rgb,
+      default: rgb,
+      /// Up to 256 preset swatches.
+      presets: list<rgb>,
+   }
+
    /// Discord's text badge, like a "New" tag. `color` fills it, else the theme's color does.
    record badge {
       text: string,
@@ -266,6 +275,18 @@ interface ui {
       create-badge: static func(tag: u32, badge: badge) -> result<node, ui-error>;
       /// `wrong-kind` on a node not made with `create-badge`.
       update-badge: func(badge: badge) -> result<_, ui-error>;
+      /// Discord's color picker at `color`. Picking sends `input` with the color as `#rrggbb`, and
+      /// the pick stays until the plugin sets another color. Refused like `create-segmented` where
+      /// there is none.
+      create-color-picker: static func(tag: u32, color: rgb) -> result<node, ui-error>;
+      /// `wrong-kind` on a node not made with `create-color-picker`.
+      update-color-picker: func(color: rgb) -> result<_, ui-error>;
+      /// Discord's color swatches, whose custom swatch opens the color picker in a popout. Picking
+      /// sends `input` like `create-color-picker`. Refused like `create-segmented` where there are
+      /// none.
+      create-color-swatches: static func(tag: u32, swatches: color-swatches) -> result<node, ui-error>;
+      /// `wrong-kind` on a node not made with `create-color-swatches`.
+      update-color-swatches: func(swatches: color-swatches) -> result<_, ui-error>;
       /// `text` as Discord markup (mentions, emojis, timestamps in the user's time zone and
       /// markdown) drawn like a message, where a click on a user's mention opens their profile.
       /// Refused like `create-segmented` where there is none.

@@ -21,6 +21,10 @@ use crate::patches::{
    RESULTS_CAP,
    Slot,
    SlotKind,
+   aids::{
+      MessagePart,
+      message_part,
+   },
    targets::Target,
    worker::{
       Job,
@@ -212,6 +216,18 @@ impl Patches {
       }
    }
 
+   /// Whether slot `index` hangs off a message's text rather than its
+   /// timestamp, so its mark is in the gutter of a row without a header.
+   fn in_gutter(&self, index: usize) -> bool {
+      matches!(
+         self
+            .mirror
+            .accessibility_id(self.slots[index].anchor)
+            .and_then(message_part),
+         Some((MessagePart::Content, _))
+      )
+   }
+
    /// Draws slot `index` anew into `out`. The caller deletes what it held.
    fn fill(&mut self, index: usize, out: &mut Vec<Op>) {
       let SlotKind::Target(target) = self.slots[index].kind else {
@@ -260,6 +276,8 @@ impl Patches {
       // out, so its decorations line up in a row of their own.
       let wrap = if self.grown.contains(&self.slots[index].parent) {
          Some(row(true))
+      } else if target == Target::Mark && !drafts.is_empty() && self.in_gutter(index) {
+         Some(gutter_row())
       } else {
          (target == Target::ProfileName && !drafts.is_empty()).then(|| row(false))
       };
@@ -514,7 +532,15 @@ impl Patches {
 
    fn finish(&self, mut out: Vec<Op>, touched: HashSet<i32>, deletes: Vec<i32>) -> Vec<Op> {
       for parent in touched {
-         if self.mirror.has_kids(parent) {
+         // A gutter has no children of its own for the mirror to hold.
+         let gutter = || {
+            self.mirror.exists(parent)
+               && self
+                  .slots
+                  .iter()
+                  .any(|slot| slot.parent == parent && slot.kind == SlotKind::Target(Target::Mark))
+         };
+         if self.mirror.has_kids(parent) || gutter() {
             out.push(Op::Children {
                id:  parent,
                ids: self.merged(parent),
@@ -528,13 +554,103 @@ impl Patches {
    }
 }
 
+/// The row a mark sits in within the gutter of a message without a header: at
+/// its end, where the text starts, level with the first line.
+fn gutter_row() -> Vec<(Prop, Value)> {
+   vec![
+      (prop!("direction"), Value::Str("row".to_owned())),
+      (prop!("justify"), Value::Str("end".to_owned())),
+      (prop!("width"), Value::Str("fill".to_owned())),
+      (Prop::PADDING, Value::Rect([0.0, 2.5, 8.0, 0.0])),
+   ]
+}
+
 #[cfg(test)]
 mod tests {
+   use phoenix_ui_mobile::get_prop;
+
    use super::*;
    use crate::patches::{
       Contribution,
+      Rendered,
       worker::queued,
    };
+
+   #[test]
+   fn draws_a_mark_into_a_gutter_with_no_children() {
+      const MESSAGE: &str = "100000000000000002";
+      const BLUE: i64 = 0xFF58_65F2;
+      let mut patches = Patches {
+         next_id: 1000,
+         ..Patches::default()
+      };
+      let create = |id, aid: Option<&str>| {
+         Op::Create {
+            id,
+            kind: ViewKind::View,
+            props: aid.map_or_else(Vec::new, |aid| {
+               vec![(Prop::ACCESSIBILITY_ID, Value::Str(aid.to_owned()))]
+            }),
+         }
+      };
+      let kids = |id, ids: &[i32]| {
+         Op::Children {
+            id,
+            ids: ids.to_vec(),
+         }
+      };
+      // row > [gutter, column > [content]]
+      patches.mirror.apply(
+         &[
+            Op::Root { id: 1 },
+            create(1, None),
+            create(20, None),
+            create(21, None),
+            create(22, None),
+            create(23, Some(&format!("message.content:{MESSAGE}"))),
+            kids(20, &[21, 22]),
+            kids(22, &[23]),
+            kids(1, &[20]),
+         ],
+         true,
+      );
+      let id = ContributionId::next();
+      patches.contributions.push(Contribution {
+         id,
+         plugin: "translate".to_owned(),
+         target: Target::Mark,
+         label: String::new(),
+         icon: None,
+         tint: None,
+         danger: false,
+         priority: 0,
+         conditional: false,
+      });
+      patches.results.insert(
+         (id, Place::Message(MESSAGE.to_owned())),
+         Outcome::Text(Some(Rendered {
+            text:      String::new(),
+            color:     None,
+            tint:      None,
+            icons:     vec!["res://icon".to_owned()],
+            icon_tint: Some(BLUE),
+         })),
+      );
+
+      let mut out = Vec::new();
+      assert_eq!(patches.place(Target::Mark, 23, &mut out), Some(21));
+      let roots = patches.slots[0].roots.clone();
+      assert_eq!(roots.len(), 1);
+      assert!(out.iter().any(|op| {
+         matches!(op, Op::Create { kind: ViewKind::Image, props, .. }
+            if matches!(get_prop(props, Prop::TINT), Some(Value::I64(BLUE))))
+      }));
+
+      // The mirror holds no children for the gutter, which takes the mark all
+      // the same once the plugin answers.
+      let ops = patches.finish(Vec::new(), HashSet::from([21]), Vec::new());
+      assert!(matches!(&ops[..], [Op::Children { id: 21, ids }] if *ids == roots));
+   }
 
    /// How often `id` was asked about `place` since the last look.
    fn asked(id: ContributionId, place: &Place) -> usize {

@@ -237,6 +237,7 @@ fn outcome_of(ctx: &Ctx<'_>, plugin: &str, target: Target, value: Option<&Value<
             color: None,
             tint:  None,
             icons: Vec::new(),
+            icon_tint: None,
          });
       }
       if let Some(object) = value.as_object() {
@@ -269,6 +270,7 @@ fn outcome_of(ctx: &Ctx<'_>, plugin: &str, target: Target, value: Option<&Value<
                .filter_map(|icon| icon.get::<_, Option<String>>("uri").ok().flatten())
                .filter(|uri| image_allowed(ctx, plugin, uri))
                .collect(),
+            icon_tint: None,
          });
       }
       Some(Rendered {
@@ -276,6 +278,7 @@ fn outcome_of(ctx: &Ctx<'_>, plugin: &str, target: Target, value: Option<&Value<
          color: None,
          tint:  None,
          icons: Vec::new(),
+         icon_tint: None,
       })
    });
    Outcome::Text(rendered)
@@ -704,6 +707,7 @@ fn add_contribution<'js>(
       | Target::Status => (label.is_some(), "label and onPress"),
       Target::Content
       | Target::Timestamp
+      | Target::Mark
       | Target::Member
       | Target::ProfileName
       | Target::Author => (evaluate.is_some(), "render"),

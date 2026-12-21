@@ -66,6 +66,7 @@ mod gpui_theme;
 mod headers;
 mod health;
 mod holds;
+mod icon_packs;
 mod icons;
 mod idle_timeout;
 mod js;
@@ -518,6 +519,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    };
 
    phoenix_runtime::set_platform(&Desktop);
+   icon_packs::load(home);
    let image = phoenix_runtime::target()?;
    located::load(&image, home);
    let ix = located::LazyIndex::new(&image);
@@ -612,7 +614,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    #[cfg(x86_desktop)]
    feature("favorite_media", || favorite_media::install(&image, &ix));
    feature("icons", || icons::install(&image, &ix));
-   feature("composer", || composer::install(&ix));
+   feature("composer", || composer::install(&image, &ix));
    feature("composer_buttons", || composer::buttons::install(&image, &ix));
    feature("gif_picker", || gif_picker::install(&image, &ix));
    feature("user_panel", || user_panel::install(&image, &ix));
@@ -1568,6 +1570,14 @@ impl Platform for Desktop {
       Ok(())
    }
 
+   fn show_folder(&self, dir: &Path) -> Result<(), UiRefusal> {
+      gpui_theme::show_dir(dir).map_err(|_| UiRefusal::Failed)
+   }
+
+   fn save_path(&self, suggested: &str) -> Result<Option<PathBuf>, UiRefusal> {
+      phoenix_ui_desktop::save_path(suggested).map_err(|_| UiRefusal::Failed)
+   }
+
    fn font_families(&self) -> Result<Vec<String>, LookError> {
       if !gpui_font::is_supported() {
          return Err(LookError::NotOnThisPlatform);
@@ -2046,6 +2056,8 @@ impl Platform for Desktop {
          PageControl::Radio => gpui::hosted::has_radio(),
          PageControl::Checkbox => gpui::hosted::has_checkbox(),
          PageControl::Badge => gpui::hosted::has_badge(),
+         PageControl::ColorPicker => gpui::hosted::has_color_picker() && modal::has_entities(),
+         PageControl::ColorSwatches => gpui::hosted::has_color_swatches() && modal::has_entities(),
          PageControl::Markup | PageControl::Panes => true,
          PageControl::Tabs => modal::listens(),
          PageControl::ContextMenu => modal::listens() && phoenix_ui_desktop::has_pointer(),
@@ -2168,6 +2180,7 @@ fn redecorate(decoration: Decoration, id: Option<u64>) {
    match decoration {
       Decoration::MessageContent
       | Decoration::MessageHeader
+      | Decoration::MessageMark
       | Decoration::MessageContentMarkup
       | Decoration::MessageText
       | Decoration::MessageEdits

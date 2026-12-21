@@ -192,6 +192,7 @@ const fn decorated(decoration: Decoration) -> Option<Target> {
    match decoration {
       Decoration::MessageContent | Decoration::MessageContentMarkup => Some(Target::Content),
       Decoration::MessageHeader => Some(Target::Timestamp),
+      Decoration::MessageMark => Some(Target::Mark),
       Decoration::MemberName => Some(Target::Member),
       Decoration::AuthorName => Some(Target::Author),
       Decoration::ProfileSection => Some(Target::Profile),
@@ -441,6 +442,11 @@ pub fn render(contribution: ContributionId, id: &str) -> Option<Outcome> {
             .icons()
             .filter_map(|icon| icon.uri.clone())
             .collect(),
+         icon_tint: rendered
+            .icons()
+            .next()
+            .and_then(|icon| icon.color)
+            .map(i64::from),
       }
    });
    Some(Outcome::Text(rendered))

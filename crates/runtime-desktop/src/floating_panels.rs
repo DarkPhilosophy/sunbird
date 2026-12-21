@@ -905,7 +905,7 @@ unsafe fn close_press(
          if !close(id) {
             return;
          }
-         crate::modal::page_work(move || {
+         crate::modal::dismiss_page(move || {
             if let Some(on_close) = on_close {
                on_close();
             }

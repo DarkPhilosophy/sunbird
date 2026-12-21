@@ -5,7 +5,10 @@
 
 use std::{
    ffi::c_void,
-   path::Path,
+   path::{
+      Path,
+      PathBuf,
+   },
    str::FromStr,
    sync::Arc,
    time::{
@@ -368,6 +371,12 @@ pub enum Decoration {
    MessageContent,
    /// After a message's timestamp, by message id.
    MessageHeader,
+   /// A small mark on a message, by message id: after the author's name
+   /// where the message shows one, else beside its text while the pointer is
+   /// over the message, or under its content where a row cannot tell the
+   /// pointer is over it. Phones draw it after the timestamp, or beside the
+   /// text of a message that shows none.
+   MessageMark,
    /// A message's body text, which a decorator's tint mixes into, by message
    /// id.
    MessageText,
@@ -864,6 +873,18 @@ pub enum PageKind {
       text:  String,
       color: Option<u32>,
    },
+   /// Plugin-set colors carry a revision so queued picks cannot overwrite a
+   /// reset.
+   ColorPicker {
+      color:    u32,
+      revision: u64,
+   },
+   ColorSwatches {
+      color:    u32,
+      default:  u32,
+      presets:  Vec<u32>,
+      revision: u64,
+   },
    /// Discord markup drawn like a message.
    Markup(String),
    /// The first child with its siblings floating over it on hover.
@@ -908,6 +929,8 @@ pub enum PageControl {
    Radio,
    Checkbox,
    Badge,
+   ColorPicker,
+   ColorSwatches,
    Markup,
    HoverRow,
    Panes,
@@ -922,6 +945,11 @@ pub enum PageEvent {
    Pressed(u32),
    Toggled(u32, bool),
    Typed(u32, String),
+   Picked {
+      node:     u32,
+      color:    u32,
+      revision: u64,
+   },
    /// A range's pair in its own units, with the scale the drag was drawn on,
    /// so a drag on a scale the plugin has since replaced is dropped.
    Dragged {
@@ -1619,6 +1647,16 @@ pub trait Platform: Sync {
 
    fn open_themes_folder(&self) -> Result<(), LookError> {
       Err(LookError::NotOnThisPlatform)
+   }
+
+   /// Show an existing export directory in the file manager. Blocks.
+   fn show_folder(&self, _dir: &Path) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// Native Save As dialog. Blocks until the user chooses a path or cancels.
+   fn save_path(&self, _suggested: &str) -> Result<Option<PathBuf>, UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
    }
 
    fn font_families(&self) -> Result<Vec<String>, LookError> {

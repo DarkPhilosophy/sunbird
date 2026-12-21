@@ -343,6 +343,14 @@ names! {
       MessageContentMarkup = "message-content-markup",
       /// After a message's timestamp, on phones. Desktop draws it under the content.
       MessageHeader = "message-header",
+      /// A small mark on a message, like an icon that tells its state. Desktop draws it after
+      /// the author's name, and on a message that shows no name beside its text while the
+      /// pointer is over the message, so it takes no line: three icons fit there, and any past
+      /// them are left out. Where a row cannot tell the pointer is over it, as on arm64, such a
+      /// message's mark takes a line under the content instead.
+      /// Phones draw it after the timestamp, and on a message that shows none beside its text.
+      /// The id is the message's. Hosts from before it refuse it as `not-found-in-this-build`.
+      MessageMark = "message-mark",
       /// A message's body text, on Desktop. The id is the message's. Pieces are not drawn: the
       /// tint mixes into the text's own color with its alpha as the share, and the author's name
       /// keeps its color.
