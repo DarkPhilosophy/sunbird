@@ -77,10 +77,14 @@ impl Plugin for PreviewMessage {
       if !matches!(event, Event::Press) {
          return;
       }
+      let user = current_user();
+      let here = || place.channel == current_place().channel && current_user() == user;
+      if !here() {
+         return;
+      }
       let press = PRESS.get().wrapping_add(1);
       PRESS.set(press);
       drop(PREVIEW.take());
-      let user = current_user();
       let Some(text) = composer_text() else {
          toast("No message box to preview");
          return;
@@ -89,13 +93,12 @@ impl Plugin for PreviewMessage {
          toast("Nothing to preview yet");
          return;
       }
-      if place.channel != current_place().channel || current_user() != user {
+      if !here() {
          return;
       }
       let sent = sent_as(place, text).await;
       // Slow hooks can finish after a newer press or a channel switch.
-      if PRESS.get() != press || place.channel != current_place().channel || current_user() != user
-      {
+      if PRESS.get() != press || !here() {
          return;
       }
       let Some(sent) = sent else {
