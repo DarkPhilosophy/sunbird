@@ -218,21 +218,7 @@ fn plugin_card(index: usize, plugin: &PluginInfo) -> Tree {
          .as_ref()
          .map_or_default(|author| format!("by {author}"))
    };
-   let label = format!("{} settings", plugin.name);
-   let mut button = badge(
-      template_color(SURFACE),
-      Color::Text.argb(),
-      36.0,
-      ICON_SETTINGS,
-   );
-   button.press = Some(Press::OpenPlugin(index));
-   button.set(Prop::ON, Some(Value::Arr(vec![text("press")])));
-   button.set(Prop::ROLE, Some(text("button")));
-   button.set(Prop::ACCESSIBILITY_LABEL, Some(text(&label)));
-   button.set(
-      Prop::ACCESSIBILITY_ID,
-      Some(text(&format!("phoenix-{label}"))),
-   );
+   let button = settings_button(&plugin.name, Press::OpenPlugin(index));
    let mut controls = row(6.0, vec![button]);
    controls.set(prop!("width"), None);
    if supported {
@@ -310,6 +296,25 @@ fn plugin_tile(
    let mut result = card(kids);
    result.filter = Some(Filter::Card(name.into(), description.into()));
    result
+}
+
+pub fn settings_button(name: &str, press: Press) -> Tree {
+   let mut button = badge(
+      template_color(SURFACE),
+      Color::Text.argb(),
+      36.0,
+      ICON_SETTINGS,
+   );
+   let label = format!("{name} settings");
+   button.press = Some(press);
+   button.set(Prop::ON, Some(Value::Arr(vec![text("press")])));
+   button.set(Prop::ROLE, Some(text("button")));
+   button.set(Prop::ACCESSIBILITY_LABEL, Some(text(&label)));
+   button.set(
+      Prop::ACCESSIBILITY_ID,
+      Some(text(&format!("phoenix-{label}"))),
+   );
+   button
 }
 
 /// The Updater page: Sunbird's and Discord's updates, and the channel switch.
@@ -442,7 +447,7 @@ fn channel_section() -> Option<Tree> {
       Some(subtitle),
       chosen == Channel::Prerelease,
       Press::ToggleChannel,
-      Press::ToggleChannel,
+      None,
    )]))
 }
 
@@ -648,7 +653,7 @@ fn debug_section() -> Tree {
          }),
          phoenix_runtime::staff_enabled(),
          Press::ToggleStaff,
-         Press::ToggleStaff,
+         None,
       ),
       switch_row(
          None,
@@ -659,7 +664,7 @@ fn debug_section() -> Tree {
          ),
          phoenix_runtime::remote_shell_enabled(),
          Press::ToggleRemoteShell,
-         Press::ToggleRemoteShell,
+         None,
       ),
    ];
    section("Debug", debug_rows)
@@ -715,7 +720,7 @@ pub fn install_sections(
          None,
          hide_installed,
          Press::ToggleHideInstalled,
-         Press::ToggleHideInstalled,
+         None,
       )]),
    ];
    if let Some((message, color)) = status {

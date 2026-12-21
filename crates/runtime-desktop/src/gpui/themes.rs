@@ -460,7 +460,10 @@ fn pick(settings: &mut Settings, event: PageEvent) -> bool {
       PageEvent::Typed(key, text) => (key, Value::String(text)),
       PageEvent::Toggled(key, on) => (key, Value::Bool(on)),
       // A theme's numbers are sliders, so no pair reports here.
-      PageEvent::Pressed(_) | PageEvent::Dragged { .. } | PageEvent::Dismissed => return false,
+      PageEvent::Pressed(_)
+      | PageEvent::Picked { .. }
+      | PageEvent::Dragged { .. }
+      | PageEvent::Dismissed => return false,
    };
    let Some(param) = (key / KEYS)
       .checked_sub(1)

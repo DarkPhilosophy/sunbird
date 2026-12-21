@@ -864,6 +864,18 @@ pub enum PageKind {
       text:  String,
       color: Option<u32>,
    },
+   /// Plugin-set colors carry a revision so queued picks cannot overwrite a
+   /// reset.
+   ColorPicker {
+      color:    u32,
+      revision: u64,
+   },
+   ColorSwatches {
+      color:    u32,
+      default:  u32,
+      presets:  Vec<u32>,
+      revision: u64,
+   },
    /// Discord markup drawn like a message.
    Markup(String),
    /// The first child with its siblings floating over it on hover.
@@ -908,6 +920,8 @@ pub enum PageControl {
    Radio,
    Checkbox,
    Badge,
+   ColorPicker,
+   ColorSwatches,
    Markup,
    HoverRow,
    Panes,
@@ -922,6 +936,11 @@ pub enum PageEvent {
    Pressed(u32),
    Toggled(u32, bool),
    Typed(u32, String),
+   Picked {
+      node:     u32,
+      color:    u32,
+      revision: u64,
+   },
    /// A range's pair in its own units, with the scale the drag was drawn on,
    /// so a drag on a scale the plugin has since replaced is dropped.
    Dragged {

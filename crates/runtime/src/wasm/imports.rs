@@ -2960,6 +2960,19 @@ impl Guest {
    }
 }
 
+// Discord copies every preset into native storage on each draw.
+fn color_swatches(mut swatches: ui::ColorSwatches) -> Result<Made, ui::UiError> {
+   if swatches.presets.len() > 256 {
+      return Err(ui::UiError::Invalid);
+   }
+   swatches.color &= 0xFF_FFFF;
+   swatches.default &= 0xFF_FFFF;
+   for color in &mut swatches.presets {
+      *color &= 0xFF_FFFF;
+   }
+   Ok(Made::ColorSwatches(swatches, next_id()))
+}
+
 /// Refuses a slider Discord's `SliderState::new` would panic on (a range
 /// running backwards) or that could never move.
 fn check_slider(slider: &ui::Slider) -> Result<(), ui::UiError> {
@@ -3224,6 +3237,34 @@ impl ui::HostNode for Guest {
       checkbox: ui::Checkbox,
    ) -> Result<(), ui::UiError> {
       self.update_made(&node, Made::Checkbox(checkbox))
+   }
+
+   fn create_color_picker(&mut self, tag: u32, color: u32) -> Result<Resource<Node>, ui::UiError> {
+      self.create_control(
+         tag,
+         PageControl::ColorPicker,
+         Made::ColorPicker(color & 0xFF_FFFF, next_id()),
+      )
+   }
+
+   fn update_color_picker(&mut self, node: Resource<Node>, color: u32) -> Result<(), ui::UiError> {
+      self.update_made(&node, Made::ColorPicker(color & 0xFF_FFFF, next_id()))
+   }
+
+   fn create_color_swatches(
+      &mut self,
+      tag: u32,
+      swatches: ui::ColorSwatches,
+   ) -> Result<Resource<Node>, ui::UiError> {
+      self.create_control(tag, PageControl::ColorSwatches, color_swatches(swatches)?)
+   }
+
+   fn update_color_swatches(
+      &mut self,
+      node: Resource<Node>,
+      swatches: ui::ColorSwatches,
+   ) -> Result<(), ui::UiError> {
+      self.update_made(&node, color_swatches(swatches)?)
    }
 
    fn create_badge(&mut self, tag: u32, badge: ui::Badge) -> Result<Resource<Node>, ui::UiError> {

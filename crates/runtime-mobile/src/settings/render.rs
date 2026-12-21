@@ -191,16 +191,13 @@ impl Settings {
          .screen
          .iter()
          .flat_map(|screen| &screen.stack)
-         .flat_map(|page| page.slots.iter().copied())
+         .flat_map(|page| page.slots.iter().cloned())
    }
 
-   pub fn field(&self, node: i32) -> Option<Field> {
-      self.slots().find_map(|(id, slot)| {
-         match slot {
-            Slot::Input(field) if id == node => Some(field),
-            _ => None,
-         }
-      })
+   pub fn slot(&self, node: i32) -> Option<Slot> {
+      self
+         .slots()
+         .find_map(|(id, slot)| (id == node).then_some(slot))
    }
 
    /// Fills every open console's log box with the current lines.
@@ -367,6 +364,7 @@ impl Settings {
             | Press::ToggleTheme(_)
             | Press::ToggleHideInstalled),
          ) => self.rerender_all(Some(press)),
+         Job::Radius(file, slider, percent) => self.radius_ops(&file, slider, percent),
          Job::Press(Press::Back) => self.close_top(),
          Job::Press(Press::Uninstall(_) | Press::DeleteTheme(_)) => {
             let mut ops = self.close_top();
@@ -386,6 +384,18 @@ impl Settings {
             ops
          },
       }
+   }
+
+   fn radius_ops(&mut self, file: &str, slider: i32, percent: Option<u16>) -> Vec<Op> {
+      let mut ops = Vec::new();
+      if let Some(screen) = &mut self.screen {
+         for page in &mut screen.stack {
+            if matches!(page.kind, PageKind::Theme(_)) {
+               themes::update_radius(&mut page.trees, file, slider, percent, &mut ops);
+            }
+         }
+      }
+      ops
    }
 
    fn render(&self, kind: PageKind) -> (String, Vec<Tree>) {

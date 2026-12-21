@@ -7,7 +7,12 @@ use phoenix_themes::{
    Picked,
    mobile::Base,
 };
-use phoenix_ui_mobile::Prop;
+use phoenix_ui_mobile::{
+   Op,
+   Prop,
+   ViewKind,
+   get_prop,
+};
 use phoenix_wire::Value;
 use serde_json::Value as JsonValue;
 
@@ -18,6 +23,7 @@ use crate::{
       Import,
       Press,
       Search,
+      Slot,
       console::log_line,
       pages::{
          empty_results,
@@ -30,6 +36,7 @@ use crate::{
          notice_section,
          section,
          select_row,
+         slider_row,
          switch_row,
          text_field,
          value_row,
@@ -72,8 +79,11 @@ pub fn sections(status: Option<&(String, i64)>) -> Vec<Tree> {
          &theme.name,
          subtitle.as_deref(),
          active.as_deref() == Some(theme.file.as_str()),
-         Press::OpenTheme(index),
          Press::ToggleTheme(index),
+         Some(super::pages::settings_button(
+            &theme.name,
+            Press::OpenTheme(index),
+         )),
       );
       let mut item = section("", vec![row]);
       item.filter = Some(Filter::Card(
@@ -118,7 +128,7 @@ pub fn theme_page(index: usize) -> (String, Vec<Tree>) {
       None,
       active,
       Press::ToggleTheme(index),
-      Press::ToggleTheme(index),
+      None,
    )];
    if let Health::Ready {
       slots, dark, light, ..
@@ -133,6 +143,14 @@ pub fn theme_page(index: usize) -> (String, Vec<Tree>) {
       switch.push(value_row("Colors set", &value));
    }
    sections.push(section("", switch));
+   let radius = looks::radius(&theme.file);
+   let look_rows = vec![slider_row(
+      &radius_text(radius),
+      radius / super::RADIUS_STEP,
+      super::MAX_RADIUS / super::RADIUS_STEP,
+      Slot::Radius(theme.file.as_str().into()),
+   )];
+   sections.push(section("Theme settings", look_rows));
    sections.extend(param_sections(
       index,
       &theme.params,
@@ -151,6 +169,51 @@ pub fn theme_page(index: usize) -> (String, Vec<Tree>) {
    info.push(value_row("File", &theme.file));
    sections.push(section("Info", info));
    (theme.name, sections)
+}
+
+fn radius_text(percent: u16) -> String {
+   format!("Corner radius: {percent}%")
+}
+
+pub fn update_radius(
+   trees: &mut [Tree],
+   file: &str,
+   slider: i32,
+   percent: Option<u16>,
+   ops: &mut Vec<Op>,
+) {
+   for node in trees {
+      update_radius(&mut node.kids, file, slider, percent, ops);
+      if !matches!(&node.slot, Some(Slot::Radius(name)) if name.as_ref() == file) {
+         continue;
+      }
+      let control = node.kind == ViewKind::Slider;
+      let mut props = Vec::new();
+      if let Some(value) = percent {
+         let key = if control {
+            Prop::ACCESSIBILITY_LABEL
+         } else {
+            Prop::TEXT
+         };
+         let title = Value::Str(radius_text(value));
+         node.set(key, Some(title.clone()));
+         props.push((key, title));
+         if control {
+            let step = i32::from(value / super::RADIUS_STEP);
+            node.set(Prop::VALUE, Some(Value::I32(step)));
+         }
+      }
+      // Only echo a value to undo a failed drag or catch up a remounted slider.
+      if control
+         && (percent.is_none() || node.id != slider)
+         && let Some(value) = get_prop(&node.props, Prop::VALUE)
+      {
+         props.push((Prop::VALUE, value.clone()));
+      }
+      if !props.is_empty() {
+         ops.push(Op::Update { id: node.id, props });
+      }
+   }
 }
 
 /// Why theming is off, or a restart it waits on.
@@ -229,7 +292,7 @@ fn param_sections(theme: usize, params: &[Param], picked: &Picked) -> Vec<Tree> 
                None,
                value == JsonValue::Bool(true),
                Press::ThemeParam(theme, at, 0),
-               Press::ThemeParam(theme, at, 0),
+               None,
             ));
          },
          ParamKind::Select { options } => {

@@ -69,7 +69,6 @@ use phoenix_ui_mobile::{
    Prop,
    Props,
    ViewKind,
-   encode,
    inspect::TreeJson,
    mirror::Mirror,
    set_prop,
@@ -571,7 +570,7 @@ pub fn start() {
       .spawn(move || {
          for job in receiver {
             let ops = run(job);
-            if !ops.is_empty() && !bridge::apply_ops(&encode(&ops)) {
+            if !ops.is_empty() && !bridge::apply_ops(ops) {
                log::warn!("patches: the UI update did not apply");
             }
          }
@@ -891,7 +890,7 @@ pub fn forget(plugin: &str) {
 
 const HIDDEN: Prop = Prop::named("hidden");
 
-fn number(value: &Value) -> Option<f64> {
+pub fn number(value: &Value) -> Option<f64> {
    match value {
       Value::F64(number) => Some(*number),
       Value::I32(number) => Some(f64::from(*number)),

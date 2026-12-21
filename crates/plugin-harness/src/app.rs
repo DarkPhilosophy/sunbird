@@ -2601,6 +2601,37 @@ impl Page<'_> {
       self.app.settle();
    }
 
+   /// Changes the first color control, as a native pick does.
+   pub fn pick_color(&self, color: u32) {
+      let (node, revision) = self
+         .nodes()
+         .into_iter()
+         .find_map(|node| {
+            match node.kind {
+               PageKind::ColorPicker { revision, .. }
+               | PageKind::ColorSwatches { revision, .. } => Some((node.key, revision)),
+               _ => None,
+            }
+         })
+         .expect("a color control");
+      phoenix_runtime::wasm_page_event(self.id, PageEvent::Picked {
+         node,
+         color,
+         revision,
+      });
+      self.app.settle();
+   }
+
+   #[must_use]
+   pub fn badge_color(&self) -> Option<u32> {
+      self.nodes().into_iter().find_map(|node| {
+         match node.kind {
+            PageKind::Badge { color, .. } => color,
+            _ => None,
+         }
+      })
+   }
+
    /// Picks `value` in its select dropdown `select`, counted from 0 from the
    /// top.
    ///

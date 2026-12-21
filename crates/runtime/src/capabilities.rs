@@ -58,6 +58,8 @@ impl PageControl {
          | Self::Slider
          | Self::Range
          | Self::Badge
+         | Self::ColorPicker
+         | Self::ColorSwatches
          | Self::Markup
          | Self::HoverRow
          | Self::Panes
