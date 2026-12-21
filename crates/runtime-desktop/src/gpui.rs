@@ -2421,15 +2421,53 @@ pub fn wrap_with_accessories(
 }
 
 /// Where a message's marks sit in its row, in rems: the text column starts
-/// 4.5rem in, and a 1rem icon ends half a rem short of it, level with the
-/// first line of text.
+/// 4.5rem in, and the marks end half a rem short of it, level with the first
+/// line of text.
 #[cfg(x86_desktop)]
-const MARK_LEFT: f32 = 3.0;
+const MARK_LEFT: f32 = 0.5;
 #[cfg(x86_desktop)]
 const MARK_TOP: f32 = 0.3125;
-/// From where the marks start to where the text does.
+/// The room the marks have, which they fill from its end.
 #[cfg(x86_desktop)]
-const MARK_GUTTER: f32 = 1.5;
+const MARK_GUTTER: f32 = 3.5;
+
+/// The marks that fit [`MARK_GUTTER`] whole, in px at 100% zoom as
+/// [`inline_row`] lays them out: an icon that would be cut is left out with
+/// all after it. A piece drawn as text is kept and cut where the room ends.
+#[cfg(x86_desktop)]
+fn fitting(marks: &[Piece]) -> Vec<Piece> {
+   const ICON: f32 = icon_px(NAME_PIECE_PX);
+   const ROOM: f32 = MARK_GUTTER * 16.0;
+   let mut used = 0.0;
+   let mut kept = Vec::<Piece>::new();
+   for piece in marks {
+      if piece.icons.is_empty() {
+         kept.push(piece.clone());
+         break;
+      }
+      let mut width = if kept.is_empty() { used } else { used + 4.0 };
+      let mut fit = 0;
+      for _ in &piece.icons {
+         let next = width + ICON + if fit == 0 { 0.0 } else { 2.0 };
+         if next > ROOM {
+            break;
+         }
+         width = next;
+         fit += 1;
+      }
+      if fit == 0 {
+         break;
+      }
+      let mut whole = piece.clone();
+      whole.icons.truncate(fit);
+      kept.push(whole);
+      used = width;
+      if fit < piece.icons.len() {
+         break;
+      }
+   }
+   kept
+}
 
 /// `marks` over the row of a message without a header, left of its text and
 /// seen only while the pointer is over the row, so they take no line. `None`
@@ -2438,6 +2476,7 @@ const MARK_GUTTER: f32 = 1.5;
 fn mark_layer(b: &Builder, marks: &[Piece]) -> Option<RawDiv> {
    /// Set once a layer took no hover style, after which none is tried.
    static BROKEN: OnceLock<()> = OnceLock::new();
+   const JUSTIFY_END: u8 = 3;
 
    if BROKEN.get().is_some() || !supports_hover_style() {
       return None;
@@ -2457,13 +2496,14 @@ fn mark_layer(b: &Builder, marks: &[Piece]) -> Option<RawDiv> {
       log::warn!("message marks: no native hover style, so they draw under the content");
       return None;
    }
-   // Marks past the gutter are cut off rather than drawn over the text. They
-   // keep their width, so the ones that fit are whole.
-   let mut row = inline_row(b, marks, NAME_PIECE_PX);
+   // Only marks that fit are drawn, next to the text, so none is cut in half
+   // or drawn over it. Text keeps its width and is cut off instead.
+   let mut row = inline_row(b, &fitting(marks), NAME_PIECE_PX);
    b.style_div(&mut row, |s| s.float(s.at.flex_shrink, 0.0));
    let mut gutter = b.h_row_gap(gpui_px(0.0), false);
    b.style_div(&mut gutter, |s| {
       s.length(s.at.size[0], gpui_rems(MARK_GUTTER));
+      s.set(s.at.justify_content, JUSTIFY_END);
       s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
    });
    Some(b.push_div(layer, b.push_div(gutter, row)))
@@ -3245,5 +3285,47 @@ mod tests {
       assert!(installed.ready_for(&update));
       update.loader = Some("2".to_owned());
       assert!(!installed.ready_for(&update));
+   }
+
+   #[cfg(x86_desktop)]
+   fn marks(icons: &[usize]) -> Vec<super::Piece> {
+      icons
+         .iter()
+         .map(|count| {
+            super::Piece {
+               text:  "text".to_owned(),
+               color: None,
+               icons: vec![
+                  super::Icon {
+                     frames:   std::sync::Arc::from([""]),
+                     frame_ms: 0,
+                     color:    None,
+                     uri:      None,
+                     radius:   0,
+                  };
+                  *count
+               ],
+            }
+         })
+         .collect()
+   }
+
+   #[cfg(x86_desktop)]
+   #[test]
+   fn only_marks_that_fit_whole_are_kept() {
+      let kept = |icons: &[usize]| {
+         super::fitting(&marks(icons))
+            .iter()
+            .map(|piece| piece.icons.len())
+            .collect::<Vec<_>>()
+      };
+      assert_eq!(kept(&[1]), [1]);
+      assert_eq!(kept(&[3]), [3], "three icons of a piece take 52px of 56");
+      assert_eq!(kept(&[4]), [3], "the fourth would be cut");
+      assert_eq!(kept(&[1, 1, 1]), [1, 1, 1], "pieces stand 4px apart, so the third ends at 56px");
+      assert_eq!(kept(&[1, 1, 1, 1]), [1, 1, 1]);
+      assert_eq!(kept(&[2, 2]), [2, 1]);
+      assert_eq!(kept(&[4, 1]), [3], "none is drawn after one that was left out");
+      assert_eq!(kept(&[1, 0, 1]), [1, 0], "text is kept, and ends the marks");
    }
 }
