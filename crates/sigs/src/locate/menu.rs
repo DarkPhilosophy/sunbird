@@ -1392,39 +1392,45 @@ pub fn target_menus(ix: &Index<'_>, item_size: usize) -> Found<TargetMenus> {
 /// statuses' items, so a row pushed into those items before the call shows
 /// under Invisible.
 ///
-/// The help text under Invisible is written three calls below the function
-/// listing the statuses, which the panel's builder calls.
+/// The help text under Invisible is written some calls below the panel's
+/// builder, so the search climbs from it to the first callers that open the
+/// dropdown.
 #[cfg(desktop_locators)]
 pub fn status_menu(ix: &Index<'_>) -> Found<usize> {
    /// Steps from the id's load to the call it is passed to.
    const ID_TO_CALL: usize = 24;
-   let statuses = ix
-      .literal(b"STATUS_INVISIBLE_HELP_NEW")
-      .callers()
-      .callers()
-      .callers();
-   if statuses.is_empty() {
-      return Err("no function lists the statuses".to_owned());
+   /// Calls from the panel down to the text of a status, at most: 4 on
+   /// 2.0.101321, and 6 on 2.0.101652, which lists the statuses in helpers.
+   const PANEL_TO_TEXT: usize = 8;
+   let mut above = ix.literal(b"STATUS_INVISIBLE_HELP_NEW");
+   if above.is_empty() {
+      return Err("no function names the statuses".to_owned());
    }
    let ids = ix.text(b"account-status");
    let mut found = Vec::new();
-   for panel in statuses.callers() {
-      let steps = panel.flat_steps();
-      for (at, step) in steps.iter().enumerate() {
-         let Op::Addr { target, .. } = step.op else {
-            continue;
-         };
-         if !ids.contains(&target) {
-            continue;
+   for _ in 0..PANEL_TO_TEXT {
+      above = above.callers();
+      for panel in above.iter() {
+         let steps = panel.flat_steps();
+         for (at, step) in steps.iter().enumerate() {
+            let Op::Addr { target, .. } = step.op else {
+               continue;
+            };
+            if !ids.contains(&target) {
+               continue;
+            }
+            let call = steps[at + 1..]
+               .iter()
+               .take(ID_TO_CALL)
+               .find_map(|step| match step.op {
+                  Op::Call(target) => Some(panel.through_outlined(target).unwrap_or(target)),
+                  _ => None,
+               });
+            found.extend(call);
          }
-         let call = steps[at + 1..]
-            .iter()
-            .take(ID_TO_CALL)
-            .find_map(|step| match step.op {
-               Op::Call(target) => Some(panel.through_outlined(target).unwrap_or(target)),
-               _ => None,
-            });
-         found.extend(call);
+      }
+      if !found.is_empty() {
+         break;
       }
    }
    found.sort_unstable();

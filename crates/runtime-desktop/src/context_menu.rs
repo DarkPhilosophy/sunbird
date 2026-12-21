@@ -1341,6 +1341,12 @@ const STATUS_MENU_ID: &[u8] = b"account-status";
 /// Hooks the dropdown the account panel opens to set a status, so plugin
 /// rows show under Invisible. Its items reach it in an `Rc` only it holds.
 fn install_status_menu(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+   // The builder is located on the Windows and Linux x86-64 builds alone, which
+   // is where `sigscan check` runs its locator.
+   if !crate::X86_CODE || cfg!(target_os = "macos") {
+      log::info!("desktop context menu: no rows in the status menu on this platform");
+      return;
+   }
    if MENU_SYMS.get().is_none() {
       return;
    }
@@ -1352,15 +1358,9 @@ fn install_status_menu(image: &Image<'static>, ix: &crate::located::LazyIndex<'_
       },
    };
    let detour = status_menu_detour as *const () as usize;
-   // The builder is located on the Windows and Linux builds alone, which is
-   // where `sigscan check` runs its locator.
-   let hooked = if crate::X86_CODE && !cfg!(target_os = "macos") {
-      // SAFETY: runs before Discord's threads, `build` is the located
-      // builder, and the detour has its ABI.
-      unsafe { crate::hook::<StatusMenuFn>(image, build, detour, "status menu") }
-   } else {
-      None
-   };
+   // SAFETY: runs before Discord's threads, `build` is the located builder, and
+   // the detour has its ABI.
+   let hooked = unsafe { crate::hook::<StatusMenuFn>(image, build, detour, "status menu") };
    if let Some(original) = hooked {
       let _ = STATUS_ORIG.set(original);
       log::info!("desktop context menu: hooked the status menu @ {build:#x}");
@@ -2709,7 +2709,10 @@ mod tests {
          ids.token(action);
       }
       assert_eq!(parent, ids.token(1));
-      assert!(ids.click(parent) == Some(PendingClick { action: 1, target }));
+      assert_eq!(
+         ids.click(parent),
+         Some(PendingClick { action: 1, target })
+      );
       ids.begin(Target::Guild(43), &[]);
       assert!(ids.click(parent).is_none());
       let server = ids.token(1);
