@@ -214,6 +214,9 @@ pub struct Guest {
    allowed:  Duration,
    /// Why `init` refused, which the executor turns into the failed state.
    refused:  Option<String>,
+   /// While `on-request` runs on a request that can be held: the token the
+   /// plugin asked to hold it under, if it did.
+   hold:     imports::HoldAsk,
 }
 
 /// A plugin's state that outlives its store across restarts.
@@ -872,6 +875,7 @@ impl Host {
          cpu_at:   Duration::ZERO,
          allowed:  Duration::ZERO,
          refused:  None,
+         hold:     imports::HoldAsk::Closed,
       };
       let mut store = session::store(&self.engine, guest);
       session::arm(&mut store, INSTANTIATE_BUDGET);

@@ -1553,7 +1553,23 @@ impl App {
    }
 
    fn observed(&self, url: &str, body: Vec<u8>) -> Option<Vec<u8>> {
-      let action = discord::observe_request("POST", url, &[], &body).now_or_pass();
+      // Desktop holds a request a plugin asks to, until the plugin lets go.
+      let action = match discord::observe_request("POST", url, &[], &body) {
+         discord::Observed::Now(action) => action,
+         discord::Observed::Later(later) => {
+            let until = std::time::Instant::now() + Duration::from_secs(10);
+            loop {
+               if let Some(action) = later.poll(std::task::Waker::noop()) {
+                  break action;
+               }
+               assert!(
+                  std::time::Instant::now() < until,
+                  "the plugin lets go of the request"
+               );
+               thread::sleep(POLL);
+            }
+         },
+      };
       self.session.wait().expect("the plugin settles");
       match action {
          RequestAction::Pass => Some(body),

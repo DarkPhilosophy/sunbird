@@ -14,6 +14,7 @@
 use std::{
    collections::HashMap,
    sync::{
+      Arc,
       LazyLock,
       Mutex,
       PoisonError,
@@ -26,6 +27,14 @@ use std::{
          self,
          Sender,
       },
+   },
+   task::{
+      Wake,
+      Waker,
+   },
+   thread::{
+      self,
+      Thread,
    },
    time::{
       Duration,
@@ -41,6 +50,8 @@ use phoenix_runtime::{
       Authorization,
       DiscordError,
       InFlight,
+      Later,
+      Observed,
       RequestAction,
       TIMEOUT,
       observe_request,
@@ -190,7 +201,7 @@ pub fn intercept_call(frame: &[u8]) -> Action {
    let Some(keys) = Numbers::get() else {
       return Action::Pass;
    };
-   let Ok(mut call) = HostCall::decode(frame) else {
+   let Ok(call) = HostCall::decode(frame) else {
       return Action::Pass;
    };
    let (Some(method), Some(url)) = (
@@ -202,7 +213,24 @@ pub fn intercept_call(frame: &[u8]) -> Action {
    let (method, url) = (method.to_owned(), url.to_owned());
    observe_call(&call, keys, &method, &url);
    let headers = headers(&call.args, keys.headers);
-   match observe_request(&method, &url, &headers, &call.body).now_or_pass() {
+   match observe_request(&method, &url, &headers, &call.body) {
+      Observed::Now(action) => acted(call, keys, &url, action),
+      Observed::Later(later) => {
+         hold(Held {
+            frame: frame.to_vec(),
+            call,
+            keys,
+            url,
+            later,
+         })
+      },
+   }
+}
+
+/// What becomes of the frame `call` was read from for the hooks' `action`
+/// on it.
+fn acted(mut call: HostCall, keys: Numbers, url: &str, action: RequestAction) -> Action {
+   match action {
       RequestAction::Pass => Action::Pass,
       RequestAction::Drop => Action::Drop,
       RequestAction::Respond { .. } => {
@@ -214,10 +242,10 @@ pub fn intercept_call(frame: &[u8]) -> Action {
          Action::Replace(call.encode())
       },
       RequestAction::Rewrite { path, body } => {
-         let Some(target) = rewritten_url(&url, &path) else {
+         let Some(target) = rewritten_url(url, &path) else {
             return Action::Pass;
          };
-         if let Value::Obj(ref mut fields) = call.args {
+         if let Value::Obj(fields) = &mut call.args {
             for (key, value) in fields.iter_mut() {
                if *key == keys.url {
                   *value = Value::Str(target.clone());
@@ -227,6 +255,81 @@ pub fn intercept_call(frame: &[u8]) -> Action {
          replace_body(&mut call, keys, body);
          Action::Replace(call.encode())
       },
+   }
+}
+
+/// A request its hooks hold back, and what it takes to send it.
+struct Held {
+   frame: Vec<u8>,
+   call:  HostCall,
+   keys:  Numbers,
+   url:   String,
+   later: Later,
+}
+
+/// How long a held request waits at most, longer than the hooks may take to
+/// settle or expire.
+const HELD_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// Keeps `held` from the host until its hooks settle, then sends it as they
+/// leave it. The guest's call returns meanwhile, and the reply reaches it
+/// by the request's id like any other.
+fn hold(held: Held) -> Action {
+   let (sender, receiver) = mpsc::channel::<Held>();
+   let waits = thread::Builder::new()
+      .name("sunbird-held-request".to_owned())
+      .spawn(move || {
+         if let Ok(held) = receiver.recv() {
+            held.send();
+         }
+      });
+   if waits.is_err() {
+      // Nothing can wait for the hooks, so it goes as they leave it now.
+      let action = Observed::Later(held.later).now_or_pass();
+      return acted(held.call, held.keys, &held.url, action);
+   }
+   let _ = sender.send(held);
+   Action::Drop
+}
+
+impl Held {
+   /// Waits for the hooks and passes the request to the host. Runs off the
+   /// guest's thread.
+   fn send(self) {
+      let action = settled(&self.later);
+      let sent = match acted(self.call, self.keys, &self.url, action) {
+         Action::Pass => bridge::invoke(&self.frame),
+         Action::Replace(frame) => bridge::invoke(&frame),
+         Action::Drop => return,
+      };
+      if !sent {
+         log::warn!("discord onRequest: a held request could not be sent");
+      }
+   }
+}
+
+/// Wakes the thread a held request waits on.
+struct Unpark(Thread);
+
+impl Wake for Unpark {
+   fn wake(self: Arc<Self>) {
+      self.0.unpark();
+   }
+}
+
+/// The hooks' action on a held request once they settle, or as the client
+/// wrote it when they never do.
+fn settled(later: &Later) -> RequestAction {
+   let waker = Waker::from(Arc::new(Unpark(thread::current())));
+   let deadline = Instant::now() + HELD_TIMEOUT;
+   loop {
+      if let Some(action) = later.poll(&waker) {
+         return action;
+      }
+      if Instant::now() >= deadline {
+         return RequestAction::Pass;
+      }
+      thread::park_timeout(Duration::from_secs(1));
    }
 }
 

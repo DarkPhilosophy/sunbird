@@ -312,6 +312,9 @@ struct Slot {
    /// Nothing waits for the action anymore.
    abandoned: bool,
    waker:     Option<Waker>,
+   /// The action a request still waiting at its deadline takes, `None` for
+   /// [`RequestAction::Drop`].
+   expired:   Option<RequestAction>,
 }
 
 /// The JS hooks' action on a request, settled once.
@@ -323,6 +326,18 @@ pub struct Verdict {
 impl Verdict {
    fn lock(&self) -> MutexGuard<'_, Slot> {
       self.slot.lock().unwrap_or_else(PoisonError::into_inner)
+   }
+
+   /// A verdict that takes `expired` if nothing settles it in time, so a
+   /// request a plugin holds goes out rather than failing.
+   #[must_use]
+   pub fn expiring_as(expired: RequestAction) -> Self {
+      Self {
+         slot: Mutex::new(Slot {
+            expired: Some(expired),
+            ..Slot::default()
+         }),
+      }
    }
 
    /// Settles the action, unless it already is.
@@ -352,7 +367,7 @@ impl Verdict {
    /// Drops the request if the hooks haven't settled by
    /// [`REQUEST_HOOK_TIMEOUT`], false when the thread that would drop it can't
    /// start.
-   fn expire_later(self: &Arc<Self>) -> bool {
+   pub(crate) fn expire_later(self: &Arc<Self>) -> bool {
       static STARTED: OnceLock<bool> = OnceLock::new();
       let started = STARTED.get_or_init(|| {
          thread::Builder::new()
@@ -406,8 +421,14 @@ fn expire_pending() {
       }
       queue.pop_front();
       drop(queue);
-      log::warn!("onRequest: a hook's promise took over 60s, dropping the request");
-      verdict.settle(RequestAction::Drop);
+      let expired = verdict.lock().expired.take();
+      if let Some(expired) = expired {
+         log::warn!("onRequest: a held request waited over 60s, sending it as it was");
+         verdict.settle(expired);
+      } else {
+         log::warn!("onRequest: a hook's promise took over 60s, dropping the request");
+         verdict.settle(RequestAction::Drop);
+      }
       queue = PENDING.queue.lock().unwrap_or_else(PoisonError::into_inner);
    }
 }
@@ -707,7 +728,26 @@ pub fn observe_request(
       .partition::<Vec<u64>, _>(|id| *id & crate::wasm::OWNED != 0);
    let verdict = Arc::new(Verdict::default());
    if js.is_empty() {
-      verdict.settle(RequestAction::Pass);
+      // Only the wasm hooks, which may hold the request for the plugin to
+      // release once its async work is done.
+      return match crate::wasm::imports::intercept_request_holding(&wasm, method, path, body, true)
+      {
+         crate::wasm::imports::Intercepted::Now(action) => Observed::Now(action),
+         crate::wasm::imports::Intercepted::Held(held) => {
+            if !held.expire_later() {
+               // Nothing can end the hold at its deadline, so it ends now.
+               let unheld = held.lock().expired.take();
+               return Observed::Now(unheld.unwrap_or(RequestAction::Pass));
+            }
+            Observed::Later(Later {
+               verdict: held,
+               wasm:    Vec::new(),
+               method:  method.to_owned(),
+               path:    path.to_owned(),
+               body:    body.to_vec(),
+            })
+         },
+      };
    } else if let Some(engine) = crate::engine() {
       engine.intercept_request(&js, method, path, body, &verdict);
    } else {

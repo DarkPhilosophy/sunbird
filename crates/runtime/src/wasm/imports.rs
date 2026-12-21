@@ -1586,6 +1586,71 @@ impl discord_write::Host for Guest {
    ) -> wasmtime::Result<Resource<Interceptor>> {
       self.watch(tag, route, false, true)
    }
+
+   fn hold_request(&mut self, token: u64) -> bool {
+      if matches!(self.hold, HoldAsk::Closed) {
+         return false;
+      }
+      self.hold = HoldAsk::Asked(token);
+      true
+   }
+
+   fn release_request(&mut self, token: u64, body: Option<String>) {
+      let held = {
+         let mut list = lock(&HELD);
+         list
+            .iter()
+            .position(|held| held.plugin == self.plugin.name && held.token == token)
+            .map(|index| list.remove(index))
+      };
+      let Some(held) = held else {
+         return;
+      };
+      let action = match body {
+         Some(text) if adds_foreign(&self.plugin, &held.body, &text) => {
+            log::warn!(
+               "[{}] released a request adding a foreign host, sent as it was",
+               self.plugin.name
+            );
+            RequestAction::Pass
+         },
+         Some(text) => RequestAction::Replace(text.into_bytes()),
+         None if held.changed => RequestAction::Replace(held.body),
+         None => RequestAction::Pass,
+      };
+      held.verdict.settle(action);
+   }
+}
+
+/// Whether the `on-request` running now may hold its request, and the token
+/// the plugin held it under.
+pub enum HoldAsk {
+   Closed,
+   Open,
+   Asked(u64),
+}
+
+/// A request a plugin's `on-request` held back, until it calls
+/// `release-request` with `token`.
+struct HeldRequest {
+   plugin:  String,
+   token:   u64,
+   /// The body as the hooks before the holding one left it.
+   body:    Vec<u8>,
+   /// Whether those hooks changed it.
+   changed: bool,
+   verdict: Arc<crate::discord::Verdict>,
+}
+
+static HELD: Mutex<Vec<HeldRequest>> = Mutex::new(Vec::new());
+/// Held requests kept at most, the oldest let go first.
+const MAX_HELD: usize = 64;
+
+/// What the wasm request hooks made of a request: an action now, or a hold
+/// until the plugin releases it.
+pub enum Intercepted {
+   Now(RequestAction),
+   Held(Arc<crate::discord::Verdict>),
 }
 
 /// The plugin whose store `accessor` reaches.
@@ -1868,12 +1933,29 @@ fn adds_foreign(plugin: &Shared, before: &[u8], after: &str) -> bool {
 /// is about to send.
 #[must_use]
 pub fn intercept_request(matched: &[u64], method: &str, path: &str, body: &[u8]) -> RequestAction {
+   match intercept_request_holding(matched, method, path, body, false) {
+      Intercepted::Now(action) => action,
+      Intercepted::Held(_) => RequestAction::Pass,
+   }
+}
+
+/// [`intercept_request`], letting a plugin hold the request back when
+/// `can_hold`, which only a caller that can wait on the verdict passes. A held
+/// request skips the hooks after the one holding it.
+#[must_use]
+pub fn intercept_request_holding(
+   matched: &[u64],
+   method: &str,
+   path: &str,
+   body: &[u8],
+   can_hold: bool,
+) -> Intercepted {
    use crate::wasm::bindings::exports::sunbird::plugin::discord_write_handler::RequestVerdict;
    if crate::discord::private(path) {
-      return RequestAction::Pass;
+      return Intercepted::Now(RequestAction::Pass);
    }
    let Some(method_enum) = method_of(method) else {
-      return RequestAction::Pass;
+      return Intercepted::Now(RequestAction::Pass);
    };
    let watches = lock(&WATCHES)
       .iter()
@@ -1892,19 +1974,56 @@ pub fn intercept_request(matched: &[u64], method: &str, path: &str, body: &[u8])
       let (lease, body) = body_of(Arc::new(current.clone()), true);
       let verdict = session.blocking(async |accessor, exports| {
          let Some(handler) = exports.discord_write.as_ref() else {
-            return Ok(RequestVerdict::Keep);
+            return Ok((RequestVerdict::Keep, None));
          };
-         let body = accessor.with(|mut access| access.get().table.push(body))?;
+         let body = accessor.with(|mut access| {
+            let guest = access.get();
+            guest.hold = if can_hold { HoldAsk::Open } else { HoldAsk::Closed };
+            guest.table.push(body)
+         })?;
          let borrowed = Resource::new_borrow(body.rep());
          let verdict = handler
             .call_on_request(accessor, tag, request, borrowed)
             .await;
-         accessor.with(|mut access| access.get().table.delete(body))?;
-         verdict
+         let token = accessor.with(|mut access| {
+            let guest = access.get();
+            let token = match std::mem::replace(&mut guest.hold, HoldAsk::Closed) {
+               HoldAsk::Asked(token) => Some(token),
+               HoldAsk::Open | HoldAsk::Closed => None,
+            };
+            guest.table.delete(body).map(|_| token)
+         })?;
+         verdict.map(|verdict| (verdict, token))
       });
       lease.end();
-      let text = match verdict {
-         Some(RequestVerdict::Drop) => return RequestAction::Drop,
+      if let Some((RequestVerdict::Keep, Some(token))) = verdict {
+            let verdict = Arc::new(crate::discord::Verdict::expiring_as(if changed {
+               RequestAction::Replace(current.clone())
+            } else {
+               RequestAction::Pass
+            }));
+            let mut held = lock(&HELD);
+            held.retain(|held| !(held.plugin == session.shared.name && held.token == token));
+            if held.len() >= MAX_HELD {
+               let oldest = held.remove(0);
+               oldest.verdict.settle(if oldest.changed {
+                  RequestAction::Replace(oldest.body)
+               } else {
+                  RequestAction::Pass
+               });
+            }
+            held.push(HeldRequest {
+               plugin: session.shared.name.clone(),
+               token,
+               body: current,
+               changed,
+               verdict: Arc::clone(&verdict),
+            });
+            drop(held);
+            return Intercepted::Held(verdict);
+      }
+      let text = match verdict.map(|(verdict, _)| verdict) {
+         Some(RequestVerdict::Drop) => return Intercepted::Now(RequestAction::Drop),
          Some(RequestVerdict::Replace(text)) => text,
          Some(RequestVerdict::Keep) => {
             let Some(text) = edited(&lease) else {
@@ -1921,11 +2040,11 @@ pub fn intercept_request(matched: &[u64], method: &str, path: &str, body: &[u8])
       current = text.into_bytes();
       changed = true;
    }
-   if changed {
+   Intercepted::Now(if changed {
       RequestAction::Replace(current)
    } else {
       RequestAction::Pass
-   }
+   })
 }
 
 /// A response as the hooks so far left it, parsed once for all of them.
