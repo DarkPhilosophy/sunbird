@@ -29,7 +29,10 @@ use std::{
       },
       mpsc,
    },
-   task::Waker,
+   task::{
+      Wake,
+      Waker,
+   },
    thread,
    time::{
       Duration,
@@ -705,14 +708,47 @@ pub fn observe_request(
 /// Discord's own `method path` requests.
 ///
 /// Nothing is sent, and no session is kept from it. `None` when a hook keeps
-/// it from going out. JS promises still pending leave it as the wasm hooks
-/// do, like [`Observed::now_or_pass`].
+/// it from going out. Hooks that answer later are waited for on this thread,
+/// up to [`REHEARSAL_WAIT`], so call it off Discord's threads.
 #[must_use]
 pub fn rehearse_request(method: &str, path: &str, body: &[u8]) -> Option<Vec<u8>> {
-   match hooked(method, path, body).now_or_pass() {
+   let action = match hooked(method, path, body) {
+      Observed::Now(action) => action,
+      Observed::Later(later) => awaited(later, REHEARSAL_WAIT),
+   };
+   match action {
       RequestAction::Pass => Some(body.to_vec()),
       RequestAction::Replace(body) | RequestAction::Rewrite { body, .. } => Some(body),
       RequestAction::Drop | RequestAction::Respond { .. } => None,
+   }
+}
+
+/// How long a rehearsed request waits for hooks that answer later.
+const REHEARSAL_WAIT: Duration = Duration::from_secs(15);
+
+/// The action of hooks that answer later, waited for on this thread for
+/// `wait` at most. Past it the request is as the hooks that answered at once
+/// leave it, like [`Observed::now_or_pass`].
+fn awaited(later: Later, wait: Duration) -> RequestAction {
+   struct Unpark(thread::Thread);
+
+   impl Wake for Unpark {
+      fn wake(self: Arc<Self>) {
+         self.0.unpark();
+      }
+   }
+
+   let waker = Waker::from(Arc::new(Unpark(thread::current())));
+   let deadline = Instant::now() + wait;
+   loop {
+      if let Some(action) = later.poll(&waker) {
+         return action;
+      }
+      let left = deadline.saturating_duration_since(Instant::now());
+      if left.is_zero() {
+         return Observed::Later(later).now_or_pass();
+      }
+      thread::park_timeout(left);
    }
 }
 
@@ -1076,6 +1112,41 @@ pub fn authorize(request: &Authorization) -> Result<String, DiscordError> {
 #[cfg(test)]
 mod tests {
    use super::*;
+
+   fn asked_later() -> (Arc<Verdict>, Later) {
+      let verdict = Arc::new(Verdict::default());
+      let later = Later {
+         verdict: Arc::clone(&verdict),
+         wasm:    Vec::new(),
+         method:  "POST".to_owned(),
+         path:    "/channels/1/messages".to_owned(),
+         body:    b"typed".to_vec(),
+      };
+      (verdict, later)
+   }
+
+   #[test]
+   fn a_rehearsal_waits_for_hooks_that_answer_later() {
+      let (verdict, later) = asked_later();
+      let answers = thread::spawn(move || {
+         thread::sleep(Duration::from_millis(50));
+         verdict.settle(RequestAction::Replace(b"changed".to_vec()));
+      });
+
+      let action = awaited(later, Duration::from_secs(10));
+
+      answers.join().expect("the hook answers");
+      assert!(matches!(action, RequestAction::Replace(body) if body == b"changed"));
+   }
+
+   #[test]
+   fn a_rehearsal_goes_on_when_no_answer_comes() {
+      let (_verdict, later) = asked_later();
+
+      let action = awaited(later, Duration::from_millis(20));
+
+      assert!(matches!(action, RequestAction::Pass));
+   }
 
    #[test]
    fn spotify_profiles_read_as_premium() {
