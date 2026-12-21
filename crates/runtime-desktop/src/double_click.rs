@@ -79,6 +79,15 @@ pub fn press_position(event: *const c_void) -> Option<(f32, f32)> {
    (x.is_finite() && y.is_finite() && x >= 0.0 && y >= 0.0).then_some((x, y))
 }
 
+/// Which click in a row a mouse-down event is, 0 when there is none.
+pub const fn click_count(event: *const c_void) -> u64 {
+   if event.is_null() {
+      return 0;
+   }
+   // SAFETY: as in [`primary_press`], reading the `usize` before the button.
+   unsafe { event.cast::<u8>().add(CLICK_COUNT).cast::<u64>().read_unaligned() }
+}
+
 /// Whether a mouse-down event came from the right button.
 pub const fn right_press(event: *const c_void) -> bool {
    // SAFETY: as in [`primary_press`].
