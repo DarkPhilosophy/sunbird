@@ -98,6 +98,7 @@ The bundled plugins live in [`plugins/`](plugins/). CI packs the Rust plugins in
 | [`reviewdb`](https://github.com/sunbird-tools/plugins/tree/main/reviewdb) | Adds a ReviewDB tab to user profiles |
 | [`server-list-indicators`](plugins/server-list-indicators) | Shows online friend and server counts under Home in the desktop server list |
 | [`session-notifier`](plugins/session-notifier) | Notifies you when your account signs in on a new device |
+| [`shortcut-screenshare`](plugins/shortcut-screenshare) | Starts, stops and switches a screen share of a display, a camera or the window in front from global shortcuts (Windows x86-64) |
 | [`show-timeout-duration`](plugins/show-timeout-duration) | Shows remaining timeout duration beside usernames |
 | [`view-icons`](plugins/view-icons) | Lets you copy and save avatars opened in the media viewer (Desktop) |
 | [`voice-indicator`](plugins/voice-indicator) | Shows a speaker icon next to the name of anyone in a voice channel you can see |
@@ -107,16 +108,19 @@ The bundled plugins live in [`plugins/`](plugins/). CI packs the Rust plugins in
 | Plugin | What it does |
 |---|---|
 | [`always-expand-roles`](plugins/always-expand-roles) | Always expands the role list in profile popouts (Desktop) |
-| [`better-folders`](plugins/better-folders) | Shows open server folders in a column beside the server list and opens or closes folders as you move between servers (Desktop) |
+| [`better-folders`](plugins/better-folders) | Shows open folders in a sidebar, opens or closes them as you switch servers, and offers plain or custom folder icons (Desktop) |
 | [`collapse-channels`](plugins/collapse-channels) | Collapses the channel list to the server rail and brings it back, from a header button or a shortcut |
 | [`ctrl-enter-send`](plugins/ctrl-enter-send) | Enter starts a new line and Ctrl+Enter sends (Desktop) |
-| [`custom-folder-icons`](plugins/custom-folder-icons) | Shows a picture from a link in place of a server folder's grid of server icons (Desktop) |
+| [`custom-idle`](plugins/custom-idle) | Sets how long Discord waits without input before setting you idle, or never (Windows) |
 | [`desktop-themes`](plugins/desktop-themes) | Live `.theme.css` themes on Desktop Phoenix |
 | [`double-click-voice-channel`](plugins/double-click-voice-channel) | Requires double-clicking a voice channel to join it instead of a single click |
+| [`fake-profile-themes`](plugins/fake-profile-themes) | Shows profile theme colors encoded in invisible 3y3 text in a bio |
 | [`game-activity-toggle`](plugins/game-activity-toggle) | Adds a game activity button next to Mute button (Desktop) |
 | [`gif-paste`](plugins/gif-paste) | Puts a GIF chosen in the picker into the message box instead of sending it (Desktop) |
 | [`hide-composer-buttons`](plugins/hide-composer-buttons) | Hides extra buttons in the message bar (Gift, Voice Message, etc.) |
+| [`horizontal-server-list`](plugins/horizontal-server-list) | Shows the server list in a row across the top or bottom of the window (Desktop) |
 | [`ignore-calls`](plugins/ignore-calls) | Silences incoming calls from people or DMs you pick, or every call (in a group call, one ignored person silences the ring for the whole call) |
+| [`image-zoom`](plugins/image-zoom) | Magnifies the picture under the pointer while you hold the left button on it in the media viewer, with the wheel changing zoom and Shift plus the wheel the lens size (Windows and Linux x86-64) |
 | [`no-accidental-calls`](plugins/no-accidental-calls) | Hides the call buttons at the top of a DM, so a stray tap can't ring someone |
 | [`no-ads`](plugins/no-ads) | Hides Nitro, Shop and Quests in the DM list and the Gift button in the message box |
 | [`no-animations`](plugins/no-animations) | Turns off various Discord animations (Desktop) |
@@ -126,8 +130,8 @@ The bundled plugins live in [`plugins/`](plugins/). CI packs the Rust plugins in
 | [`no-pending-count`](plugins/no-pending-count) | Hides the badge counts of incoming friend requests and message requests (Desktop) |
 | [`no-telemetry`](plugins/no-telemetry) | Blocks Discord's analytics events and client metrics |
 | [`no-profile-themes`](plugins/no-profile-themes) | Strips profile themes, effects, avatar decorations, and name styles |
+| [`custom-sounds`](plugins/custom-sounds) | Silences or replaces individual Discord sounds (Desktop) |
 | [`notification-volume`](plugins/notification-volume) | Plays notification, call and other app sounds quieter (Desktop) |
-| [`plain-folder-icons`](plugins/plain-folder-icons) | Shows a plain folder icon on collapsed server folders instead of their servers' icons (Desktop) |
 | [`scroll-speed-fix`](plugins/scroll-speed-fix) | Fixes slow mouse wheel scrolling in messages and DMs when Discord is zoomed in (Linux desktop) |
 | [`taptap`](plugins/taptap) | Double-tap a message to reply, or your own to edit |
 
@@ -259,7 +263,8 @@ Declare only what a plugin uses. Settings, storage, logging, commands, and high-
 - `http`: `fetch` to any host, and images and links from any host
 - `messages`: reading and rewriting message and composer text through `messages`
 - `gateway-send`: changing or dropping the gateway frames the client sends, like presence and voice state, through `gateway.onSend`
-- `hooks`: host modules through `bridge` and the raw view tree. It includes everything above.
+- `global-shortcuts`: shortcuts pressed in any app through `ui.addGlobalShortcut`, and recording one with `ui.recordShortcut` while the plugin's settings page is open (Windows only)
+- `hooks`: host modules through `bridge` and the raw view tree. It includes the permissions above except `global-shortcuts`.
 
 Each plugin page in Settings lists what the plugin can reach. An update that asks for more than the copy you have is refused until you remove the plugin and install it again.
 
@@ -324,7 +329,7 @@ Start from [`plugins/example`](plugins/example/src/lib.rs) for a tour of the API
 
 A new plugin is a `plugins/<name>/` crate with a `Cargo.toml` and `src/lib.rs`, added to the members of [`plugins/Cargo.toml`](plugins/Cargo.toml). Run `node web/tools/bundle-plugins.ts --out <dir> my-plugin` to build one plugin for testing; it needs the nightly toolchain that `plugins/rust-toolchain.toml` pins and `wasm-opt` from Binaryen (install it separately or set `WASM_OPT` to its path). On Windows, with the local debug shell enabled for the target client, `.\scripts\dev.ps1 -HotReload my-plugin` bundles it and reloads it through that shell. Leave that shell off outside development, because it can run code with your Discord session. For tests, `nu scripts/test-plugins.nu --linux <discord-phoenix> my_plugin` runs a plugin's `crates/plugin-harness` scenarios against a Discord build; see [CONTRIBUTING.md](CONTRIBUTING.md).
 
-Rust plugins declare `grants` instead of `// @permissions`: `gateway` for gateway events and the message cache, `rewrite` to change or drop them, `discord_read` and `discord_write` for Discord API calls as you, `http` for `fetch`-style requests to other hosts, `messages` for outgoing message text, `native` for loading native libraries (which asks the user first), and `gateway_send` for the frames the client sends. Each grant adds the matching `with-*` world from [`wit/worlds.wit`](wit/worlds.wit), and a handler that needs a grant the plugin did not declare fails to compile.
+Rust plugins declare `grants` instead of `// @permissions`: `gateway` for gateway events and the message cache, `rewrite` to change or drop them, `discord_read` and `discord_write` for Discord API calls as you, `http` for `fetch`-style requests to other hosts, `messages` for outgoing message text, `native` for loading native libraries (which asks the user first), `gateway_send` for the frames the client sends, and `global_shortcuts` for shortcuts pressed in any app. Each grant adds the matching `with-*` world from [`wit/worlds.wit`](wit/worlds.wit), and a handler that needs a grant the plugin did not declare fails to compile.
 
 The repository's bundler also builds a JavaScript plugin from TypeScript: `plugins/<name>/src/index.ts` with a `manifest.ts` exporting a `Phoenix.Manifest`, which it turns into the same `// @` header lines.
 

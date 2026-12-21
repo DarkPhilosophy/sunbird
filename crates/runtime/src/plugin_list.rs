@@ -20,7 +20,6 @@ use crate::{
    Chosen,
    Control,
    PluginInfo,
-   ShortcutSpec,
    update::Catalog,
 };
 
@@ -132,39 +131,20 @@ fn entry(plugin: &PluginInfo, saved: Option<&BTreeMap<String, Chosen>>) -> Entry
 /// `value` as setting `control` takes it, `None` for a secret, a control
 /// with no value, or a value of the wrong kind.
 fn accept(control: &Control, value: &Chosen) -> Option<Chosen> {
-   match (control, value) {
-      (Control::Switch(_), Chosen::Switch(on)) => Some(Chosen::Switch(*on)),
-      (Control::Number(_), Chosen::Number(number)) if number.is_finite() => {
-         Some(Chosen::Number(*number))
-      },
-      (Control::Text(_), Chosen::Text(text)) => Some(Chosen::Text(text.clone())),
-      (Control::Select { options, .. }, Chosen::Text(text))
-         if options.iter().any(|choice| choice.value == *text) =>
-      {
-         Some(Chosen::Text(text.clone()))
-      },
-      (Control::Multi { options, .. }, Chosen::List(list)) => {
-         Some(Chosen::List(
-            list
-               .iter()
-               .filter(|value| options.iter().any(|choice| choice.value == **value))
-               .cloned()
-               .collect(),
-         ))
-      },
-      (Control::Shortcut { .. }, Chosen::Text(text)) => {
-         ShortcutSpec::parse(text).map(|keys| Chosen::Text(keys.label()))
-      },
-      _ => None,
+   if matches!(control, Control::Secret(_)) {
+      return None;
    }
+   control.accept(value.clone())
 }
 
 /// What setting `control` holds now, in the form [`accept`] returns.
 fn current(control: &Control) -> Option<Chosen> {
    match control {
       Control::Switch(on) => Some(Chosen::Switch(*on)),
-      Control::Number(number) => Some(Chosen::Number(*number)),
-      Control::Text(text) => Some(Chosen::Text(text.clone())),
+      Control::Number(number) | Control::Slider { value: number, .. } => {
+         Some(Chosen::Number(*number))
+      },
+      Control::Text(text) | Control::Color(text) => Some(Chosen::Text(text.clone())),
       Control::Select { chosen, .. } => Some(Chosen::Text(chosen.clone())),
       Control::Multi { chosen, .. } => Some(Chosen::List(chosen.clone())),
       Control::Shortcut { keys, .. } => Some(Chosen::Text(keys.clone())),

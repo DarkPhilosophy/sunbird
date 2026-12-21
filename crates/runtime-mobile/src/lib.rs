@@ -14,6 +14,7 @@ mod favorite_media;
 #[cfg(target_os = "android")] mod fonts;
 #[cfg(target_os = "android")] mod gate;
 #[cfg(target_os = "ios")] mod foundation;
+#[cfg(target_os = "ios")] mod objc;
 mod host;
 #[cfg(target_os = "android")] mod install;
 mod js;
@@ -55,6 +56,7 @@ use phoenix_runtime::{
    Holding,
    Look,
    LookError,
+   MenuSide,
    MountSlot,
    Notice,
    PageControl,
@@ -294,7 +296,8 @@ impl Platform for Mobile {
       match MobileTweak::try_from(tweak)? {
          MobileTweak::StreamCodecs(options) => phoenix_runtime::codecs::take(options),
          MobileTweak::NoHaptics => Ok(Holding::Tweak(bridge::disable_haptics(plugin.to_owned()))),
-         MobileTweak::OpenUnloadedUsers => Ok(Holding::Tweak(patches::mentions::take())),
+         MobileTweak::OpenUnloadedUsers => Ok(Holding::Tweak(patches::mentions::HOLDS.take())),
+         MobileTweak::NoDeleteConfirm => Ok(Holding::Tweak(patches::delete_confirm::HOLDS.take())),
          #[cfg(target_arch = "aarch64")]
          MobileTweak::FavoriteMedia => favorite_media::take().map(Holding::Tweak),
          #[cfg(not(target_arch = "aarch64"))]
@@ -310,7 +313,9 @@ impl Platform for Mobile {
       match holding {
          #[cfg(all(any(target_os = "android", target_os = "ios"), target_arch = "aarch64"))]
          Holding::Tweak(id) if favorite_media::release(id) => {},
-         Holding::Tweak(id) if patches::mentions::release(id) => {},
+         Holding::Tweak(id)
+            if patches::mentions::HOLDS.release(id)
+               || patches::delete_confirm::HOLDS.release(id) => {},
          Holding::Tweak(id) => bridge::enable_haptics(id),
          Holding::StreamCodecs(id) => phoenix_runtime::codecs::release(id),
          Holding::Hidden(id) => patches::hidden::unhide(id),
@@ -563,6 +568,11 @@ impl Platform for Mobile {
 
    fn action_removed(&self, action: &WasmAction) {
       patches::wasm::action_removed(action);
+   }
+
+   fn place_action(&self, id: u64, side: MenuSide, row: &str) -> Result<(), UiRefusal> {
+      side.on_mobile(row)?;
+      patches::wasm::action_to_top(id)
    }
 
    fn decorator_added(&self, decorator: &WasmDecorator) {

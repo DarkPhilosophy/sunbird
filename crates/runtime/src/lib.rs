@@ -59,6 +59,7 @@ pub mod local;
 pub mod located;
 pub mod markup;
 pub mod native;
+pub mod pending_delete;
 pub mod permissions;
 mod platform;
 pub mod plugin_list;
@@ -67,6 +68,7 @@ mod plugin_registry;
 pub mod presence;
 pub mod remote;
 pub mod repos;
+mod settings;
 pub mod store;
 pub mod traffic;
 pub mod update;
@@ -100,10 +102,13 @@ pub use platform::{
    Here,
    Holding,
    IconSpec,
+   ImageLens,
    Look,
    LookError,
    MenuEntry,
+   MenuSide,
    MenuTarget,
+   MessageFold,
    MountSlot,
    Notice,
    PageEvent,
@@ -121,8 +126,15 @@ pub use platform::{
    Platform,
    ProgressSpec,
    Rendered,
+   RowAlign,
+   RowLook,
    SelectEntry,
+   Share,
+   ShareSource,
+   ShareSources,
    ShortcutSpec,
+   ShortcutWait,
+   SoundSource,
    SliderMark,
    Space,
    TapModifiers,
@@ -438,6 +450,13 @@ pub enum Control {
       chosen:  Vec<String>,
    },
    Number(f64),
+   Slider {
+      value: f64,
+      min:   f64,
+      max:   f64,
+      step:  f64,
+   },
+   Color(String),
    Button,
    Notice {
       danger: bool,
@@ -474,6 +493,8 @@ impl Control {
          | Self::Text(_)
          | Self::Secret(_)
          | Self::Number(_)
+         | Self::Slider { .. }
+         | Self::Color(_)
          | Self::Button
          | Self::Notice { .. }
          | Self::Shortcut { .. } => None,
@@ -756,6 +777,18 @@ pub fn wasm_message_click(message: &str) -> bool {
    wasm::actions::clicked(message)
 }
 
+/// Tells the wasm plugin behind image lens `id` what zoom and size a press
+/// ended with, if it changed either.
+pub fn wasm_lens_changed(id: u64, zoom: f64, size: f64) {
+   wasm::actions::lens_changed(id, zoom, size);
+}
+
+/// Tells the wasm plugins that asked about a click on the "(edited)" mark of
+/// message `message`.
+pub fn wasm_edited_click(message: u64) {
+   wasm::actions::edited_clicked(message);
+}
+
 /// Passes what the user did on wasm page `page` to the plugin that opened it.
 pub fn wasm_page_event(page: u64, event: PageEvent) {
    wasm::pages::event(page, event);
@@ -1007,43 +1040,6 @@ pub fn press(plugin: &str, key: &str) {
 fn save_choices() {
    if let Some(engine) = engine() {
       engine.save_choices();
-   }
-}
-
-/// A save of the settings plugins changed is wanted.
-static SETTINGS_PENDING: AtomicBool = AtomicBool::new(false);
-/// A worker saves them, and picks up any change made meanwhile.
-static SETTINGS_SAVING: AtomicBool = AtomicBool::new(false);
-
-/// Saves a setting a plugin changed and shows it, off the plugin's thread,
-/// which must not wait on the engine. One worker saves at a time; changes
-/// made while it saves go in its next pass.
-pub(crate) fn settings_changed_by_plugin() {
-   SETTINGS_PENDING.store(true, Ordering::Release);
-   if SETTINGS_SAVING.swap(true, Ordering::AcqRel) {
-      return;
-   }
-   let spawned = std::thread::Builder::new()
-      .name("sunbird-settings".to_owned())
-      .spawn(|| {
-         loop {
-            while SETTINGS_PENDING.swap(false, Ordering::AcqRel) {
-               save_choices();
-               refresh_settings();
-            }
-            SETTINGS_SAVING.store(false, Ordering::Release);
-            // A change after the last pass and before the flag went down
-            // found it up: take it unless another worker did.
-            if !SETTINGS_PENDING.load(Ordering::Acquire)
-               || SETTINGS_SAVING.swap(true, Ordering::AcqRel)
-            {
-               break;
-            }
-         }
-      });
-   if let Err(err) = spawned {
-      SETTINGS_SAVING.store(false, Ordering::Release);
-      log::warn!("a plugin's setting is not saved: {err}");
    }
 }
 

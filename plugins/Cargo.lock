@@ -43,7 +43,7 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "better-folders"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -118,8 +118,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "custom-folder-icons"
-version = "1.0.0"
+name = "custom-idle"
+version = "0.1.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
+name = "custom-sounds"
+version = "0.1.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -173,6 +180,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fake-profile-themes"
+version = "1.0.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "favorite-anything"
 version = "0.4.2"
 dependencies = [
@@ -181,7 +195,7 @@ dependencies = [
 
 [[package]]
 name = "fix-embeds"
-version = "1.3.1"
+version = "1.4.3"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -257,6 +271,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "hide-media"
+version = "0.1.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
+name = "horizontal-server-list"
+version = "0.1.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "id-arena"
 version = "2.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -265,6 +293,13 @@ checksum = "3d3067d79b975e8844ca9eb072e16b31c3c1c36928edf9c6789548c524d0d954"
 [[package]]
 name = "ignore-calls"
 version = "0.1.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
+name = "image-zoom"
+version = "1.0.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -446,14 +481,7 @@ dependencies = [
 
 [[package]]
 name = "pin-dms"
-version = "0.1.0"
-dependencies = [
- "sunbird-sdk",
-]
-
-[[package]]
-name = "plain-folder-icons"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -486,7 +514,7 @@ dependencies = [
 
 [[package]]
 name = "quick-delete"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -612,6 +640,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "shortcut-screenshare"
+version = "1.0.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "show-me-your-name"
 version = "0.2.0"
 dependencies = [
@@ -662,7 +697,7 @@ dependencies = [
 
 [[package]]
 name = "sunbird-sdk"
-version = "0.8.5"
+version = "0.8.6"
 dependencies = [
  "sunbird-sdk-macros",
  "talc",
@@ -671,7 +706,7 @@ dependencies = [
 
 [[package]]
 name = "sunbird-sdk-macros"
-version = "0.8.5"
+version = "0.8.6"
 dependencies = [
  "proc-macro2",
  "quote",

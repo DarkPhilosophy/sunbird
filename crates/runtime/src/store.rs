@@ -1,9 +1,10 @@
 //! Read-only SQL over Phoenix's cache, `<files>/store/<account>/cache.sqlite`.
 //!
-//! Every Phoenix shares the `(k TEXT PRIMARY KEY NOT NULL, v BLOB NOT NULL)
-//! WITHOUT ROWID` schema, and the platform runs the query.
+//! Phoenix tables share `(k TEXT PRIMARY KEY NOT NULL, v BLOB NOT NULL)`
+//! (`WITHOUT ROWID` on `meta`, `guilds`, and `channels`; rowid on `messages` in
+//! Desktop `2.0.101321`), and the platform runs the query.
 
-#[cfg(feature = "sqlite")] use std::time::Duration;
+#[cfg(all(feature = "sqlite", unix))] mod snapshot;
 use std::{
    env,
    fs,
@@ -20,7 +21,6 @@ use std::{
 #[cfg(feature = "sqlite")]
 use rusqlite::{
    Connection,
-   config::DbConfig,
    OpenFlags,
    params_from_iter,
    types::ValueRef,
@@ -117,6 +117,40 @@ pub enum StoreError {
 /// account written to last.
 pub fn database(files: &Path) -> Result<PathBuf, StoreError> {
    cache_of(files, front_account(files).as_deref())
+}
+
+/// The cache of every account Phoenix keeps one for, signed in or not. No
+/// store directory has none; one that can't be read is an error, so a caller
+/// never takes an unread cache for an empty one.
+pub fn caches(files: &Path) -> Result<Vec<PathBuf>, StoreError> {
+   let dir = files.join("store");
+   let entries = match fs::read_dir(&dir) {
+      Ok(entries) => entries,
+      Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+      Err(err) => return Err(StoreError::Backend(Box::new(err))),
+   };
+   let mut caches = Vec::new();
+   for entry in entries {
+      let account = entry
+         .map_err(|err| StoreError::Backend(Box::new(err)))?
+         .path();
+      // Only an account's directory holds a cache; a file beside them would
+      // only fail the probe below.
+      match fs::metadata(&account) {
+         Ok(meta) if meta.is_dir() => {},
+         Ok(_) => continue,
+         Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+         Err(err) => return Err(StoreError::Backend(Box::new(err))),
+      }
+      let path = account.join("cache.sqlite");
+      match fs::metadata(&path) {
+         Ok(meta) if meta.is_file() => caches.push(path),
+         Ok(_) => {},
+         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {},
+         Err(err) => return Err(StoreError::Backend(Box::new(err))),
+      }
+   }
+   Ok(caches)
 }
 
 fn cache_of(files: &Path, front: Option<&str>) -> Result<PathBuf, StoreError> {
@@ -256,18 +290,49 @@ pub fn current_user(files: &Path) -> Option<u64> {
    Some(id)
 }
 
+/// Channel `?1`'s row: its DM key, its key under each guild Phoenix keeps, then
+/// a scan for one under a guild it keeps no row of. `UNION ALL ... LIMIT 1`
+/// runs an arm only while those before it found nothing, so a hit never scans.
+const CHANNEL: &str = concat!(
+   "SELECT k, v FROM channels WHERE k = '00000000000000000000:' || ?1 ",
+   "UNION ALL SELECT k, v FROM channels WHERE k IN (SELECT k || ':' || ?1 FROM guilds) ",
+   "UNION ALL SELECT k, v FROM channels WHERE k GLOB '*:' || ?1 LIMIT 1",
+);
+
+/// Message `?1`, its `k` found on the primary key's covering index first,
+/// since a rowid `messages` (Desktop 2.0.101321) would otherwise read every
+/// row's JSON.
+const MESSAGE: &str =
+   "SELECT v FROM messages WHERE k = (SELECT k FROM messages WHERE k GLOB '*:' || ?1 LIMIT 1)";
+
+fn channel_row(database: &Path, channel: u64) -> Option<Rows> {
+   let id = format!("{channel:020}");
+   query(database, CHANNEL, std::slice::from_ref(&id))
+      .or_else(|err| {
+         log::warn!("store: channel lookup: {err}");
+         query(
+            database,
+            "SELECT k, v FROM channels WHERE k GLOB '*:' || ? LIMIT 1",
+            &[id],
+         )
+      })
+      .ok()
+}
+
+/// The guild `channel` is in within `database`, from the `<guild>:<channel>`
+/// key Phoenix keeps it under, where DMs have guild 0.
+#[must_use]
+pub fn channel_guild_in(database: &Path, channel: u64) -> Option<u64> {
+   let rows = channel_row(database, channel)?;
+   let guild = rows.first("k")?.text()?.split_once(':')?.0.parse().ok()?;
+   (guild != 0).then_some(guild)
+}
+
 /// The guild `channel` is in, from the `<guild>:<channel>` key Phoenix keeps
 /// it under, where DMs have guild 0.
 #[must_use]
 pub fn channel_guild(files: &Path, channel: u64) -> Option<u64> {
-   let rows = query(
-      &database(files).ok()?,
-      "SELECT k FROM channels WHERE k LIKE ? LIMIT 1",
-      &[format!("%:{channel:0>20}")],
-   )
-   .ok()?;
-   let guild = rows.first("k")?.text()?.split_once(':')?.0.parse().ok()?;
-   (guild != 0).then_some(guild)
+   channel_guild_in(&database(files).ok()?, channel)
 }
 
 /// `channel`'s type as Discord numbers it, from the channel Phoenix keeps.
@@ -278,12 +343,7 @@ pub fn channel_type(files: &Path, channel: u64) -> Option<u16> {
       #[serde(rename = "type")]
       kind: u16,
    }
-   let rows = query(
-      &database(files).ok()?,
-      "SELECT v FROM channels WHERE k LIKE ? LIMIT 1",
-      &[format!("%:{channel:0>20}")],
-   )
-   .ok()?;
+   let rows = channel_row(&database(files).ok()?, channel)?;
    serde_json::from_str::<Channel>(rows.first("v")?.text()?)
       .ok()
       .map(|channel| channel.kind)
@@ -292,12 +352,7 @@ pub fn channel_type(files: &Path, channel: u64) -> Option<u16> {
 /// Message `id`, from the `<channel>:<message>` key Phoenix keeps it under.
 #[must_use]
 pub fn message(files: &Path, id: u64) -> Option<serde_json::Value> {
-   let rows = query(
-      &database(files).ok()?,
-      "SELECT v FROM messages WHERE k LIKE ? LIMIT 1",
-      &[format!("%:{id:020}")],
-   )
-   .ok()?;
+   let rows = query(&database(files).ok()?, MESSAGE, &[format!("{id:020}")]).ok()?;
    serde_json::from_str(rows.first("v")?.text()?).ok()
 }
 
@@ -308,42 +363,22 @@ pub fn query(database: &Path, sql: &str, args: &[String]) -> Result<Rows, StoreE
       .query(database, sql, args)
 }
 
-/// Opens Phoenix's database read-only beside Phoenix's own connection.
-///
-/// On Linux and iOS, file locks belong to the process, so this second SQLite
-/// inside Phoenix's process would take Phoenix's WAL locks as free, reset the
-/// shared `-shm` index Phoenix has mapped (a `SIGBUS` in Phoenix's database
-/// thread on Linux), and drop Phoenix's locks on close. The `unix-none` VFS
-/// takes no locks, and in exclusive mode SQLite indexes the WAL in its own
-/// memory and never opens `-shm`. `immutable` would skip the WAL too, which
-/// holds every table of a new account until Phoenix's first checkpoint.
-#[cfg(feature = "sqlite")]
-fn open(database: &Path) -> rusqlite::Result<Connection> {
-   let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-   if cfg!(windows) {
-      return Connection::open_with_flags(database, flags);
-   }
-   let path = database
-      .to_string_lossy()
-      .replace('%', "%25")
-      .replace('?', "%3f")
-      .replace('#', "%23");
-   let conn = Connection::open_with_flags(
-      format!("file:{path}?vfs=unix-none"),
-      flags | OpenFlags::SQLITE_OPEN_URI,
-   )?;
-
-   conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
-   conn.query_row("PRAGMA locking_mode = EXCLUSIVE", [], |_| Ok(()))?;
-   Ok(conn)
-}
-
-/// [`query`] over a bundled SQLite, for platforms that have no SQLite of their
-/// own to reach.
+/// Runs a single statement against a read-only view of Phoenix's cache.
 #[cfg(feature = "sqlite")]
 pub fn sqlite(database: &Path, sql: &str, args: &[String]) -> Result<Rows, StoreError> {
-   let conn = open(database)?;
-   let _ = conn.busy_timeout(Duration::from_secs(3));
+   let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+   #[cfg(unix)]
+   return snapshot::query(database, flags, |conn| execute(conn, sql, args));
+   #[cfg(not(unix))]
+   {
+      let conn = Connection::open_with_flags(database, flags)?;
+      let _ = conn.busy_timeout(std::time::Duration::from_secs(3));
+      execute(&conn, sql, args)
+   }
+}
+
+#[cfg(feature = "sqlite")]
+fn execute(conn: &Connection, sql: &str, args: &[String]) -> Result<Rows, StoreError> {
    let mut stmt = conn.prepare(sql)?;
    let columns = stmt.column_names().map(str::to_owned).collect::<Vec<_>>();
    let col_count = columns.len();
@@ -386,6 +421,19 @@ mod tests {
    };
 
    use super::*;
+
+   #[test]
+   fn caches_skip_files_beside_the_account_directories() {
+      let files = std::env::temp_dir().join(format!("phoenix-caches-{}", std::process::id()));
+      let _ = fs::remove_dir_all(&files);
+      let account = files.join("store").join("1");
+      fs::create_dir_all(&account).unwrap();
+      fs::write(account.join("cache.sqlite"), b"").unwrap();
+      fs::write(files.join("store").join("notes.txt"), b"").unwrap();
+      fs::create_dir_all(files.join("store").join("2")).unwrap();
+      assert_eq!(caches(&files).unwrap(), [account.join("cache.sqlite")]);
+      let _ = fs::remove_dir_all(&files);
+   }
 
    #[test]
    fn database_prefers_the_account_in_front() {
@@ -437,5 +485,51 @@ mod tests {
       assert_eq!(database(&|user| user == 3), front);
       assert_eq!(database(&|user| user == 2), newest);
       fs::remove_dir_all(&files).unwrap();
+   }
+
+   #[cfg(feature = "sqlite")]
+   #[test]
+   fn sqlite_channel_and_message_lookups() {
+      let dir = std::env::temp_dir().join(format!("phoenix-store-lookup-{}", std::process::id()));
+      fs::create_dir_all(&dir).unwrap();
+      let db = dir.join("cache.sqlite");
+      Connection::open(&db)
+         .unwrap()
+         .execute_batch(
+            "CREATE TABLE guilds (k TEXT PRIMARY KEY NOT NULL, v BLOB NOT NULL) WITHOUT ROWID;
+             CREATE TABLE channels (k TEXT PRIMARY KEY NOT NULL, v BLOB NOT NULL) WITHOUT ROWID;
+             CREATE TABLE messages (k TEXT PRIMARY KEY NOT NULL, v BLOB NOT NULL);
+             INSERT INTO guilds VALUES ('00000000000000000007', '');
+             INSERT INTO channels VALUES
+                ('00000000000000000000:00000000000000000011', 'dm'),
+                ('00000000000000000007:00000000000000000042', 'guild'),
+                ('00000000000000000009:00000000000000000043', 'no guild row');
+             INSERT INTO messages
+                VALUES ('00000000000000000042:00000000000000000100', 'message');",
+         )
+         .unwrap();
+      let v = |sql: &str, id: u64| {
+         let rows = sqlite(&db, sql, &[format!("{id:020}")]).unwrap();
+         rows.first("v").and_then(Cell::text).map(str::to_owned)
+      };
+      assert_eq!(v(CHANNEL, 11).as_deref(), Some("dm"));
+      assert_eq!(v(CHANNEL, 42).as_deref(), Some("guild"));
+      assert_eq!(v(CHANNEL, 43).as_deref(), Some("no guild row"));
+      assert_eq!(v(CHANNEL, 44), None);
+      assert_eq!(v(MESSAGE, 100).as_deref(), Some("message"));
+      assert_eq!(v(MESSAGE, 42), None);
+      let plan = sqlite(&db, &format!("EXPLAIN QUERY PLAN {MESSAGE}"), &[
+         String::new(),
+      ])
+      .unwrap();
+      assert!(
+         plan
+            .rows
+            .iter()
+            .flatten()
+            .filter_map(Cell::text)
+            .any(|row| row.contains("COVERING INDEX"))
+      );
+      fs::remove_dir_all(&dir).unwrap();
    }
 }

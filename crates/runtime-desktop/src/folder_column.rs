@@ -39,7 +39,10 @@ use std::{
 use phoenix_hook::image::Image;
 use phoenix_sigs::locate::{
    channel::PublishedColumn,
-   rail::Folders,
+   rail::{
+      FolderArea,
+      Folders,
+   },
 };
 
 use crate::gpui::{
@@ -75,6 +78,16 @@ type TransitionFn = unsafe extern "C" fn(*mut u8, usize, usize, usize, usize, us
 /// sizes an open folder's server area.
 type AreaFn = unsafe extern "C" fn(*mut u8, usize, usize, *const f32, *const f32) -> *mut u8;
 
+/// The same operation with all three parameters borrowed in a closure.
+#[repr(C)]
+struct Captures {
+   sliding:  *const u8,
+   height:   *const f32,
+   progress: *const f32,
+}
+
+type ClosureFn = unsafe extern "C" fn(*mut u8, usize, *const Captures) -> *mut u8;
+
 /// A tile's servers' capacity for a lone server, and for no tile at all.
 const LONE: u64 = u64::MAX;
 const NO_TILE: u64 = u64::MAX - 1;
@@ -101,6 +114,7 @@ static BOXED: OnceLock<BoxFn> = OnceLock::new();
 static COLUMN: OnceLock<ColumnFn> = OnceLock::new();
 static TRANSITION: OnceLock<TransitionFn> = OnceLock::new();
 static AREA: OnceLock<AreaFn> = OnceLock::new();
+static CLOSURE: OnceLock<ClosureFn> = OnceLock::new();
 /// Whether the published column and every call adding the rail back to it are
 /// hooked, so the sidebar may publish its width past the column.
 static SPANS: AtomicBool = AtomicBool::new(false);
@@ -114,6 +128,8 @@ static EDGE_RETURNS: OnceLock<Vec<usize>> = OnceLock::new();
 static RAIL_RETURN: AtomicUsize = AtomicUsize::new(0);
 #[cfg(arm64_desktop)]
 static PANEL_RETURN: AtomicUsize = AtomicUsize::new(0);
+/// Whether the user panel's box is hooked too.
+static PANEL_BOXED: AtomicBool = AtomicBool::new(false);
 /// Whether a plugin holds the tweak.
 static HELD: AtomicBool = AtomicBool::new(false);
 /// The column's width in pixels as `f32` bits, 0 while no column is drawn.
@@ -172,7 +188,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
 fn hook_boxes(image: &Image<'static>, found: phoenix_sigs::locate::channel::RailBoxes) -> bool {
    // SAFETY: runs from `prepare` before Discord's threads; each detour takes
    // the box function's four arguments and calls it through `BOXED`.
-   let rail = unsafe { image.hook_call(found.rail, &[], box_call as *const () as usize) };
+   let rail = unsafe { image.hook_call(found.rail, &[], rail_box_call as *const () as usize) };
    let boxed = match rail {
       Ok(boxed) => boxed,
       Err(err) => {
@@ -184,8 +200,9 @@ fn hook_boxes(image: &Image<'static>, found: phoenix_sigs::locate::channel::Rail
    // signature.
    let _ = BOXED.set(unsafe { std::mem::transmute::<usize, BoxFn>(boxed) });
    // SAFETY: as above, for the panel's call to the same function.
-   if let Err(err) = unsafe { image.hook_call(found.panel, &[], box_call as *const () as usize) } {
-      log::warn!("folder column: panel box call @ {:#x}: {err}", found.panel);
+   match unsafe { image.hook_call(found.panel, &[], panel_box_call as *const () as usize) } {
+      Ok(_) => PANEL_BOXED.store(true, Ordering::Release),
+      Err(err) => log::warn!("folder column: panel box call @ {:#x}: {err}", found.panel),
    }
    true
 }
@@ -206,6 +223,7 @@ fn hook_boxes(image: &Image<'static>, found: phoenix_sigs::locate::channel::Rail
    };
    RAIL_RETURN.store(found.rail + 4, Ordering::Release);
    PANEL_RETURN.store(found.panel + 4, Ordering::Release);
+   PANEL_BOXED.store(true, Ordering::Release);
    // SAFETY: the hook returned the box function's original entry behind an
    // sret caller, of `BoxFn`'s signature.
    let _ = BOXED.set(unsafe { std::mem::transmute::<usize, BoxFn>(boxed) });
@@ -242,13 +260,55 @@ fn hook_area(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          return;
       },
    };
-   // SAFETY: runs from `prepare` before Discord's threads; the detour takes
-   // the wrapper's five arguments and calls it through `AREA`.
-   if let Some(original) =
-      unsafe { hook_drawer::<AreaFn>(image, site, area as *const () as usize, "folder area") }
-   {
-      let _ = AREA.set(original);
+   match site {
+      FolderArea::Wrapper(site) => {
+         // SAFETY: during startup, the wrapper receives the five arguments of
+         // `area`.
+         if let Some(original) =
+            unsafe { hook_drawer::<AreaFn>(image, site, area as *const () as usize, "folder area") }
+         {
+            let _ = AREA.set(original);
+         }
+      },
+      FolderArea::Closure(site) => {
+         // SAFETY: during startup, the closure takes a Div and the three
+         // references the locator checked. The hook handles the return slot on
+         // both ISAs.
+         if let Some(original) = unsafe {
+            hook_drawer::<ClosureFn>(image, site, closure as *const () as usize, "folder area")
+         } {
+            let _ = CLOSURE.set(original);
+         }
+      },
    }
+}
+
+unsafe extern "C" fn closure(out: *mut u8, div: usize, args: *const Captures) -> *mut u8 {
+   let row = crate::rail_row::drawing();
+   // The settled path only checks the flag. The hidden column path also
+   // reads the height and progress, both zero.
+   let override_args = Captures {
+      sliding:  if row { &0 } else { &1 },
+      height:   &0.0,
+      progress: &0.0,
+   };
+   let args = if row || collapse_area() {
+      &raw const override_args
+   } else {
+      args
+   };
+   // SAFETY: forwards the original arguments or three live references read
+   // during this call.
+   let returned = unsafe { CLOSURE.wait()(out, div, args) };
+   if row && !returned.is_null() {
+      // SAFETY: the closure just returned the live server area to its drawer.
+      unsafe { crate::rail_row::turn_area(returned) };
+   }
+   returned
+}
+
+fn collapse_area() -> bool {
+   HIDING.get() && !IN_COLUMN.get()
 }
 
 /// Sizes the server area of a rail folder whose servers are hidden as a
@@ -261,6 +321,17 @@ unsafe extern "C" fn area(
    progress: *const f32,
 ) -> *mut u8 {
    let original = *AREA.wait();
+   if crate::rail_row::drawing() {
+      // SAFETY: forwards the call's own arguments, the area at rest, then
+      // turns the `Div` it returned.
+      return unsafe {
+         let returned = original(out, div, 0, height, progress);
+         if !returned.is_null() {
+            crate::rail_row::turn_area(returned);
+         }
+         returned
+      };
+   }
    let (sliding, progress) = area_progress(sliding, progress);
    // SAFETY: forwards the call's own arguments, or a live `0.0` the wrapper
    // only reads.
@@ -269,7 +340,7 @@ unsafe extern "C" fn area(
 
 fn area_progress(sliding: usize, progress: *const f32) -> (usize, *const f32) {
    static NONE: f32 = 0.0;
-   if HIDING.get() && !IN_COLUMN.get() {
+   if collapse_area() {
       (1, &raw const NONE)
    } else {
       (sliding, progress)
@@ -290,7 +361,7 @@ unsafe extern "C" fn transition(
    let original = *TRANSITION.wait();
    // SAFETY: forwards the call's own arguments.
    let returned = unsafe { original(out, id, open, cx, window, config) };
-   if HELD.load(Ordering::Acquire) && !returned.is_null() {
+   if (HELD.load(Ordering::Acquire) || crate::rail_row::active()) && !returned.is_null() {
       // `open` is a `bool` in the low byte, the rest of its register stale.
       let open = (open & 0xFF) != 0;
       let at = if open { 1.0_f32 } else { 0.0 };
@@ -370,10 +441,51 @@ pub fn ready() -> bool {
    FOLDERS.get().is_some() && BOXED.get().is_some() && crate::server_list::ready()
 }
 
+/// The row also turns open folders and moves the panel and channel list.
+pub fn ready_for_row() -> bool {
+   ready()
+      && (AREA.get().is_some() || CLOSURE.get().is_some())
+      && PANEL_BOXED.load(Ordering::Acquire)
+      && SPANS.load(Ordering::Acquire)
+}
+
 /// Whether the last render drew the column, which the sidebar's published
 /// width then covers.
 pub fn shown() -> bool {
    SHOWN.load(Ordering::Acquire) != 0
+}
+
+/// Whether the column takes the open folders: a plugin holds the tweak, and
+/// the rail is no row, which shows their servers itself.
+fn held() -> bool {
+   HELD.load(Ordering::Acquire) && !crate::rail_row::active()
+}
+
+/// What each entry of `rail` is, inside its render.
+pub fn kinds(rail: *mut u8) -> Option<Vec<u32>> {
+   let folders = FOLDERS.get()?;
+   // SAFETY: the render hands its live `Rail`.
+   let (entries, count) = unsafe { vec_of(rail, folders.entries) }?;
+   // SAFETY: as above, with `index` under the entries' count. Each opens with
+   // its kind.
+   Some(
+      (0..count)
+         .map(|index| unsafe {
+            entries
+               .add(index * folders.entry_size)
+               .cast::<u32>()
+               .read_unaligned()
+         })
+         .collect(),
+   )
+}
+
+/// Whether entry `index` of `rail` is an open folder, inside its render.
+pub fn is_open(rail: *mut u8, index: usize) -> bool {
+   FOLDERS.get().is_some_and(|folders| {
+      // SAFETY: the render hands its live `Rail`, read within its bounds.
+      unsafe { open_tile(rail, folders, index) }.is_some()
+   })
 }
 
 /// Turns the column on or off as the holds say.
@@ -405,7 +517,7 @@ impl Drop for Hidden {
 /// Hides entry `index`'s servers from the rail's drawer when it is an open
 /// folder and the tweak is held.
 pub fn hide(rail: *mut u8, index: usize) -> Option<Hidden> {
-   if !HELD.load(Ordering::Acquire) || IN_COLUMN.get() || rail.is_null() {
+   if !held() || IN_COLUMN.get() || rail.is_null() {
       return None;
    }
    let folders = FOLDERS.get()?;
@@ -425,21 +537,24 @@ pub fn hide(rail: *mut u8, index: usize) -> Option<Hidden> {
    }
 }
 
-/// The `Vec` at `base + field`, its pointer and count, when the pointer is set
-/// and the count plausible.
+/// The `Vec` whose pointer is at `base + field`, as that pointer and the
+/// count, when the pointer is set and the count plausible.
 ///
 /// # Safety
 ///
-/// `base` is live and holds a `Vec` at `field`.
+/// `base` is live and holds a `[cap, ptr, len]` `Vec` with its pointer at
+/// `field`.
 pub unsafe fn vec_of(base: *const u8, field: isize) -> Option<(*const u8, usize)> {
    // SAFETY: as the caller promises.
-   let (ptr, len) = unsafe {
+   let (cap, ptr, len) = unsafe {
       (
+         base.offset(field - 8).cast::<usize>().read_unaligned(),
          base.offset(field).cast::<*const u8>().read_unaligned(),
          base.offset(field + 8).cast::<usize>().read_unaligned(),
       )
    };
-   (!ptr.is_null() && len <= MOST).then_some((ptr, len))
+   (!ptr.is_null() && ptr.addr().is_multiple_of(8) && len <= cap && len <= MOST)
+      .then_some((ptr, len))
 }
 
 /// Whether `tile` is a folder's, not a lone server's or no tile.
@@ -516,18 +631,28 @@ pub fn wrap(
    cx: *mut c_void,
    draw: impl Fn(*mut RawAnyElement, usize) -> bool,
 ) {
-   let open = if HELD.load(Ordering::Acquire) && !out.is_null() && !rail.is_null() {
+   let open = if held() && !out.is_null() && !rail.is_null() {
       open_entries(rail)
    } else {
       Vec::new()
    };
-   let width = build(out, rail, &open, &draw).unwrap_or(0.0);
+   show(build(out, rail, &open, &draw).unwrap_or(0.0));
+   settle(&open, window, cx);
+}
+
+/// Takes the column's width back when the row stands in for the rail.
+pub fn give_way() {
+   show(0.0);
+}
+
+/// Has the boxes widened by the `width` pixels the column was drawn at, 0
+/// for none.
+fn show(width: f32) {
    let bits = if width > 0.0 { width.to_bits() } else { 0 };
    if SHOWN.swap(bits, Ordering::AcqRel) != bits {
       // The workspace boxed the rail for the last frame's column.
       crate::accessories::invalidate_discord_windows();
    }
-   settle(&open, window, cx);
 }
 
 /// Keeps frames coming for [`SETTLE_MS`] after the column's folders change.
@@ -660,14 +785,35 @@ fn widen(style: *mut u8) {
    }
 }
 
-/// Hooked on the rail's and the panel's calls to the box function.
+/// Hooked on the rail's call to the box function.
 #[cfg(not(arm64_desktop))]
-unsafe extern "C" fn box_call(
+unsafe extern "C" fn rail_box_call(
    out: *mut u8,
    view: *const u8,
    style: *mut u8,
    cached: usize,
 ) -> *mut u8 {
+   crate::rail_row::place(style);
+   // SAFETY: forwards the call's own arguments.
+   unsafe { box_call(out, view, style, cached) }
+}
+
+/// Hooked on the panel's call to the box function.
+#[cfg(not(arm64_desktop))]
+unsafe extern "C" fn panel_box_call(
+   out: *mut u8,
+   view: *const u8,
+   style: *mut u8,
+   cached: usize,
+) -> *mut u8 {
+   crate::rail_row::place_panel(style);
+   // SAFETY: forwards the call's own arguments.
+   unsafe { box_call(out, view, style, cached) }
+}
+
+/// Boxes `view`, widened by the column.
+#[cfg(not(arm64_desktop))]
+unsafe fn box_call(out: *mut u8, view: *const u8, style: *mut u8, cached: usize) -> *mut u8 {
    let boxed = *BOXED.wait();
    widen(style);
    // SAFETY: forwards the call's own arguments.
@@ -683,7 +829,11 @@ unsafe extern "C" fn box_detour(
    ret: usize,
 ) -> *mut u8 {
    let boxed = *BOXED.wait();
-   if ret == RAIL_RETURN.load(Ordering::Acquire) || ret == PANEL_RETURN.load(Ordering::Acquire) {
+   if ret == RAIL_RETURN.load(Ordering::Acquire) {
+      crate::rail_row::place(style);
+      widen(style);
+   } else if ret == PANEL_RETURN.load(Ordering::Acquire) {
+      crate::rail_row::place_panel(style);
       widen(style);
    }
    // SAFETY: forwards the call's own arguments.

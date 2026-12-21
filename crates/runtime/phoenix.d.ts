@@ -1000,7 +1000,26 @@ declare namespace Phoenix {
         default?: readonly string[];
         onChange?(value: string[]): void;
       })
-    | (SpecBase & { type: "number"; default?: number; onChange?(value: number): void })
+    | (SpecBase & {
+        type: "number";
+        min?: never;
+        max?: never;
+        step?: never;
+        default?: number;
+        onChange?(value: number): void;
+      })
+    /// Clamped to min..max. Only the slider snaps to step (default 1/100 of the range).
+    /// Assigning a value from the plugin skips onChange.
+    | (SpecBase & {
+        type: "slider" | "number";
+        min: number;
+        max: number;
+        step?: number;
+        default?: number;
+        onChange?(value: number): void;
+      })
+    /// Six hex digits with a leading #. Assignments skip onChange.
+    | (SpecBase & { type: "color"; default: string; onChange?(value: string): void })
     | (SpecBase & { type: "button"; onPress(): void })
     /// Read-only text in the plugin's settings. A danger notice is visually emphasized on desktop
     /// and mobile.
@@ -1013,16 +1032,19 @@ declare namespace Phoenix {
       ? V
       : S extends { type: "multiselect"; options: readonly { value: infer V }[] }
       ? V[]
-      : S extends { type: "text" | "secret" }
+      : S extends { type: "text" | "secret" | "color" }
       ? string
-      : S extends { type: "number" }
+      : S extends { type: "number" | "slider" }
         ? number
         : never;
 
+  type WritableSetting = { type: "select" | "switch" | "color" | "slider" }
+    | { type: "number"; min: number; max: number };
+
   type SettingValues<S> = {
-    readonly [K in keyof S as S[K] extends { type: "button" | "select" | "switch" | "notice" } ? never : K]: SettingValue<S[K]>;
+    readonly [K in keyof S as S[K] extends WritableSetting | { type: "button" | "notice" } ? never : K]: SettingValue<S[K]>;
   } & {
-    -readonly [K in keyof S as S[K] extends { type: "select" | "switch" } ? K : never]: SettingValue<S[K]>;
+    -readonly [K in keyof S as S[K] extends WritableSetting ? K : never]: SettingValue<S[K]>;
   };
 
   interface Settings {
@@ -1078,7 +1100,9 @@ declare namespace Phoenix {
     /// `READY` marks it. By then `phoenix.discord` requests go out as the new account. Desktop only.
     onAccountSwitch(handler: (userId: string) => void): void;
     /// Reaches any host with `http`, and throws without it.
-    fetch(url: string, init?: FetchInit): Promise<FetchResponse>;
+    /// redirectHosts limits redirects to these exact HTTPS hosts on port 443. [] refuses all.
+    /// Supplying this option on iOS rejects the request before sending.
+    fetch(url: string, init?: FetchInit & { redirectHosts?: string[] }): Promise<FetchResponse>;
     /// Resolves after `ms` milliseconds, at most an hour. QuickJS has no `setTimeout`.
     sleep(ms: number): Promise<void>;
     /// Discord's API through the app's own HTTP client, with the app's session headers. Paths are
@@ -1132,6 +1156,24 @@ declare namespace Phoenix {
     active: boolean;
   }
 
+  /// One `@param` setting of a theme file, as its gear in the Themes tab shows it.
+  interface ThemeParam {
+    name: string;
+    /// The name again when the tag gives none.
+    label: string;
+    kind: "number" | "color" | "switch" | "select";
+    /// A number, a color as `#rrggbb` or a switch as a boolean. A select has none: its first
+    /// option is the default.
+    default?: number | string | boolean;
+    /// A number's range, when its tag gives one.
+    min?: number;
+    max?: number;
+    /// A select's options.
+    options?: string[];
+    /// What is picked, or the default.
+    value: number | string | boolean;
+  }
+
   /// A theme sets `--bg-primary`, `--bg-secondary`, `--bg-tertiary`, `--bg-elevated`,
   /// `--accent-color`, `--text-normal`, `--text-muted`, `--ui-border-color`, and `--radius-scale`
   /// in a `.theme.css` or `.theme.json` file. Phones also take Vendetta and Bunny themes and
@@ -1154,6 +1196,15 @@ declare namespace Phoenix {
     clear(): void;
     /// Opens the themes folder in the file manager. Throws on phones, which have none.
     openThemesDir(): void;
+    /// The `@param` settings of a theme from `list()`, read from its file now. Throws when the
+    /// file can't be read. Desktop only.
+    params?(id: string): ThemeParam[];
+    /// Picks `value` for the `@param` `name` of a theme from `list()`, as its gear in the Themes
+    /// tab does: `themes.json` keeps it, and it shows at once when that theme is the saved one
+    /// showing. A number is kept in its range. Throws when the theme has no such `@param` or it
+    /// doesn't take `value`. Every call writes `themes.json`, so pace a dragged slider. Desktop
+    /// only.
+    setParam?(id: string, name: string, value: number | string | boolean): void;
   }
 
   /// What `plugins/<name>/manifest.ts` exports as default. `web/tools/bundle-plugins.ts` writes it
@@ -1194,11 +1245,12 @@ declare namespace Phoenix {
   /// - `http` `fetch` to any host, and images and links Discord draws from any host.
   /// - `messages` `phoenix.messages`, which reads and rewrites message and composer text.
   /// - `gateway-send` `gateway.onSend`, which changes or drops the frames the client sends.
-  /// - `hooks` `bridge` and the raw view tree, plus everything above.
+  /// - `global-shortcuts` `ui.addGlobalShortcut` and `ui.recordShortcut`, keys pressed in any app.
+  /// - `hooks` `bridge` and the raw view tree, plus everything above except `global-shortcuts`.
   /// - `native` `phoenix.native`, which loads the plugin's own native library. Not implied by
   ///   `hooks`: the user accepts it in a warning dialog first, and until then `native` is missing.
   type Permission = "gateway" | "discord" | "discord-read" | "discord-write" | "http" | "messages"
-    | "gateway-send" | "hooks" | "native";
+    | "gateway-send" | "global-shortcuts" | "hooks" | "native";
 
   type Platform = "android" | "ios" | "windows" | "linux" | "macos";
   type PluginPlatform = "mobile" | "desktop" | Platform
@@ -1393,6 +1445,22 @@ declare namespace Phoenix {
     messageId: string;
     /// The message as Phoenix cached it, when it did.
     message?: Message;
+  }
+
+  /// Where a plugin's menu row goes: before or after Discord's own `row`, or with it at the end of
+  /// its group.
+  interface MenuPlace {
+    side: "before" | "after" | "with";
+    row:
+      | "mark-read"
+      | "mute"
+      | "privacy"
+      | "roles"
+      | "close-dm"
+      | "leave-group"
+      | "copy-text"
+      | "copy-link"
+      | "delete";
   }
 
   /// What an `addMenuAction` row's menu was opened on. The id is under `id`
@@ -1887,6 +1955,9 @@ declare namespace Phoenix {
       icon?: Icon;
       danger?: boolean;
       priority?: number;
+      /// Puts the row next to Discord's own `row` instead of at the end, where it also goes when
+      /// this menu lacks that row. Desktop only.
+      place?: MenuPlace;
       visible?(ctx: MessageContext): boolean | Promise<boolean>;
       /// Required unless `children` is given.
       onPress?(ctx: MessageContext): void;
@@ -1910,6 +1981,9 @@ declare namespace Phoenix {
       icon?: Icon;
       danger?: boolean;
       priority?: number;
+      /// Puts the row next to Discord's own `row` instead of at the end, where it also goes when
+      /// this menu lacks that row. Desktop only.
+      place?: MenuPlace;
       /// Asked once each time the menu opens, and never awaited: a promise
       /// counts as shown.
       visible?(ctx: MenuContext): boolean | Promise<boolean>;
@@ -2032,6 +2106,23 @@ declare namespace Phoenix {
       alt?: boolean;
       run(): void;
     }): Remover;
+    /// Runs `run` when the key is pressed in any app, also in a fullscreen game, with or without
+    /// modifiers. The focused app still gets the key. Key names are letters, digits, `f1` to
+    /// `f24`, `numpad0` to `numpad9`, `numpad+` and the like, `space`, `enter`, arrows and other
+    /// named keys, or the character the user's layout types, and any other name throws. Needs
+    /// `global-shortcuts`. Windows only; elsewhere the handle does nothing.
+    addGlobalShortcut?(options: {
+      key: string;
+      ctrl?: boolean;
+      shift?: boolean;
+      alt?: boolean;
+      run(): void;
+    }): Remover;
+    /// Waits for the next key the user presses in any app, with its modifiers, which no app
+    /// sees, for a setting that records a global shortcut. Needs `global-shortcuts`, and throws
+    /// unless triggered by a button on the plugin's visible settings page. Null
+    /// for Escape, after 30 seconds, once that page closes, or off Windows.
+    recordShortcut?(): Promise<{ key: string; ctrl: boolean; shift: boolean; alt: boolean } | null>;
     /// Observes or intercepts any Phoenix view event (e.g. `"rowDoubleTap"`, `"press"`),
     /// filtered by event name in Rust. With `intercept: true`, return `false` to pass the event
     /// back to Phoenix; any other return consumes it. Desktop Phoenix sends `"rowDoubleTap"` and
@@ -2129,6 +2220,11 @@ declare namespace Phoenix {
     /// Opens an `https://`, `http://` or `discord://` link in the default browser, and throws for
     /// anything else. Links off Discord need `http`. Desktop only for now.
     openUrl?(url: string): void;
+    /// Discord's own text for its intl key `key` (like `ROLE_PERMISSIONS_BAN_MEMBERS_DESCRIPTION`) in
+    /// the language Discord shows, as it is stored, with any markdown and `{placeholders}`.
+    /// Discord keeps no English by key, so `english` is what Discord shows for it in English, and
+    /// the answer there and for a key Discord has no text for. Desktop only; absent elsewhere.
+    discordText?(key: string, english: string): string;
     /// A short message at the bottom of the screen, in a banner at the top on iOS, or in a banner
     /// in the bottom right corner on desktop.
     toast(text: string): void;
