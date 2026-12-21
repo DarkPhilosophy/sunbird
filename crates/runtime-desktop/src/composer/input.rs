@@ -56,6 +56,8 @@ static INPUT: OnceLock<ComposerInput> = OnceLock::new();
 static ORIG_FIELD: OnceLock<RenderFn> = OnceLock::new();
 static UI_THREAD: OnceLock<ThreadId> = OnceLock::new();
 static PENDING: Mutex<Vec<Edit>> = Mutex::new(Vec::new());
+static READS: Mutex<Vec<Read>> = Mutex::new(Vec::new());
+static NEXT_READ: AtomicU64 = AtomicU64::new(0);
 /// The channel whose message box the active window drew last, 0 before one
 /// is drawn. Linux and macOS read the store without its WAL, where the
 /// `selected` row lags until Phoenix checkpoints.
@@ -67,6 +69,13 @@ struct Edit {
    done:    mpsc::Sender<()>,
    /// Whether the message box takes the focus once it holds the text.
    focus:   bool,
+}
+
+/// A plugin waiting for the text `channel`'s message box holds.
+struct Read {
+   id:      u64,
+   channel: u64,
+   done:    mpsc::Sender<Option<String>>,
 }
 
 pub(super) fn install(image: &Image<'static>, ix: &located::LazyIndex<'_>) {
@@ -152,6 +161,36 @@ pub fn insert(desktop: &Desktop, text: &str) -> Result<(), UiRefusal> {
       Duration::from_secs(1),
       super::buttons::invalidate_composers,
    )
+}
+
+/// What the open channel's message box holds, read when it next draws.
+pub fn text(desktop: &Desktop) -> Option<String> {
+   INPUT.get()?;
+   if UI_THREAD
+      .get()
+      .is_none_or(|id| *id == thread::current().id())
+   {
+      return None;
+   }
+   let channel = desktop.here().channel?.parse().ok()?;
+   let id = NEXT_READ.fetch_add(1, Ordering::Relaxed);
+   let (done, reply) = mpsc::channel();
+   READS
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .push(Read { id, channel, done });
+   super::buttons::invalidate_composers();
+   if let Ok(text) = reply.recv_timeout(Duration::from_secs(1)) {
+      return text;
+   }
+   let mut reads = READS.lock().unwrap_or_else(PoisonError::into_inner);
+   if let Some(index) = reads.iter().position(|read| read.id == id) {
+      reads.remove(index);
+      return None;
+   }
+   // The render already claimed this read and answers it.
+   drop(reads);
+   reply.recv().ok().flatten()
 }
 
 pub fn located() -> bool {
@@ -323,18 +362,31 @@ pub(super) unsafe fn apply(pane: usize, channel: usize, window: usize, cx: usize
       unsafe { pane.add(input.editor).cast::<u64>().read_unaligned() },
       LIST_DRAWN.get(),
    );
-   let mut pending = PENDING.lock().unwrap_or_else(PoisonError::into_inner);
-   if !pending.iter().any(|edit| edit.channel == channel as u64) {
+   let edits: Vec<_> = PENDING
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .extract_if(.., |edit| edit.channel == channel as u64)
+      .collect();
+   let reads: Vec<_> = READS
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .extract_if(.., |read| read.channel == channel as u64)
+      .collect();
+   if edits.is_empty() && reads.is_empty() {
       return;
    }
    let cx = ptr::with_exposed_provenance::<*mut c_void>(cx);
-   let edits: Vec<_> = pending
-      .extract_if(.., |edit| edit.channel == channel as u64)
-      .collect();
-   drop(pending);
    // SAFETY: the pane owns this editor entity. Its render has returned and
    // released its child leases. The Context still borrows the App.
    let (editor, app) = unsafe { (pane.add(input.editor), cx.read()) };
+   if !reads.is_empty() {
+      // SAFETY: as above, on GPUI's thread. Read before this draw's edits, so
+      // a plugin gets what the user typed.
+      let text = unsafe { crate::modal::editor_text(app, editor) };
+      for read in reads {
+         let _ = read.done.send(text.clone());
+      }
+   }
    let mut focus = false;
    for edit in edits {
       // SAFETY: as above, on GPUI's thread.

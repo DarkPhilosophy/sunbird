@@ -3626,6 +3626,28 @@ unsafe fn new_field_entity(
    Some(ent)
 }
 
+/// The text of the editor `entity`, an `Entity<RichTextState>` no field of
+/// ours hosts, or `None` where `text_get` reads more of a field than its
+/// editor's id.
+///
+/// # Safety
+///
+/// On GPUI's thread with a live `app` that maps `entity` to a
+/// `RichTextState` nothing leases.
+pub unsafe fn editor_text(app: *mut c_void, entity: *const u8) -> Option<String> {
+   let tf = FIELD_SYM.get()?;
+   let at = tf.layout.editor_id?;
+   // SAFETY: an `Entity` opens with the two halves of its id.
+   let id = unsafe { entity.cast::<[u32; 2]>().read_unaligned() };
+   // A stand-in `FieldState` holding the one thing `text_get` reads of it.
+   let mut field = vec![0u32; at / 4 + 2];
+   field[at / 4..].copy_from_slice(&id);
+   // SAFETY: the locator checked that `text_get` reads only the id at `at`
+   // of its field, and the caller that `app` maps that id to an unleased
+   // `RichTextState`.
+   Some(unsafe { field_text(tf, field.as_ptr().cast(), app) })
+}
+
 unsafe fn read_field_text(app: *mut c_void, entity: &RawEntity) -> Option<String> {
    let tf = FIELD_SYM.get()?;
    // SAFETY: called on the GPUI main thread with a live `app`, and `entity`
@@ -3637,7 +3659,19 @@ unsafe fn read_field_text(app: *mut c_void, entity: &RawEntity) -> Option<String
    }
    // SAFETY: `field` is from `entity_map_get` on this live app, is used only
    // for this UI-thread call, is a live `FieldState`, and null/sentinel results
-   // were rejected; `text_get` writes an initialised `SharedString`.
+   // were rejected.
+   Some(unsafe { field_text(tf, field, app) })
+}
+
+/// What `text_get` reads through `field`.
+///
+/// # Safety
+///
+/// On GPUI's thread with a live `app`, and `field` a `FieldState`, or all of
+/// one `text_get` reads, whose editor `app` maps.
+unsafe fn field_text(tf: &TextFieldSymbols, field: *const c_void, app: *mut c_void) -> String {
+   // SAFETY: as the caller promises; `text_get` writes an initialised
+   // `SharedString`.
    let mut ss = MaybeUninit::<SharedString>::uninit();
    unsafe { (tf.text_get)(ss.as_mut_ptr(), field, app) };
    // SAFETY: `text_get` returned normally, so `ss` is initialised.
@@ -3647,11 +3681,11 @@ unsafe fn read_field_text(app: *mut c_void, entity: &RawEntity) -> Option<String
    // owned copy, so `result` does not borrow `ss`.
    let result = unsafe { decode_shared_string(&ss) };
 
-   // SAFETY: `read_field_text` owns `ss`, `ss` is not used afterward, and
+   // SAFETY: this owns `ss`, `ss` is not used afterward, and
    // `release_shared_string` is called once and consumes it.
    unsafe { release_shared_string(tf, ss) };
 
-   Some(result)
+   result
 }
 
 unsafe fn decode_shared_string(ss: &SharedString) -> String {

@@ -1984,6 +1984,23 @@ impl App {
       RECORDER.composed()
    }
 
+   /// What `text` would be posted as in the open channel, as a plugin asking
+   /// `messages.sent-as` hears it: past the send hooks and the request
+   /// hooks, with nothing sent. `None` when a plugin keeps it from going out.
+   #[must_use]
+   pub fn rehearse(&self, text: &str) -> Option<String> {
+      let channel = RECORDER.discord(|discord| discord.open()).unwrap_or(1);
+      let posted = phoenix_runtime::wasm_sent_as(&channel.to_string(), text.to_owned());
+      self.session.wait().expect("the plugin settles");
+      posted
+   }
+
+   /// Types `text` into the message box, in place of what it held, and sends
+   /// nothing. A plugin reads it while a channel is open.
+   pub fn type_message(&self, text: &str) {
+      RECORDER.type_message(text);
+   }
+
    /// The plugin's setting `key`, as its settings page changes it.
    #[must_use]
    pub const fn setting(&self, key: &'static str) -> Setting<'_> {
@@ -2244,6 +2261,13 @@ impl App {
       let first = self.session.taken()?;
       self.session.taken()?;
       Some(serde_json::from_str(&first).expect("the plugin leaves a message"))
+   }
+
+   /// The message the plugin added on this device only, `None` when it added
+   /// none. Discord takes it like a change [`Self::edited`] reads.
+   #[must_use]
+   pub fn added(&self) -> Option<Received> {
+      self.edited()
    }
 
    /// What the plugin draws at `spot` for the thing with `id`, by priority,

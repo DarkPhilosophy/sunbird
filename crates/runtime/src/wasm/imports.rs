@@ -1300,6 +1300,18 @@ impl Drop for SendHook {
    }
 }
 
+/// A message [`crate::local`] added for a plugin, deleted as the plugin drops it.
+pub struct LocalMessage {
+   channel: String,
+   id:      String,
+}
+
+impl Drop for LocalMessage {
+   fn drop(&mut self) {
+      let _ = crate::local::delete(&self.channel, &self.id);
+   }
+}
+
 impl messages::Host for Guest {
    fn hook_send(&mut self, tag: u32) -> wasmtime::Result<Resource<SendHook>> {
       let id = next_id();
@@ -1317,6 +1329,85 @@ impl messages::Host for Guest {
 
    fn hook_sticker_picks(&mut self, tag: u32) -> wasmtime::Result<Resource<PickHook>> {
       self.hook_picks(Picker::Sticker, tag)
+   }
+
+   fn composer_text(&mut self) -> Option<String> {
+      crate::platform()?.composer_text()
+   }
+
+   fn show_local(
+      &mut self,
+      place: Place,
+      text: String,
+      author: String,
+   ) -> wasmtime::Result<Option<Resource<LocalMessage>>> {
+      let Some(channel) = place.channel.map(|id| id.to_string()) else {
+         return Ok(None);
+      };
+      let guild = place.guild.map(|id| id.to_string());
+      let embeds = serde_json::value::RawValue::from_string("[]".to_owned())?;
+      let options = crate::local::Options {
+         author:   &author,
+         guild_id: guild.as_deref(),
+         embeds:   &embeds,
+      };
+      let Some(id) = crate::local::add(&channel, &text, &options) else {
+         return Ok(None);
+      };
+      Ok(Some(self.table.push(LocalMessage { channel, id })?))
+   }
+}
+
+impl<T: Send> messages::HostWithStore<T> for HasSelf<Guest> {
+   async fn sent_as(accessor: &Accessor<T, Self>, place: Place, text: String) -> Option<String> {
+      // The hooks of other plugins are waited for, which a blocking hook has
+      // no time for.
+      if accessor.with(|mut access| access.get().blocking) {
+         return None;
+      }
+      let channel = place.channel?.to_string();
+      off_thread(&owner(accessor), move || rehearse_send(&channel, text))
+         .await
+         .flatten()
+   }
+}
+
+/// What `text` sent in `channel` goes out as: past the send hooks, then as
+/// the message Discord would post past the request hooks. Blocks on each
+/// plugin with a hook, so call it off Discord's UI threads.
+#[must_use]
+pub fn rehearse_send(channel: &str, text: String) -> Option<String> {
+   #[derive(serde::Serialize)]
+   struct Draft<'a> {
+      content: &'a str,
+      nonce:   String,
+      tts:     bool,
+      flags:   u32,
+   }
+   #[derive(serde::Deserialize)]
+   struct Posted {
+      content: String,
+   }
+   let text = on_send(text, Some(channel))?;
+   let draft = serde_json::to_vec(&Draft {
+      content: &text,
+      nonce:   next_id().to_string(),
+      tts:     false,
+      flags:   0,
+   })
+   .ok()?;
+   let path = format!("/channels/{channel}/messages");
+   let posted = crate::discord::rehearse_request("POST", &path, &draft)?;
+   Some(
+      serde_json::from_slice::<Posted>(&posted)
+         .map_or(text, |posted| posted.content),
+   )
+}
+
+impl messages::HostLocalMessage for Guest {
+   fn drop(&mut self, message: Resource<LocalMessage>) -> wasmtime::Result<()> {
+      self.table.delete(message)?;
+      Ok(())
    }
 }
 

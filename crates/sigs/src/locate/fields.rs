@@ -116,6 +116,9 @@ pub struct FieldLayout {
    pub app_entities:      usize,
    /// The `Weak` inside a `WeakEntity`, what `weak_drop` takes a pointer to.
    pub weak_ptr:          usize,
+   /// The id of `FieldState`'s editor `Entity`, where it is all `text_get`
+   /// reads of the field, so a stand-in holding an id reads any editor.
+   pub editor_id:         Option<usize>,
 }
 
 /// Where a field's placeholder `Option<SharedString>` lives.
@@ -253,6 +256,7 @@ pub fn text_fields(ix: &Index<'_>) -> Found<TextFields> {
          pending_value: set_value.pending_value,
          app_entities,
          weak_ptr: single.weak_ptr,
+         editor_id: editor_id(ix, text_get),
       },
    }
    .checked(ix)
@@ -627,6 +631,56 @@ fn pick_text_get(
          .collect::<Vec<_>>();
       only(read, "FieldState text_get set_value reads").map_err(|_| err)
    })
+}
+
+/// Where `text_get(out, field, app)` reads the two halves of the editor's id,
+/// when it reads nothing else of the field before `EntityMap::get`, the call
+/// that leaves the field's register dead.
+fn editor_id(ix: &Index<'_>, text_get: usize) -> Option<usize> {
+   let field = ix.isa.slot_arg(0)?;
+   let steps = ix.func(text_get).ok()?.flat_steps();
+   let mut halves = Vec::new();
+   for step in &steps {
+      match step.op {
+         Op::Call(_) => break,
+         Op::Load {
+            base,
+            offset,
+            size: 4,
+            ..
+         } if base == field => halves.push(offset),
+         Op::LoadPair {
+            base,
+            offset,
+            size: 4,
+            ..
+         } if base == field => halves.extend([offset, offset + 4]),
+         Op::Load { base, .. }
+         | Op::LoadIndexed { base, .. }
+         | Op::LoadPair { base, .. }
+         | Op::VecLoad { base, .. }
+         | Op::Offset { base, .. }
+            if base == field =>
+         {
+            return None;
+         },
+         Op::Move { src, .. } if src == field => return None,
+         Op::Store {
+            value: Value::Reg(value),
+            ..
+         } if value == field => return None,
+         Op::StorePair { values, .. } if values.contains(&field) => return None,
+         _ => {},
+      }
+      if step.writes & 1 << field != 0 {
+         break;
+      }
+   }
+   halves.sort_unstable();
+   match halves[..] {
+      [low, high] if high == low + 4 && low % 4 == 0 => usize::try_from(low).ok(),
+      _ => None,
+   }
 }
 
 /// `(entities, EntityMap::get)` when `func` opens like `text_get(out, field,

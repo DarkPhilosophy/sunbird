@@ -1463,6 +1463,11 @@ impl Platform for Desktop {
       composer::input::insert(self, text)
    }
 
+   #[cfg(any(x86_desktop, arm64_desktop))]
+   fn composer_text(&self) -> Option<String> {
+      composer::input::text(self)
+   }
+
    fn double_taps(&self, on: bool) -> Result<(), UiRefusal> {
       double_click::set_wasm_active(on);
       Ok(())

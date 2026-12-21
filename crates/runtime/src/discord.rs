@@ -698,6 +698,26 @@ pub fn observe_request(
       path: path.split('?').next().unwrap_or(path),
       bytes: body.len(),
    });
+   hooked(method, path, body)
+}
+
+/// What `body` would go out as past the request hooks, were it one of
+/// Discord's own `method path` requests.
+///
+/// Nothing is sent, and no session is kept from it. `None` when a hook keeps
+/// it from going out. JS promises still pending leave it as the wasm hooks
+/// do, like [`Observed::now_or_pass`].
+#[must_use]
+pub fn rehearse_request(method: &str, path: &str, body: &[u8]) -> Option<Vec<u8>> {
+   match hooked(method, path, body).now_or_pass() {
+      RequestAction::Pass => Some(body.to_vec()),
+      RequestAction::Replace(body) | RequestAction::Rewrite { body, .. } => Some(body),
+      RequestAction::Drop | RequestAction::Respond { .. } => None,
+   }
+}
+
+/// Runs the `onRequest` hooks matching `method path` on `body`.
+fn hooked(method: &str, path: &str, body: &[u8]) -> Observed {
    let matched = matching_request_hooks(method, path);
    if matched.is_empty() || private_edit(path, body) {
       return Observed::Now(RequestAction::Pass);
