@@ -1666,6 +1666,12 @@ fn take_held(held: &mut Vec<HeldRequest>, session: &Weak<Session>, token: u64) -
    Some(held.remove(index))
 }
 
+/// Drops the held requests nothing waits on anymore, and their bodies with
+/// them.
+pub(crate) fn forget_ended() {
+   lock(&HELD).retain(|held| held.verdict.waiting());
+}
+
 /// Keeps the request `session` holds under `token` for `release-request`, and
 /// gives the verdict letting go of it settles. `body` is the request as the
 /// hooks before the holding one left it, `changed` when they edited it.
@@ -3891,10 +3897,15 @@ fn send_mounted(id: u64, row: Option<u32>, event: UiEvent) {
 
 #[cfg(test)]
 mod tests {
-   use std::sync::Arc;
+   use std::sync::{
+      Arc,
+      Weak,
+   };
 
    use super::{
       Draft,
+      HELD,
+      HeldRequest,
       Json,
       Lease,
       Links,
@@ -3902,9 +3913,35 @@ mod tests {
       Permissions,
       Vouched,
       button_ids,
+      lock,
       remember,
+      take_held,
       written,
    };
+   use crate::discord::{
+      Later,
+      Verdict,
+   };
+
+   #[test]
+   fn a_hold_nothing_waits_on_is_forgotten() {
+      let waits = [u64::MAX - 1, u64::MAX].map(|token| {
+         let verdict = Arc::new(Verdict::default());
+         lock(&HELD).push(HeldRequest {
+            session: Weak::new(),
+            token,
+            body: b"hi".to_vec(),
+            changed: false,
+            verdict: Arc::clone(&verdict),
+         });
+         Later::held(verdict)
+      });
+      let [ended, waiting] = waits;
+      drop(ended);
+      assert!(take_held(&mut lock(&HELD), &Weak::new(), u64::MAX - 1).is_none());
+      assert!(take_held(&mut lock(&HELD), &Weak::new(), u64::MAX).is_some());
+      drop(waiting);
+   }
 
    #[test]
    fn a_response_writer_never_edits_the_tree_an_observer_reads() {

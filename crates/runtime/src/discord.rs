@@ -375,7 +375,7 @@ impl Verdict {
       self.lock().action.take()
    }
 
-   fn waiting(&self) -> bool {
+   pub(crate) fn waiting(&self) -> bool {
       let slot = self.lock();
       !slot.settled && !slot.abandoned
    }
@@ -488,9 +488,24 @@ impl Later {
    }
 }
 
+#[cfg(test)]
+impl Later {
+   /// A request with no hooks beyond the hold `verdict` settles.
+   pub(crate) const fn held(verdict: Arc<Verdict>) -> Self {
+      Self {
+         verdict,
+         wasm: Vec::new(),
+         method: String::new(),
+         path: String::new(),
+         body: Vec::new(),
+      }
+   }
+}
+
 impl Drop for Later {
    fn drop(&mut self) {
       self.verdict.lock().abandoned = true;
+      crate::wasm::imports::forget_ended();
    }
 }
 
