@@ -820,7 +820,7 @@ mod tests {
       }
       let mut state = State::new();
       assert_eq!(state.platform_of("Bearer abc"), None);
-      assert!(state.sign_ins.is_empty());
+      assert_eq!(state.sign_ins.len(), 0);
    }
 
    #[test]
