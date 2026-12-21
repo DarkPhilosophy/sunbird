@@ -38,8 +38,8 @@ impl MenuTarget {
 }
 
 impl MenuSide {
-   /// Phones place a row at the top of the message menu or leave it above
-   /// Delete.
+   /// Phones place a row at the top of the message or channel menu or leave it
+   /// above the last group.
    pub fn on_mobile(self, row: &str) -> Result<(), UiRefusal> {
       (self == Self::Before && row == "first")
          .then_some(())
