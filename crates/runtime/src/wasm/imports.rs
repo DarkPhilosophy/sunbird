@@ -1997,30 +1997,30 @@ pub fn intercept_request_holding(
       });
       lease.end();
       if let Some((RequestVerdict::Keep, Some(token))) = verdict {
-            let verdict = Arc::new(crate::discord::Verdict::expiring_as(if changed {
-               RequestAction::Replace(current.clone())
+         let verdict = Arc::new(crate::discord::Verdict::expiring_as(if changed {
+            RequestAction::Replace(current.clone())
+         } else {
+            RequestAction::Pass
+         }));
+         let mut held = lock(&HELD);
+         held.retain(|held| !(held.plugin == session.shared.name && held.token == token));
+         if held.len() >= MAX_HELD {
+            let oldest = held.remove(0);
+            oldest.verdict.settle(if oldest.changed {
+               RequestAction::Replace(oldest.body)
             } else {
                RequestAction::Pass
-            }));
-            let mut held = lock(&HELD);
-            held.retain(|held| !(held.plugin == session.shared.name && held.token == token));
-            if held.len() >= MAX_HELD {
-               let oldest = held.remove(0);
-               oldest.verdict.settle(if oldest.changed {
-                  RequestAction::Replace(oldest.body)
-               } else {
-                  RequestAction::Pass
-               });
-            }
-            held.push(HeldRequest {
-               plugin: session.shared.name.clone(),
-               token,
-               body: current,
-               changed,
-               verdict: Arc::clone(&verdict),
             });
-            drop(held);
-            return Intercepted::Held(verdict);
+         }
+         held.push(HeldRequest {
+            plugin: session.shared.name.clone(),
+            token,
+            body: current,
+            changed,
+            verdict: Arc::clone(&verdict),
+         });
+         drop(held);
+         return Intercepted::Held(verdict);
       }
       let text = match verdict.map(|(verdict, _)| verdict) {
          Some(RequestVerdict::Drop) => return Intercepted::Now(RequestAction::Drop),
