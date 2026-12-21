@@ -200,7 +200,6 @@ impl Patches {
          .iter()
          .filter(|contribution| contribution.target == target.drawn_by() && contribution.conditional)
          .map(|contribution| (contribution.id, place.clone()))
-         .filter(|key| self.results.contains_key(key))
          .collect::<Vec<_>>();
       for key in known {
          if self.pending.insert(key.clone()) {
@@ -473,7 +472,20 @@ impl Patches {
       );
       let place = key.1.clone();
       let was = self.results.insert(key, outcome);
-      if same || (!visible && !was.as_ref().is_some_and(shows)) {
+      // The content's tint waits for the last answer about the message, so
+      // that answer draws it even when its own row stays hidden.
+      let tints = target == Target::Content
+         && !self.contributions.iter().any(|known| {
+            known.target == target && self.pending.contains(&(known.id, place.clone()))
+         })
+         && self.contributions.iter().any(|known| {
+            known.target == target
+               && matches!(
+                  self.results.get(&(known.id, place.clone())),
+                  Some(Outcome::Text(Some(rendered))) if rendered.tint.is_some()
+               )
+         });
+      if !tints && (same || (!visible && !was.as_ref().is_some_and(shows))) {
          return Vec::new();
       }
       let mut out = Vec::new();
@@ -544,5 +556,34 @@ mod tests {
       patches.evaluated(id, place, Outcome::Shown(true));
       assert!(!patches.pending.contains(&key));
       assert!(matches!(patches.results.get(&key), Some(Outcome::Shown(true))));
+   }
+
+   #[test]
+   fn an_opening_before_the_first_answer_asks_again() {
+      let id = ContributionId::next();
+      let mut patches = Patches::default();
+      patches.contributions.push(Contribution {
+         id,
+         plugin: "plugin".to_owned(),
+         target: Target::Action,
+         label: "Row".to_owned(),
+         icon: None,
+         tint: None,
+         danger: false,
+         priority: 0,
+         conditional: true,
+      });
+      let place = Place::Message("1".to_owned());
+      let key = (id, place.clone());
+
+      // The sheet opens again before the plugin said anything about the row.
+      patches.ask_again(Target::Action, &place);
+      assert!(patches.pending.contains(&key), "the first opening is asked");
+      patches.ask_again(Target::Action, &place);
+      patches.evaluated(id, place.clone(), Outcome::Shown(false));
+      assert!(patches.pending.contains(&key), "the second opening is asked");
+
+      patches.evaluated(id, place, Outcome::Shown(true));
+      assert!(!patches.pending.contains(&key));
    }
 }

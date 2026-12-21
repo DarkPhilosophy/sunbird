@@ -1162,7 +1162,15 @@ fn add_menu_action<'js>(
    plugin: &str,
    options: &Object<'js>,
 ) -> rquickjs::Result<Function<'js>> {
-   let kind = menu_target(ctx, &options.get::<_, String>("target")?)?;
+   let name = options.get::<_, String>("target")?;
+   let kind = menu_target(ctx, &name)?;
+   if !context_menu::supports(kind) {
+      // The same answer a wasm plugin gets for a menu this build left alone.
+      return Err(Exception::throw_message(
+         ctx,
+         &format!("addMenuAction: the {name} menu is not hooked in this build"),
+      ));
+   }
    add_action(ctx, plugin, options, kind, "addMenuAction")
 }
 

@@ -628,6 +628,8 @@ pub fn remove(id: ContributionId) {
    state
       .results
       .retain(|(contribution, _), _| *contribution != id);
+   // An answer on its way for it asks nothing further.
+   state.stale.retain(|(contribution, _)| *contribution != id);
    drop(state);
    queue(Job::Refresh(target));
 }
