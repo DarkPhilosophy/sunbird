@@ -1591,6 +1591,11 @@ impl discord_write::Host for Guest {
       if matches!(self.hold, HoldAsk::Closed) {
          return false;
       }
+      if let HoldAsk::Asked(before) = self.hold
+         && let Some(held) = take_held(&mut lock(&HELD), &self.session, before)
+      {
+         held.let_go();
+      }
       self.hold = HoldAsk::Asked(token);
       true
    }
@@ -2066,7 +2071,11 @@ pub fn intercept_request_holding(
                HoldAsk::Asked(token) if keeps => {
                   Hold::Kept(keep_held(&session, token, &current, changed))
                },
-               HoldAsk::Released(body) if keeps => Hold::Released(body),
+               HoldAsk::Released(body)
+                  if matches!(verdict, Ok(RequestVerdict::Keep | RequestVerdict::Replace(_))) =>
+               {
+                  Hold::Released(body)
+               },
                _ => Hold::None,
             })
          })?;
