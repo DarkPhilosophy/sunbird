@@ -1295,7 +1295,9 @@ fn install_status_menu(image: &Image<'static>, ix: &crate::located::LazyIndex<'_
       },
    };
    let detour = status_menu_detour as *const () as usize;
-   let hooked = if crate::X86_CODE {
+   // The builder is located on the Windows and Linux builds alone, which is
+   // where `sigscan check` runs its locator.
+   let hooked = if crate::X86_CODE && !cfg!(target_os = "macos") {
       // SAFETY: runs before Discord's threads, `build` is the located
       // builder, and the detour has its ABI.
       unsafe { crate::hook::<StatusMenuFn>(image, build, detour, "status menu") }

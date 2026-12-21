@@ -205,6 +205,10 @@ impl Patches {
       for key in known {
          if self.pending.insert(key.clone()) {
             queue(Job::Evaluate(key.0, key.1));
+         } else {
+            // The answer on its way is an earlier opening's, so this one is
+            // asked when it comes.
+            self.stale.insert(key);
          }
       }
    }
@@ -445,6 +449,9 @@ impl Patches {
       };
       self.busy.remove(&key);
       self.pending.remove(&key);
+      if self.stale.remove(&key) && self.pending.insert(key.clone()) {
+         queue(Job::Evaluate(key.0, key.1.clone()));
+      }
       let Some(target) = self
          .contributions
          .iter()
@@ -501,5 +508,41 @@ impl Patches {
          out.push(Op::Delete { ids: deletes });
       }
       out
+   }
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+   use crate::patches::Contribution;
+
+   #[test]
+   fn an_opening_asks_again_once_an_earlier_answer_comes() {
+      let id = ContributionId::next();
+      let mut patches = Patches::default();
+      patches.contributions.push(Contribution {
+         id,
+         plugin: "plugin".to_owned(),
+         target: Target::Action,
+         label: "Row".to_owned(),
+         icon: None,
+         tint: None,
+         danger: false,
+         priority: 0,
+         conditional: true,
+      });
+      let place = Place::Message("1".to_owned());
+      let key = (id, place.clone());
+      patches.results.insert(key.clone(), Outcome::Shown(true));
+
+      // The sheet opens, closes and opens again before the plugin answers.
+      patches.ask_again(Target::Action, &place);
+      patches.ask_again(Target::Action, &place);
+      patches.evaluated(id, place.clone(), Outcome::Shown(false));
+      assert!(patches.pending.contains(&key), "the second opening is asked");
+
+      patches.evaluated(id, place, Outcome::Shown(true));
+      assert!(!patches.pending.contains(&key));
+      assert!(matches!(patches.results.get(&key), Some(Outcome::Shown(true))));
    }
 }

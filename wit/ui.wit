@@ -513,7 +513,8 @@ interface ui {
    add-menu-action: func(tag: u32, target: menu-target, action: menu-action) -> result<action, ui-error>;
    /// A row under the statuses in the menu where you set your status (Online, Idle, Do Not
    /// Disturb, Invisible), which is the account sheet on a phone. Its callbacks are
-   /// `menu-handler`'s, with `user` and your own id.
+   /// `menu-handler`'s, with `user` and your own id. On Desktop only the x86-64 Windows and Linux
+   /// clients have it.
    add-status-action: func(tag: u32, action: menu-action) -> result<action, ui-error>;
    /// A row in the menu a right click on a GIF in the GIF picker opens. Its tag gets
    /// `gif-handler.on-gif-action`. Desktop only.
