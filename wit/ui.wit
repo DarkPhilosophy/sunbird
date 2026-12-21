@@ -632,7 +632,8 @@ interface ui {
    /// section until the result is dropped. One plugin may own it at a time; returns `refused` if
    /// already claimed. Desktop only.
    set-dm-list: func(layout: dm-list-layout) -> result<dm-list, ui-error>;
-   /// Asks `click-handler.message-clicked` on each single left click on a message. Desktop only.
+   /// Asks `click-handler.message-clicked` on each single left click on a message, which on a
+   /// phone is a tap on it.
    add-message-click: func(tag: u32) -> result<mounted, ui-error>;
    /// What `add-image-lens` starts each press with.
    record image-lens {

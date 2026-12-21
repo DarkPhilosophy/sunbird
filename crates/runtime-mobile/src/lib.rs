@@ -336,6 +336,11 @@ impl Platform for Mobile {
       Ok(())
    }
 
+   fn message_clicks(&self, on: bool) -> Result<(), UiRefusal> {
+      patches::double_tap::set_clicks(on);
+      Ok(())
+   }
+
    fn themes(&self) -> Result<Vec<ThemeInfo>, LookError> {
       if !themes::supported() {
          return Err(LookError::NotOnThisPlatform);
