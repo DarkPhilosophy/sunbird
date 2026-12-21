@@ -32,7 +32,7 @@ impl MenuTarget {
    pub const fn on_mobile(self) -> Result<(), UiRefusal> {
       match self {
          Self::Message | Self::Channel | Self::Guild => Ok(()),
-         Self::User | Self::MessageToolbar => Err(UiRefusal::NotOnThisPlatform),
+         Self::User | Self::MessageToolbar | Self::Folder => Err(UiRefusal::NotOnThisPlatform),
       }
    }
 }
@@ -58,6 +58,8 @@ impl PageControl {
          | Self::Slider
          | Self::Range
          | Self::Badge
+         | Self::ColorPicker
+         | Self::ColorSwatches
          | Self::Markup
          | Self::HoverRow
          | Self::Panes

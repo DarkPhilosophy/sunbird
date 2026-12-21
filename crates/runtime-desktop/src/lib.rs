@@ -66,6 +66,7 @@ mod gpui_theme;
 mod headers;
 mod health;
 mod holds;
+mod icon_packs;
 mod icons;
 mod idle_timeout;
 mod js;
@@ -166,6 +167,7 @@ use phoenix_runtime::{
    DiscordBuild,
    Error,
    FloatingPanelLook,
+   Gesture,
    HeldKeys,
    Here,
    Holding,
@@ -518,6 +520,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    };
 
    phoenix_runtime::set_platform(&Desktop);
+   icon_packs::load(home);
    let image = phoenix_runtime::target()?;
    located::load(&image, home);
    let ix = located::LazyIndex::new(&image);
@@ -612,7 +615,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    #[cfg(x86_desktop)]
    feature("favorite_media", || favorite_media::install(&image, &ix));
    feature("icons", || icons::install(&image, &ix));
-   feature("composer", || composer::install(&ix));
+   feature("composer", || composer::install(&image, &ix));
    feature("composer_buttons", || composer::buttons::install(&image, &ix));
    feature("gif_picker", || gif_picker::install(&image, &ix));
    feature("user_panel", || user_panel::install(&image, &ix));
@@ -1463,6 +1466,21 @@ impl Platform for Desktop {
       composer::input::insert(self, text)
    }
 
+   #[cfg(any(x86_desktop, arm64_desktop))]
+   fn composer_text(&self) -> Option<String> {
+      composer::input::text(self)
+   }
+
+   #[cfg(any(x86_desktop, target_os = "macos"))]
+   fn start_gesture(&self, message: u64, gesture: Gesture) -> Result<(), UiRefusal> {
+      double_click::pane::queue(message, gesture)
+   }
+
+   #[cfg(not(any(x86_desktop, target_os = "macos")))]
+   fn start_gesture(&self, _message: u64, _gesture: Gesture) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
    fn double_taps(&self, on: bool) -> Result<(), UiRefusal> {
       double_click::set_wasm_active(on);
       Ok(())
@@ -1561,6 +1579,14 @@ impl Platform for Desktop {
       let dir = looks::themes_dir();
       std::thread::spawn(move || gpui_theme::open_dir(&dir));
       Ok(())
+   }
+
+   fn show_folder(&self, dir: &Path) -> Result<(), UiRefusal> {
+      gpui_theme::show_dir(dir).map_err(|_| UiRefusal::Failed)
+   }
+
+   fn save_path(&self, suggested: &str) -> Result<Option<PathBuf>, UiRefusal> {
+      phoenix_ui_desktop::save_path(suggested).map_err(|_| UiRefusal::Failed)
    }
 
    fn font_families(&self) -> Result<Vec<String>, LookError> {
@@ -1664,6 +1690,7 @@ impl Platform for Desktop {
       // The start thread usually gets here before Discord's first frame, so a
       // hidden saved theme doesn't flash.
       looks::follow_theme_plugins();
+      backdrop::started();
       let Some(state) = phoenix_runtime::state() else {
          return;
       };
@@ -2040,6 +2067,8 @@ impl Platform for Desktop {
          PageControl::Radio => gpui::hosted::has_radio(),
          PageControl::Checkbox => gpui::hosted::has_checkbox(),
          PageControl::Badge => gpui::hosted::has_badge(),
+         PageControl::ColorPicker => gpui::hosted::has_color_picker() && modal::has_entities(),
+         PageControl::ColorSwatches => gpui::hosted::has_color_swatches() && modal::has_entities(),
          PageControl::Markup | PageControl::Panes => true,
          PageControl::Tabs => modal::listens(),
          PageControl::ContextMenu => modal::listens() && phoenix_ui_desktop::has_pointer(),
@@ -2162,6 +2191,7 @@ fn redecorate(decoration: Decoration, id: Option<u64>) {
    match decoration {
       Decoration::MessageContent
       | Decoration::MessageHeader
+      | Decoration::MessageMark
       | Decoration::MessageContentMarkup
       | Decoration::MessageText
       | Decoration::MessageEdits

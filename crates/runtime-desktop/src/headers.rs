@@ -553,9 +553,15 @@ fn resolver() -> &'static mpsc::Sender<u64> {
 static WITH_HEADER: LazyLock<RwLock<BoundedCache<()>>> =
    LazyLock::new(|| RwLock::new(BoundedCache::new(MAX_AUTHORS)));
 
+/// Whether a wasm plugin draws on messages where their header takes it.
+fn wasm_in_headers() -> bool {
+   phoenix_runtime::wasm_decorates(Decoration::MessageHeader)
+      || phoenix_runtime::wasm_decorates(Decoration::MessageMark)
+}
+
 /// Whether anything draws in message headers.
 fn active() -> bool {
-   HEADERS.active() || phoenix_runtime::wasm_decorates(Decoration::MessageHeader)
+   HEADERS.active() || wasm_in_headers()
 }
 
 /// Whether `message_id`'s header rendered, which takes its `message-header`
@@ -580,7 +586,7 @@ fn drawn_for_message(message_id: u64) -> Vec<RenderedAccessory> {
    } else {
       Vec::new()
    };
-   if phoenix_runtime::wasm_decorates(Decoration::MessageHeader) {
+   if wasm_in_headers() {
       if !has_header(message_id)
          && let Ok(mut seen) = WITH_HEADER.write()
       {
