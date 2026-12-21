@@ -1557,7 +1557,9 @@ impl App {
       let action = match discord::observe_request("POST", url, &[], &body) {
          discord::Observed::Now(action) => action,
          discord::Observed::Later(later) => {
-            let until = std::time::Instant::now() + Duration::from_secs(10);
+            // Longer than the runtime keeps a held request, which then goes
+            // out as it was.
+            let until = std::time::Instant::now() + Duration::from_secs(75);
             loop {
                if let Some(action) = later.poll(std::task::Waker::noop()) {
                   break action;

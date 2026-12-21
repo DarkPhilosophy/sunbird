@@ -305,6 +305,22 @@ impl Observed {
    }
 }
 
+impl Later {
+   /// The action for a request nothing can wait on: the hooks' if they
+   /// settled, else what a held request goes out as at its deadline.
+   #[must_use]
+   pub fn ended(self) -> RequestAction {
+      let js = {
+         let mut slot = self.verdict.lock();
+         let settled = slot.action.take();
+         let ended = settled.or_else(|| slot.expired.take());
+         drop(slot);
+         ended.unwrap_or(RequestAction::Pass)
+      };
+      crate::after_js_hooks(js, &self.wasm, &self.method, &self.path, &self.body)
+   }
+}
+
 #[derive(Default)]
 struct Slot {
    action:    Option<RequestAction>,

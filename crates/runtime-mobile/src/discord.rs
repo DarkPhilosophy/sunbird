@@ -285,16 +285,17 @@ fn hold(held: Held) -> Action {
       });
    if waits.is_err() {
       // Nothing can wait for the hooks, so it goes as they leave it now.
-      let action = Observed::Later(held.later).now_or_pass();
-      return acted(held.call, held.keys, &held.url, action);
+      log::warn!("discord onRequest: no thread to hold a request on, sending it now");
+      return acted(held.call, held.keys, &held.url, held.later.ended());
    }
    let _ = sender.send(held);
    Action::Drop
 }
 
 impl Held {
-   /// Waits for the hooks and passes the request to the host. Runs off the
-   /// guest's thread.
+   /// Waits for the hooks and passes the request to the host, past the hooks
+   /// on the guest's calls, which [`bridge::invoke`] does not run. Runs off
+   /// the guest's thread.
    fn send(self) {
       let action = settled(&self.later);
       let sent = match acted(self.call, self.keys, &self.url, action) {
