@@ -281,6 +281,10 @@ impl Platform for Mobile {
       patches::commands::queue_insert_composer(text)
    }
 
+   fn composer_text(&self) -> Option<String> {
+      patches::commands::composer_text()
+   }
+
    fn command_added(
       &self,
       command: &phoenix_runtime::WasmCommand,

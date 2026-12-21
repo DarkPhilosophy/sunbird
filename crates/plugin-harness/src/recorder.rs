@@ -117,6 +117,8 @@ struct State {
    copied:   Vec<String>,
    /// Text the plugins typed into the message box, oldest first.
    composed: Vec<String>,
+   /// What the user typed into the open channel's message box and has not sent.
+   draft:    String,
    /// The banners the plugins showed, as title and body.
    banners:  Vec<(String, String)>,
    /// The themes and fonts the plugins have on.
@@ -293,6 +295,7 @@ impl Recorder {
             opened:   Vec::new(),
             copied:   Vec::new(),
             composed: Vec::new(),
+            draft:    String::new(),
             banners:  Vec::new(),
             looks:    Vec::new(),
             sounds:   Vec::new(),
@@ -487,6 +490,10 @@ impl Recorder {
 
    pub fn composed(&self) -> Vec<String> {
       self.with(|state| state.composed.clone())
+   }
+
+   pub fn type_message(&self, text: &str) {
+      self.with(|state| text.clone_into(&mut state.draft));
    }
 
    /// Whether a picker or a recording has an answer waiting.
@@ -1076,6 +1083,11 @@ impl Platform for Recorder {
       record(format!("insert_composer {text:?}"));
       self.with(|state| state.composed.push(text.to_owned()));
       Ok(())
+   }
+
+   fn composer_text(&self) -> Option<String> {
+      record("composer_text".to_owned());
+      self.with(|state| state.discord.open().map(|_| state.draft.clone()))
    }
 
    fn command_added(&self, command: &WasmCommand) -> Result<(), CommandRefusal> {

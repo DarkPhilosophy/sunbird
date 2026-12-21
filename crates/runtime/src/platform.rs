@@ -967,6 +967,8 @@ pub enum MenuTarget {
    Guild,
    /// The toolbar over a hovered message, where a row is a button.
    MessageToolbar,
+   /// A server folder in the server list.
+   Folder,
    /// The menu where you set your status, on yourself.
    Status,
 }
@@ -1496,6 +1498,11 @@ pub trait Platform: Sync {
 
    fn insert_composer(&self, _text: &str) -> Result<(), UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// What the open channel's message box holds, or `None` without one to read.
+   fn composer_text(&self) -> Option<String> {
+      None
    }
 
    /// Registers a wasm plugin's slash command with the platform's `/` list.
