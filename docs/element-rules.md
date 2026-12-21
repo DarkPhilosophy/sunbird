@@ -85,6 +85,8 @@ The debug shell records the IDs of the containers Discord lays out, and DevTools
 | `width: calc(100%)` | no | |
 | `width: 12` | no | a length has a unit; `0` alone does not need one |
 | `border-width: 1dpx` | yes | a pixel at any zoom, for hairlines |
+| `app-region: drag`, `-webkit-app-region: no-drag` | yes | on a container: a press on it moves Discord's window and a double click maximizes or restores it, as on a title bar, unless the press is on a container inside it that is `no-drag`. Discord's buttons are not `no-drag` by themselves: `#channel-header Clickable > div { app-region: no-drag; }`. Windows only; read and without effect elsewhere |
+| `app-region: none` | no | |
 | `colour: #fff` | no | unknown property |
 
 Lengths are pixels at 100% zoom: `px` are written as rems, a 16th of one, which Discord's zoom scales as it scales its own sizes; `dpx` are not.

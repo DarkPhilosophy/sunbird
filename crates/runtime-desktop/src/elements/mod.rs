@@ -93,6 +93,7 @@ pub mod lens;
 mod gray;
 mod paint;
 mod path;
+mod region;
 #[cfg(all(windows, x86_desktop))]
 pub mod sharp;
 #[cfg(all(windows, target_arch = "x86_64"))]
