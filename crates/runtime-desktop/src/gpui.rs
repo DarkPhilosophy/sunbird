@@ -2301,10 +2301,12 @@ pub struct Line {
 }
 
 /// Wraps a rendered message row `RawAnyElement` in place with native GPUI
-/// accessory lines underneath and an optional tinted left accent bar.
+/// accessory lines underneath, its `marks` beside its text and an optional
+/// tinted left accent bar.
 pub fn wrap_with_accessories(
    sret: *mut RawAnyElement,
    header: &[Piece],
+   marks: &[Piece],
    message: u64,
    lines: &[Line],
    tint: Option<u32>,
@@ -2348,7 +2350,17 @@ pub fn wrap_with_accessories(
       return false;
    }
 
-   if !header.is_empty() || !lines.is_empty() {
+   // Marks show beside the text while the pointer is over the row, where a
+   // row can tell, else with the header pieces under the content.
+   let hovered = (!marks.is_empty())
+      .then(|| mark_layer(&b, marks))
+      .flatten();
+   let under = if hovered.is_some() {
+      header.to_vec()
+   } else {
+      [header, marks].concat()
+   };
+   if !under.is_empty() || !lines.is_empty() {
       let mut acc_box = b.v_stack(2.0);
       // Indent accessories under the message text column, which starts
       // 4.5rem into the row: 72px at 100% zoom and 79px at 110%, as Discord's
@@ -2359,8 +2371,8 @@ pub fn wrap_with_accessories(
          s.length(bottom, gpui_rems(0.25));
          s.length(left, gpui_rems(4.5));
       });
-      if !header.is_empty() {
-         acc_box = b.push_div(acc_box, inline_row(&b, header, 12.0));
+      if !under.is_empty() {
+         acc_box = b.push_div(acc_box, inline_row(&b, &under, 12.0));
       }
       for Line {
          text,
@@ -2387,6 +2399,9 @@ pub fn wrap_with_accessories(
       }
       outer = b.push_div(outer, acc_box);
    }
+   if let Some(layer) = hovered {
+      outer = b.push_div(outer, layer);
+   }
 
    if let Some(argb) = tint {
       // A left border would push the row's content 3px right of untinted
@@ -2403,6 +2418,48 @@ pub fn wrap_with_accessories(
 
    b.write_any(outer, sret);
    true
+}
+
+/// Where a message's marks sit in its row, in rems: the text column starts
+/// 4.5rem in, and a 1rem icon ends half a rem short of it, level with the
+/// first line of text.
+#[cfg(x86_desktop)]
+const MARK_LEFT: f32 = 3.0;
+#[cfg(x86_desktop)]
+const MARK_TOP: f32 = 0.3125;
+
+/// `marks` over the row of a message without a header, left of its text and
+/// seen only while the pointer is over the row, so they take no line. `None`
+/// where a `Div` takes no hover style.
+#[cfg(x86_desktop)]
+fn mark_layer(b: &Builder, marks: &[Piece]) -> Option<RawDiv> {
+   /// Set once a layer took no hover style, after which none is tried.
+   static BROKEN: OnceLock<()> = OnceLock::new();
+
+   if BROKEN.get().is_some() || !supports_hover_style() {
+      return None;
+   }
+   let mut layer = b.raw_div();
+   b.style_div(&mut layer, |s| {
+      s.set(s.at.position, POSITION_ABSOLUTE);
+      s.lengths(&s.at.inset, gpui_px(0.0));
+      let [top, _, _, left] = s.at.padding;
+      s.length(top, gpui_rems(MARK_TOP));
+      s.length(left, gpui_rems(MARK_LEFT));
+      s.float(s.at.opacity, 0.0);
+   });
+   if !hover_style(&mut layer, "sunbird-message-mark", |s| s.float(s.at.opacity, 1.0)) {
+      // ponytail: leaks this Div, then stops trying.
+      let _ = BROKEN.set(());
+      log::warn!("message marks: no native hover style, so they draw under the content");
+      return None;
+   }
+   Some(b.push_div(layer, inline_row(b, marks, NAME_PIECE_PX)))
+}
+
+#[cfg(not(x86_desktop))]
+const fn mark_layer(_b: &Builder, _marks: &[Piece]) -> Option<RawDiv> {
+   None
 }
 
 /// Muted accessory text, for lines without a color of their own.
