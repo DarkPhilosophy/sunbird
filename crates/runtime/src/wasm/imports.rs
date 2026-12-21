@@ -1392,6 +1392,10 @@ impl<T: Send> messages::HostWithStore<T> for HasSelf<Guest> {
 
 thread_local! {
    // Blocking send and request hooks run on the calling thread.
+   #[cfg_attr(target_os = "android", allow(
+      clippy::missing_const_for_thread_local,
+      reason = "Android Clippy flags the already const thread-local initializer"
+   ))]
    static PREVIEWING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
