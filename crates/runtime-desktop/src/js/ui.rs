@@ -23,6 +23,10 @@ use std::{
    time::Duration,
 };
 
+pub(super) use phoenix_runtime::js::messages::{
+   intercept_text,
+   send_context,
+};
 use phoenix_runtime::{
    Align,
    ButtonStyle,
@@ -933,6 +937,7 @@ fn build_menu_context<'js>(
       MenuTarget::User => ("user", "userId"),
       MenuTarget::Channel => ("channel", "channelId"),
       MenuTarget::Guild => ("guild", "guildId"),
+      MenuTarget::Folder => ("folder", "folderId"),
       // Message rows are called with `build_message_context` instead.
       MenuTarget::Message | MenuTarget::MessageToolbar => ("message", "messageId"),
    };
@@ -1145,10 +1150,13 @@ fn menu_target(ctx: &Ctx<'_>, name: &str) -> rquickjs::Result<MenuTarget> {
       "user" => Ok(MenuTarget::User),
       "channel" => Ok(MenuTarget::Channel),
       "guild" => Ok(MenuTarget::Guild),
-      _ => Err(Exception::throw_type(
-         ctx,
-         "addMenuAction target must be user, channel or guild",
-      )),
+      "folder" => Ok(MenuTarget::Folder),
+      _ => {
+         Err(Exception::throw_type(
+            ctx,
+            "addMenuAction target must be user, channel, guild or folder",
+         ))
+      },
    }
 }
 
@@ -4117,53 +4125,6 @@ pub fn intercept_send_body(
       serde_json::to_vec(&payload).map_or(RequestAction::Pass, RequestAction::Replace)
    };
    engine.map_or_else(|| run_body(None), |engine| engine.with(|ctx| run_body(Some(&ctx))))
-}
-
-/// The context `onSend` hooks and commands get for a message to `channel_id`.
-pub fn send_context<'js>(ctx: &Ctx<'js>, channel_id: &str) -> rquickjs::Result<Object<'js>> {
-   let argument = Object::new(ctx.clone())?;
-   argument.set("channelId", channel_id)?;
-   argument.set("currentUserId", Value::new_null(ctx.clone()))?;
-   // Desktop shows a wasm command's reply the same way.
-   argument.set(
-      "reply",
-      Function::new(ctx.clone(), |text: String| phoenix_runtime::toast(&text))?,
-   )?;
-   Ok(argument)
-}
-
-/// `text` after every `phoenix.messages.onSend` hook, or `None` when one
-/// cancels the send.
-pub fn intercept_text(ctx: &Ctx<'_>, channel_id: &str, text: String) -> Option<String> {
-   let interceptors = ctx.userdata::<Registry<'_>>().map_or_default(|registry| {
-      registry
-         .interceptors
-         .borrow()
-         .iter()
-         .map(|(_, plugin, function)| (plugin.clone(), function.clone()))
-         .collect::<Vec<_>>()
-   });
-   if interceptors.is_empty() {
-      return Some(text);
-   }
-   let argument = send_context(ctx, channel_id).ok()?;
-   let mut value = text;
-   for (plugin, function) in interceptors {
-      restart_budget(ctx);
-      match function
-         .call::<_, Value<'_>>((value.clone(), argument.clone()))
-         .catch(ctx)
-      {
-         Ok(result) if result.as_bool() == Some(false) => return None,
-         Ok(result) => {
-            if let Some(text) = result.as_string().and_then(|text| text.to_string().ok()) {
-               value = text;
-            }
-         },
-         Err(err) => log::error!("[{plugin}] onSend: {err}"),
-      }
-   }
-   Some(value)
 }
 
 /// Counts the handler toward the emoji unlock. Desktop has no picker presses

@@ -1669,6 +1669,7 @@ impl Platform for Desktop {
       // The start thread usually gets here before Discord's first frame, so a
       // hidden saved theme doesn't flash.
       looks::follow_theme_plugins();
+      backdrop::started();
       let Some(state) = phoenix_runtime::state() else {
          return;
       };

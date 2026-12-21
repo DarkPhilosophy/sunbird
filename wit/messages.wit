@@ -22,6 +22,8 @@ interface messages {
    /// What the open channel's message box holds and nothing has sent yet, as the user typed it.
    /// None while no message box is on screen, and where this build can't read one.
    composer-text: func() -> option<string>;
+   /// True inside a send or request hook run by sent-as. Keep one-shot state for a real send.
+   is-preview: func() -> bool;
    /// What sending `text` from the message box at `place` would post: the text past every
    /// plugin's send hook, then the message past their request hooks, the way one goes out.
    /// Nothing is sent. None when a plugin would keep it from going out, and without a channel.

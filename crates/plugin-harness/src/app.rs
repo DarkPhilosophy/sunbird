@@ -38,7 +38,6 @@ use phoenix_runtime::{
    arguments::Input,
    discord::{
       self,
-      RequestAction,
    },
    wasm::commands,
 };
@@ -1555,11 +1554,7 @@ impl App {
    fn observed(&self, url: &str, body: Vec<u8>) -> Option<Vec<u8>> {
       let action = discord::observe_request("POST", url, &[], &body).now_or_pass();
       self.session.wait().expect("the plugin settles");
-      match action {
-         RequestAction::Pass => Some(body),
-         RequestAction::Replace(body) | RequestAction::Rewrite { body, .. } => Some(body),
-         RequestAction::Drop | RequestAction::Respond { .. } => None,
-      }
+      action.outgoing(body)
    }
 
    /// Has Discord answer the client's own `read` with `answer`, and returns
@@ -2267,7 +2262,18 @@ impl App {
    /// none. Discord takes it like a change [`Self::edited`] reads.
    #[must_use]
    pub fn added(&self) -> Option<Received> {
-      self.edited()
+      while self.session.taken().is_some() {}
+      self.change(Change::Typing {
+         user:    ACCOUNT + 1,
+         channel: 1,
+      });
+      let mut last = self.session.taken()?;
+      let mut message = None;
+      while let Some(next) = self.session.taken() {
+         message = Some(last);
+         last = next;
+      }
+      serde_json::from_str(&message?).ok()
    }
 
    /// What the plugin draws at `spot` for the thing with `id`, by priority,

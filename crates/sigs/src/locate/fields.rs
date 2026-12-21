@@ -256,7 +256,7 @@ pub fn text_fields(ix: &Index<'_>) -> Found<TextFields> {
          pending_value: set_value.pending_value,
          app_entities,
          weak_ptr: single.weak_ptr,
-         editor_id: editor_id(ix, text_get),
+         editor_id: editor_id(ix, text_get, entity_map_get),
       },
    }
    .checked(ix)
@@ -636,13 +636,18 @@ fn pick_text_get(
 /// Where `text_get(out, field, app)` reads the two halves of the editor's id,
 /// when it reads nothing else of the field before `EntityMap::get`, the call
 /// that leaves the field's register dead.
-fn editor_id(ix: &Index<'_>, text_get: usize) -> Option<usize> {
+fn editor_id(ix: &Index<'_>, text_get: usize, get: usize) -> Option<usize> {
    let field = ix.isa.slot_arg(0)?;
    let steps = ix.func(text_get).ok()?.flat_steps();
    let mut halves = Vec::new();
-   for step in &steps {
+   let first = steps
+      .iter()
+      .position(|step| matches!(step.op, Op::Call(_)))?;
+   if !matches!(steps[first].op, Op::Call(target) if target == get) {
+      return None;
+   }
+   for step in &steps[..first] {
       match step.op {
-         Op::Call(_) => break,
          Op::Load {
             base,
             offset,
@@ -655,15 +660,8 @@ fn editor_id(ix: &Index<'_>, text_get: usize) -> Option<usize> {
             size: 4,
             ..
          } if base == field => halves.extend([offset, offset + 4]),
-         Op::Load { base, .. }
-         | Op::LoadIndexed { base, .. }
-         | Op::LoadPair { base, .. }
-         | Op::VecLoad { base, .. }
-         | Op::Offset { base, .. }
-            if base == field =>
-         {
-            return None;
-         },
+         op if crate::index::flow::base(op) == Some(field) => return None,
+         Op::Offset { base, .. } if base == field => return None,
          Op::Move { src, .. } if src == field => return None,
          Op::Store {
             value: Value::Reg(value),

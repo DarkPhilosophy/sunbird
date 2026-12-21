@@ -1302,13 +1302,14 @@ impl Drop for SendHook {
 
 /// A message [`crate::local`] added for a plugin, deleted as the plugin drops it.
 pub struct LocalMessage {
+   target:  Destination,
    channel: String,
    id:      String,
 }
 
 impl Drop for LocalMessage {
    fn drop(&mut self) {
-      let _ = crate::local::delete(&self.channel, &self.id);
+      let _ = crate::local::delete_for(&self.channel, &self.id, Some(self.target));
    }
 }
 
@@ -1331,7 +1332,14 @@ impl messages::Host for Guest {
       self.hook_picks(Picker::Sticker, tag)
    }
 
+   fn is_preview(&mut self) -> bool {
+      PREVIEWING.get()
+   }
+
    fn composer_text(&mut self) -> Option<String> {
+      if self.blocking {
+         return None;
+      }
       crate::platform()?.composer_text()
    }
 
@@ -1344,24 +1352,34 @@ impl messages::Host for Guest {
       let Some(channel) = place.channel.map(|id| id.to_string()) else {
          return Ok(None);
       };
+      // A composer has no source gateway event to identify a store among several.
+      let Some(front) = crate::account::current_user() else {
+         return Ok(None);
+      };
+      let target = Destination { front, store: None };
+      if !target.active() {
+         return Ok(None);
+      }
       let guild = place.guild.map(|id| id.to_string());
-      let embeds = serde_json::value::RawValue::from_string("[]".to_owned())?;
+      let embeds = RawValue::from_string("[]".to_owned())?;
       let options = crate::local::Options {
          author:   &author,
          guild_id: guild.as_deref(),
          embeds:   &embeds,
       };
-      let Some(id) = crate::local::add(&channel, &text, &options) else {
+      let Some(id) = crate::local::add_for(&channel, &text, &options, Some(target)) else {
          return Ok(None);
       };
-      Ok(Some(self.table.push(LocalMessage { channel, id })?))
+      Ok(Some(self.table.push(LocalMessage {
+         target,
+         channel,
+         id,
+      })?))
    }
 }
 
 impl<T: Send> messages::HostWithStore<T> for HasSelf<Guest> {
    async fn sent_as(accessor: &Accessor<T, Self>, place: Place, text: String) -> Option<String> {
-      // The hooks of other plugins are waited for, which a blocking hook has
-      // no time for.
       if accessor.with(|mut access| access.get().blocking) {
          return None;
       }
@@ -1372,11 +1390,23 @@ impl<T: Send> messages::HostWithStore<T> for HasSelf<Guest> {
    }
 }
 
+thread_local! {
+   // Blocking send and request hooks run on the calling thread.
+   static PREVIEWING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// What `text` sent in `channel` goes out as: past the send hooks, then as
 /// the message Discord would post past the request hooks. Blocks on each
 /// plugin with a hook, so call it off Discord's UI threads.
 #[must_use]
 pub fn rehearse_send(channel: &str, text: String) -> Option<String> {
+   PREVIEWING.set(true);
+   let result = preview_body(channel, text);
+   PREVIEWING.set(false);
+   result
+}
+
+fn preview_body(channel: &str, mut text: String) -> Option<String> {
    #[derive(serde::Serialize)]
    struct Draft<'a> {
       content: &'a str,
@@ -1388,6 +1418,9 @@ pub fn rehearse_send(channel: &str, text: String) -> Option<String> {
    struct Posted {
       content: String,
    }
+   if let Some(engine) = crate::engine() {
+      text = engine.with(|ctx| crate::js::messages::intercept_text(&ctx, channel, text))?;
+   }
    let text = on_send(text, Some(channel))?;
    let draft = serde_json::to_vec(&Draft {
       content: &text,
@@ -1397,11 +1430,8 @@ pub fn rehearse_send(channel: &str, text: String) -> Option<String> {
    })
    .ok()?;
    let path = format!("/channels/{channel}/messages");
-   let posted = crate::discord::rehearse_request("POST", &path, &draft)?;
-   Some(
-      serde_json::from_slice::<Posted>(&posted)
-         .map_or(text, |posted| posted.content),
-   )
+   let posted = crate::discord::rehearse_request(&path, draft)?;
+   Some(serde_json::from_slice::<Posted>(&posted).ok()?.content)
 }
 
 impl messages::HostLocalMessage for Guest {

@@ -1,11 +1,11 @@
-//! A button by the message box that shows what it holds as a message in the chat, on this
-//! device only, before anything is sent. The message is shown as it would go out: past the send
-//! and request hooks of the other plugins, which change it the way they change a real one.
-
-use std::cell::RefCell;
+use std::cell::{
+   Cell,
+   RefCell,
+};
 
 use exports::sunbird::plugin::ui_handler::Event;
 use sunbird::plugin::{
+   host::current_user,
    messages::{
       LocalMessage,
       composer_text,
@@ -22,6 +22,7 @@ use sunbird::plugin::{
       Component,
       Mounted,
       Node,
+      current_place,
       mount,
       toast,
    },
@@ -39,14 +40,9 @@ const GLYPH: &str = concat!(
    r##""/></svg>"##,
 );
 
-struct Held {
-   _button:  Node,
-   _mounted: Mounted,
-}
-
 thread_local! {
-   static HELD: RefCell<Option<Held>> = const { RefCell::new(None) };
-   /// The preview in the chat, which a newer one replaces as this drops.
+   static BUTTON: RefCell<Option<(Node, Mounted)>> = const { RefCell::new(None) };
+   static PRESS: Cell<u64> = const { Cell::new(0) };
    static PREVIEW: RefCell<Option<LocalMessage>> = const { RefCell::new(None) };
 }
 
@@ -56,6 +52,7 @@ struct PreviewMessage;
    grants: [messages],
    description: "Adds a button that shows how the message you are typing will look, as your other plugins would send it",
    version: "1.0.0",
+   min_sunbird: "2026.12.21.2048",
    author: "DarkPhilosophy",
 )]
 impl Plugin for PreviewMessage {
@@ -72,10 +69,7 @@ impl Plugin for PreviewMessage {
       )?;
       let mounted = mount(Slot::ComposerActions.name(), &button)
          .map_err(|err| format!("no composer button: {}", err.name()))?;
-      HELD.set(Some(Held {
-         _button:  button,
-         _mounted: mounted,
-      }));
+      BUTTON.set(Some((button, mounted)));
       Ok(())
    }
 
@@ -83,6 +77,10 @@ impl Plugin for PreviewMessage {
       if !matches!(event, Event::Press) {
          return;
       }
+      let press = PRESS.get().wrapping_add(1);
+      PRESS.set(press);
+      drop(PREVIEW.take());
+      let user = current_user();
       let Some(text) = composer_text() else {
          toast("No message box to preview");
          return;
@@ -91,10 +89,16 @@ impl Plugin for PreviewMessage {
          toast("Nothing to preview yet");
          return;
       }
-      // The earlier preview goes first, so the chat holds one.
-      drop(PREVIEW.take());
-      // What the other plugins would make of it on its way out.
-      let Some(sent) = sent_as(place, text).await else {
+      if place.channel != current_place().channel || current_user() != user {
+         return;
+      }
+      let sent = sent_as(place, text).await;
+      // Slow hooks can finish after a newer press or a channel switch.
+      if PRESS.get() != press || place.channel != current_place().channel || current_user() != user
+      {
+         return;
+      }
+      let Some(sent) = sent else {
          toast("A plugin would keep this message from being sent");
          return;
       };

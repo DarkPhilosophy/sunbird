@@ -9,7 +9,11 @@ scenario!(shows_what_the_message_box_holds, |app| {
    assert_eq!(app.toasts(), [""; 0]);
    let preview = app.added().expect("the preview is in the chat");
    assert_eq!(preview.content(), "**bold** and <@42>");
-   assert_eq!(app.composed(), [""; 0]);
+   app.type_message("second draft");
+   app.button(MountSlot::ComposerActions).press();
+   assert_eq!(app.added().unwrap().content(), "second draft");
+   assert!(app.composed().is_empty());
+   assert!(app.requests().is_empty());
 });
 
 scenario!(adds_nothing_while_the_message_box_is_empty, |app| {
@@ -27,4 +31,13 @@ scenario!(says_so_without_a_message_box, |app| {
 
    assert_eq!(app.toasts(), ["No message box to preview"]);
    assert!(app.added().is_none());
+});
+
+scenario!(avoids_an_ambiguous_account, |app| {
+   let _channel = app.dm().open();
+   app.accounts(42, true);
+   app.type_message("private draft");
+   app.button(MountSlot::ComposerActions).press();
+   assert!(app.added().is_none());
+   assert_eq!(app.toasts(), ["Could not preview here"]);
 });
