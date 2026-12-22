@@ -100,6 +100,8 @@ pub mod reactions;
 #[cfg(desktop_locators)]
 pub mod ready;
 #[cfg(desktop_locators)]
+pub mod role_colors;
+#[cfg(desktop_locators)]
 pub mod rows;
 #[cfg(desktop_locators)]
 pub mod scale_fade;
@@ -946,6 +948,70 @@ pub const LOCATORS: &[Locator] = &[
       name:     "stay after forward",
       families: DESKTOP,
       run:      |ix| forward::stay_after_forward(ix).map(|patch| format!("{patch:x?}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "mention style",
+      families: DESKTOP,
+      run:      |ix| {
+         on_profiles_target(ix, || {
+            role_colors::mention_style(ix).map(|found| format!("{found:x?}"))
+         })
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "composer mention",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.image.format == phoenix_hook::image::Format::Elf {
+            return Ok("built inside the message box on Linux".to_owned());
+         }
+         on_profiles_target(ix, || {
+            role_colors::composer_mention(ix).map(|found| format!("{found:x?}"))
+         })
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "member list role header",
+      families: DESKTOP,
+      run:      |ix| {
+         on_profiles_target(ix, || {
+            let text = header::node_text(ix, &header::message_header(ix)?)?;
+            role_colors::member_group(ix, text.color).map(|found| format!("{found:x?}"))
+         })
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "voice user name",
+      families: DESKTOP,
+      run:      |ix| {
+         on_profiles_target(ix, || {
+            role_colors::voice_name(ix).map(|found| format!("{found:x?}"))
+         })
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "reactor name",
+      families: DESKTOP,
+      run:      |ix| {
+         on_profiles_target(ix, || {
+            role_colors::reactor_name(ix).map(|found| format!("{found:x?}"))
+         })
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "poll voter name",
+      families: DESKTOP,
+      run:      |ix| {
+         on_profiles_target(ix, || {
+            role_colors::voter_name(ix).map(|found| format!("{found:x?}"))
+         })
+      },
    },
    #[cfg(desktop_locators)]
    Locator {

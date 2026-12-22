@@ -356,6 +356,38 @@ pub fn message(files: &Path, id: u64) -> Option<serde_json::Value> {
    serde_json::from_str(rows.first("v")?.text()?).ok()
 }
 
+/// The RGB of a role header or the top colored role of a server member.
+/// Run off the UI thread. DMs and uncolored roles have no result.
+#[cfg(feature = "sqlite")]
+#[must_use]
+pub fn role_color(database: &Path, guild: u64, id: u64, is_role: bool) -> Option<u32> {
+   if guild == 0 || id == 0 {
+      return None;
+   }
+   let member = if is_role { String::new() } else { format!("{guild:020}:{id:020}") };
+   let rows = sqlite(database, ROLE_COLOR, &[format!("{guild:020}"), member, id.to_string()]).ok()?;
+   let Cell::Integer(rgb) = rows.first("rgb")? else { return None };
+   u32::try_from(*rgb).ok()
+}
+
+// json_each handles roles stored either as an array or an object keyed by id.
+// The highest colored role wins. When positions tie the older role wins.
+#[cfg(feature = "sqlite")]
+const ROLE_COLOR: &str = r"
+   WITH roles AS (
+      SELECT CAST(r.value ->> '$.id' AS TEXT) AS id,
+             CAST(r.value ->> '$.position' AS INTEGER) AS position,
+             coalesce(nullif(r.value ->> '$.colors.primary_color', 0), r.value ->> '$.color') AS rgb
+      FROM guilds g, json_each(CAST(g.v AS TEXT), '$.roles') r WHERE g.k = ?1
+   )
+   SELECT rgb FROM roles
+   WHERE rgb BETWEEN 1 AND 16777215 AND
+      CASE WHEN ?2 = '' THEN id = ?3 ELSE id IN (
+         SELECT CAST(m.value AS TEXT) FROM members u, json_each(CAST(u.v AS TEXT), '$.roles') m
+         WHERE u.k = ?2
+      ) END
+   ORDER BY position DESC, length(id), id LIMIT 1";
+
 /// Runs `sql` with `args` bound to its `?`s.
 pub fn query(database: &Path, sql: &str, args: &[String]) -> Result<Rows, StoreError> {
    crate::platform()
@@ -485,6 +517,32 @@ mod tests {
       assert_eq!(database(&|user| user == 3), front);
       assert_eq!(database(&|user| user == 2), newest);
       fs::remove_dir_all(&files).unwrap();
+   }
+
+   #[cfg(feature = "sqlite")]
+   #[test]
+   fn role_colors_respect_membership_and_server() {
+      let db = std::env::temp_dir().join(format!("sunbird-roles-{}.sqlite", std::process::id()));
+      Connection::open(&db).unwrap().execute_batch(r#"
+         CREATE TABLE guilds (k TEXT PRIMARY KEY, v BLOB);
+         CREATE TABLE members (k TEXT PRIMARY KEY, v BLOB);
+         INSERT INTO guilds VALUES ('00000000000000000001', '{"roles":[
+            {"id":"10","position":2,"color":1},
+            {"id":"9","position":2,"color":2,"colors":{"primary_color":3}},
+            {"id":11,"position":3,"color":0},
+            {"id":12,"position":4,"color":4}
+         ]}'), ('00000000000000000002', '{"roles":{"9":{"id":9,"position":1,"color":5}}}');
+         INSERT INTO members VALUES
+            ('00000000000000000001:00000000000000000008','{"roles":["10","9","11"]}'),
+            ('00000000000000000002:00000000000000000008','{"roles":[9]}');
+      "#).unwrap();
+      assert_eq!(role_color(&db, 1, 8, false), Some(3));
+      assert_eq!(role_color(&db, 2, 8, false), Some(5));
+      assert_eq!(role_color(&db, 1, 12, true), Some(4));
+      assert_eq!(role_color(&db, 1, 11, true), None);
+      assert_eq!(role_color(&db, 1, 9, false), None);
+      assert_eq!(role_color(&db, 0, 8, false), None);
+      fs::remove_file(db).unwrap();
    }
 
    #[cfg(feature = "sqlite")]

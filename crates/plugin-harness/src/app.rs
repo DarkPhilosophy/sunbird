@@ -1380,6 +1380,23 @@ impl App {
       }
    }
 
+   /// The one button labeled `label` among those the plugin put on the
+   /// media in messages, if it put one.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin added more than one with that label.
+   #[must_use]
+   pub fn media_button(&self, label: &str) -> Option<MediaButton<'_>> {
+      let found = RECORDER.media_buttons(label);
+      assert!(
+         found.len() <= 1,
+         "more than one media button labeled {label} as {}",
+         self.host
+      );
+      found.first().map(|&id| MediaButton { app: self, id })
+   }
+
    /// Turns the plugin off (`false`) or on (`true`).
    ///
    /// # Panics
@@ -1464,6 +1481,23 @@ impl App {
          .into_iter()
          .map(|(id, label)| {
             UserAction {
+               app: self,
+               id,
+               label,
+            }
+         })
+         .collect()
+   }
+
+   /// Every row the plugin added to the menu on a server, in the order it
+   /// added them. Empty on a client with no such menu.
+   #[must_use]
+   pub fn server_actions(&self) -> Vec<ServerAction<'_>> {
+      RECORDER
+         .actions(MenuTarget::Guild)
+         .into_iter()
+         .map(|(id, label)| {
+            ServerAction {
                app: self,
                id,
                label,
@@ -1600,7 +1634,25 @@ impl App {
    }
 
    fn observed(&self, url: &str, body: Vec<u8>) -> Option<Vec<u8>> {
-      let action = discord::observe_request("POST", url, &[], &body).now_or_pass();
+      // Desktop holds a request a plugin asks to, until the plugin lets go.
+      let action = match discord::observe_request("POST", url, &[], &body) {
+         discord::Observed::Now(action) => action,
+         discord::Observed::Later(later) => {
+            // Longer than the runtime keeps a held request, which then goes
+            // out as it was.
+            let until = std::time::Instant::now() + Duration::from_secs(75);
+            loop {
+               if let Some(action) = later.poll(std::task::Waker::noop()) {
+                  break action;
+               }
+               assert!(
+                  std::time::Instant::now() < until,
+                  "the plugin lets go of the request"
+               );
+               thread::sleep(POLL);
+            }
+         },
+      };
       self.session.wait().expect("the plugin settles");
       action.outgoing(body)
    }
@@ -2362,13 +2414,6 @@ impl Server {
       Channel(RECORDER.discord(|discord| discord.add_channel(Some(self.0))))
    }
 
-   /// A new role in it at `position`, higher ones first, that draws names in
-   /// `color`, `0xRRGGBB` with 0 for none.
-   #[must_use]
-   pub fn role(self, position: i64, color: u32) -> Role {
-      Role(RECORDER.discord(|discord| discord.add_role(self.0, position, color)))
-   }
-
    /// `user` as a member of it, joining them first.
    pub fn member(self, user: User) -> Member {
       RECORDER.discord(|discord| discord.join(self.0, user.0));
@@ -2452,18 +2497,7 @@ pub struct Member {
    user:   u64,
 }
 
-/// A role in a server.
-#[derive(Clone, Copy)]
-pub struct Role(u64);
-
 impl Member {
-   /// Gives them `role`.
-   #[must_use]
-   pub fn with_role(self, role: Role) -> Self {
-      RECORDER.discord(|discord| discord.give_role(self.server, self.user, role.0));
-      self
-   }
-
    pub fn nickname(self, nick: &str) {
       RECORDER.discord(|discord| discord.nick(self.server, self.user, nick));
    }
@@ -2860,6 +2894,25 @@ impl Action<'_> {
    }
 }
 
+/// A button a plugin put on the media in messages.
+pub struct MediaButton<'app> {
+   app: &'app App,
+   id:  u64,
+}
+
+impl MediaButton<'_> {
+   /// Presses the button on the media of `message` and waits for the plugin
+   /// to finish with it.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin is still running ten seconds later.
+   pub fn press(&self, message: &Message) {
+      phoenix_runtime::wasm_media_press(self.id, &message.json());
+      self.app.settle();
+   }
+}
+
 /// A row a plugin added to the menu on a user.
 pub struct UserAction<'app> {
    app:   &'app App,
@@ -2908,6 +2961,33 @@ impl UserAction<'_> {
    /// Presses submenu `row` in this action's menu on `user` and waits.
    pub fn press_row(&self, row: u32, user: User) {
       phoenix_runtime::wasm_menu_press(self.id, Some(row), MenuTarget::User, user.0);
+      self.app.settle();
+   }
+}
+
+/// A row a plugin added to the menu on a server.
+pub struct ServerAction<'app> {
+   app:   &'app App,
+   id:    u64,
+   label: String,
+}
+
+impl ServerAction<'_> {
+   #[must_use]
+   pub fn label(&self) -> &str {
+      &self.label
+   }
+
+   /// Whether the row shows in the menu on `server`.
+   #[must_use]
+   pub fn shown_on(&self, server: Server) -> bool {
+      phoenix_runtime::wasm_menu_asked(self.id, MenuTarget::Guild, server.0)
+         .expect("the plugin answers whether its row shows")
+   }
+
+   /// Presses the row in the menu on `server` and waits for the plugin to finish.
+   pub fn press(&self, server: Server) {
+      phoenix_runtime::wasm_menu_press(self.id, None, MenuTarget::Guild, server.0);
       self.app.settle();
    }
 }

@@ -90,6 +90,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "character-counter"
+version = "0.1.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "clear-urls"
 version = "0.4.0"
 dependencies = [
@@ -573,13 +580,6 @@ dependencies = [
 [[package]]
 name = "reverse-image-search"
 version = "1.0.0"
-dependencies = [
- "sunbird-sdk",
-]
-
-[[package]]
-name = "role-color-everywhere"
-version = "0.1.0"
 dependencies = [
  "sunbird-sdk",
 ]

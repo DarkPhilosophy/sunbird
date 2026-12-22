@@ -1,5 +1,6 @@
-//! `ui.add-message-action` and `ui.choose`: wasm plugins' rows in the
-//! message long-press menu, and pickers.
+//! `ui.add-message-action`, `ui.add-media-action` and `ui.choose`: wasm
+//! plugins' rows in the message long-press menu, buttons on media, and
+//! pickers.
 
 use std::sync::{
    Arc,
@@ -34,6 +35,7 @@ use crate::{
    TapModifiers,
    WasmAction,
    WasmGifAction,
+   WasmMediaAction,
    wasm::{
       Guest,
       bindings::{
@@ -128,6 +130,27 @@ impl Drop for GifAction {
 
 impl ui::HostGifAction for Guest {
    fn drop(&mut self, action: Resource<GifAction>) -> wasmtime::Result<()> {
+      self.table.delete(action)?;
+      Ok(())
+   }
+}
+
+static MEDIA_REGISTRATIONS: Mutex<Vec<Registration>> = Mutex::new(Vec::new());
+
+/// A plugin's button on media in messages, which it takes down when dropped.
+pub struct MediaAction(WasmMediaAction);
+
+impl Drop for MediaAction {
+   fn drop(&mut self) {
+      lock(&MEDIA_REGISTRATIONS).retain(|registration| registration.id != self.0.id);
+      if let Some(platform) = crate::platform() {
+         platform.media_action_removed(&self.0);
+      }
+   }
+}
+
+impl ui::HostMediaAction for Guest {
+   fn drop(&mut self, action: Resource<MediaAction>) -> wasmtime::Result<()> {
       self.table.delete(action)?;
       Ok(())
    }
@@ -257,6 +280,29 @@ impl Guest {
          .map_err(|_| ui::UiError::Failed)
    }
 
+   pub(crate) fn add_media_action(
+      &mut self,
+      tag: u32,
+      row: ui::Choice,
+   ) -> Result<Resource<MediaAction>, ui::UiError> {
+      let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
+      let action = WasmMediaAction {
+         id:     next_id(),
+         plugin: self.plugin.name.clone(),
+         row:    self.choice(row)?,
+      };
+      platform.media_action_added(&action).map_err(refusal)?;
+      lock(&MEDIA_REGISTRATIONS).push(Registration {
+         id:      action.id,
+         session: self.session.clone(),
+         tag,
+      });
+      self
+         .table
+         .push(MediaAction(action))
+         .map_err(|_| ui::UiError::Failed)
+   }
+
    pub(crate) fn choices(&self, options: Vec<ui::Choice>) -> Result<Vec<ChoiceSpec>, ui::UiError> {
       options
          .into_iter()
@@ -327,7 +373,12 @@ impl<T: Send> ui::HostWithStore<T> for HasSelf<Guest> {
 
 /// The session and `tag` of action `id`.
 fn registered(id: u64) -> Option<(Arc<Session>, u32)> {
-   lock(&REGISTRATIONS)
+   registered_in(&REGISTRATIONS, id)
+}
+
+/// The session and `tag` of registration `id` in `registry`.
+fn registered_in(registry: &Mutex<Vec<Registration>>, id: u64) -> Option<(Arc<Session>, u32)> {
+   lock(registry)
       .iter()
       .find(|registration| registration.id == id)
       .and_then(|registration| Some((registration.session.upgrade()?, registration.tag)))
@@ -726,9 +777,20 @@ pub fn menu_press(id: u64, child: Option<u32>, target: MenuTarget, on: u64) {
 }
 
 pub fn press(id: u64, child: Option<u32>, message: &str) {
-   let Some((session, tag)) = registered(id) else {
-      return;
-   };
+   if let Some((session, tag)) = registered(id) {
+      run_message_action(&session, tag, child, message);
+   }
+}
+
+/// Runs media button `id` on `message`, through the plugin's message action
+/// handler.
+pub fn media_press(id: u64, message: &str) {
+   if let Some((session, tag)) = registered_in(&MEDIA_REGISTRATIONS, id) {
+      run_message_action(&session, tag, None, message);
+   }
+}
+
+fn run_message_action(session: &Arc<Session>, tag: u32, child: Option<u32>, message: &str) {
    let lease = lease_of(message);
    session.run(Box::new(move |accessor, instance| {
       Box::pin(async move {
