@@ -702,6 +702,7 @@ fn add_contribution<'js>(
       | Target::Action
       | Target::ActionTop
       | Target::ChannelAction
+      | Target::ChannelActionTop
       | Target::ServerAction
       | Target::GifPicker
       | Target::Status => (label.is_some(), "label and onPress"),

@@ -301,7 +301,8 @@ names! {
 names! {
    /// Discord's own rows in its context menus, which `ui.action.place` puts a row next to.
    MenuRow {
-      /// Whichever row the message menu starts with, which phones take a row `before`.
+      /// Whichever row the message menu, or on phones a channel's, starts with. Phones take a row
+      /// only `before` it.
       First = "first",
       /// Mark As Read, on people, channels and group DMs.
       MarkRead = "mark-read",

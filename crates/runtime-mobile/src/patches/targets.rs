@@ -52,8 +52,10 @@ pub enum Target {
    Action,
    /// The first rows of the message long-press menu.
    ActionTop,
-   /// The menu a held channel opens, above its last group.
+   /// The menu a held channel or DM opens, above its last group.
    ChannelAction,
+   /// The top of the same menu.
+   ChannelActionTop,
    /// A server's menu, above its last group.
    ServerAction,
    /// The end of a profile's main tab.
@@ -77,7 +79,7 @@ pub enum Target {
 }
 
 impl Target {
-   pub const ALL: [Self; 17] = [
+   pub const ALL: [Self; 18] = [
       Self::Header,
       Self::Composer,
       Self::Content,
@@ -86,6 +88,7 @@ impl Target {
       Self::Action,
       Self::ActionTop,
       Self::ChannelAction,
+      Self::ChannelActionTop,
       Self::ServerAction,
       Self::Profile,
       Self::ProfileName,
@@ -120,7 +123,7 @@ impl Target {
          },
          Self::Action | Self::ActionTop => aid == aids::MESSAGE_ACTIONS,
          // Discord names nothing in this menu, so its sheet is the anchor.
-         Self::ChannelAction => aid.is_empty(),
+         Self::ChannelAction | Self::ChannelActionTop => aid.is_empty(),
          Self::ServerAction => aid == aids::SERVER_MENU_BUTTON,
          Self::Profile | Self::ProfileName | Self::Tab | Self::TabPage => {
             aid == aids::PROFILE_TAB_PAGES
@@ -181,7 +184,7 @@ impl Target {
                place:  seen.menu_on.clone().unwrap_or(Place::Screen),
             })
          },
-         Self::ChannelAction | Self::ServerAction => {
+         Self::ChannelAction | Self::ChannelActionTop | Self::ServerAction => {
             self.place_in_menu(mirror, id, seen.menu_on.clone()?)
          },
          Self::Profile => {
@@ -235,17 +238,20 @@ impl Target {
    }
 
    /// Where rows go in the menu on `place`, above its last group, which holds
-   /// Leave Server in servers that are not yours.
+   /// Leave Server in servers that are not yours, or at its top.
    fn place_in_menu(self, mirror: &Mirror, id: i32, place: Place) -> Option<Placement> {
       let groups = match (self, &place) {
-         (Self::ChannelAction, Place::Channel(_)) => channel_groups(mirror, id)?,
+         (Self::ChannelAction | Self::ChannelActionTop, Place::Channel(_)) => {
+            channel_groups(mirror, id)?
+         },
          (Self::ServerAction, Place::Guild(_)) => server_groups(mirror, id)?,
          _ => return None,
       };
-      let last = *mirror.kids(groups).last()?;
+      let (first, last) = (*mirror.kids(groups).first()?, *mirror.kids(groups).last()?);
+      let top = self == Self::ChannelActionTop;
       mirror.has_kids(last).then_some(Placement {
          parent: groups,
-         before: Some(last),
+         before: Some(if top { first } else { last }),
          place,
       })
    }
@@ -253,7 +259,10 @@ impl Target {
    /// Whether this target is a menu's rows, whose `visible` is asked each time
    /// one opens.
    pub const fn menu(self) -> bool {
-      matches!(self, Self::ChannelAction | Self::ServerAction)
+      matches!(
+         self,
+         Self::ChannelAction | Self::ChannelActionTop | Self::ServerAction
+      )
    }
 
    /// Whether drawing this target needs a plugin's `render` or `visible`.
@@ -721,7 +730,7 @@ impl Templates {
                .collect()
          },
          Target::Mark => marks(contributions, outcome),
-         Target::Action | Target::ChannelAction | Target::Status => {
+         Target::Action | Target::ChannelAction | Target::ChannelActionTop | Target::Status => {
             self.group(Self::action_rows(contributions, place, outcome))
          },
          Target::ServerAction => {
@@ -1249,6 +1258,11 @@ mod tests {
             .place(&mirror, 23, aid, &channel)
             .is_none()
       );
+
+      let placed = Target::ChannelActionTop
+         .place(&mirror, 10, "", &channel)
+         .unwrap();
+      assert_eq!((placed.parent, placed.before), (15, Some(16)));
    }
 
    fn create(id: i32, kind: ViewKind, aid: Option<&str>) -> Op {
