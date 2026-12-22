@@ -149,7 +149,11 @@ static UNREADABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 
 /// The saved config, or the defaults when there is none yet.
 pub fn load() -> LauncherConfig {
-   *CURRENT
+   snapshot(&CURRENT)
+}
+
+fn snapshot(current: &Mutex<Option<LauncherConfig>>) -> LauncherConfig {
+   *current
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
       .get_or_insert_with(load_from_disk)
@@ -178,13 +182,13 @@ pub fn update(change: impl FnOnce(&mut LauncherConfig)) {
 /// Writes the current config and updates the OS login entry to match it.
 fn save() -> Result<(), String> {
    let _writing = SAVE.lock().unwrap_or_else(PoisonError::into_inner);
-   let config = write()?;
+   let config = load();
+   write(config)?;
    phoenix_ui_desktop::set_autostart(config.autostart()).map_err(|err| err.to_string())
 }
 
-/// Writes the current config and returns it. Callers hold [`SAVE`].
-fn write() -> Result<LauncherConfig, String> {
-   let config = load();
+/// Writes a snapshot. Callers hold [`SAVE`].
+fn write(config: LauncherConfig) -> Result<(), String> {
    if UNREADABLE.load(std::sync::atomic::Ordering::Relaxed) {
       return Err("launcher.conf could not be read, leaving it untouched".to_owned());
    }
@@ -194,17 +198,30 @@ fn write() -> Result<LauncherConfig, String> {
    let tmp = path.with_extension("conf.tmp");
    std::fs::write(&tmp, config.render())
       .and_then(|()| std::fs::rename(&tmp, &path))
-      .map_err(|err| format!("{}: {err}", path.display()))?;
-   Ok(config)
+      .map_err(|err| format!("{}: {err}", path.display()))
 }
 
-/// Saves `channel` as the one the launcher starts from next, keeping the
-/// old one when it can't be saved. Blocks on the file and login entry.
+/// A login entry failure after the file changed would make the updater
+/// discard the staged Discord build even though its channel was saved.
 pub fn save_channel(channel: Channel) -> Result<(), String> {
-   let before = load().channel;
-   update(|config| config.channel = channel);
-   save().inspect_err(|_| update(|config| config.channel = before))?;
+   let _writing = SAVE.lock().unwrap_or_else(PoisonError::into_inner);
+   persist_channel(&CURRENT, channel, write)?;
    log::info!("update channel: {} from the next start", channel.name());
+   Ok(())
+}
+
+fn persist_channel(
+   current: &Mutex<Option<LauncherConfig>>,
+   channel: Channel,
+   persist: impl FnOnce(LauncherConfig) -> Result<(), String>,
+) -> Result<(), String> {
+   let mut next = snapshot(current);
+   next.channel = channel;
+   persist(next)?;
+   // Keep edits the settings page made while the file was being written.
+   let mut current = current.lock().unwrap_or_else(PoisonError::into_inner);
+   current.get_or_insert(next).channel = channel;
+   drop(current);
    Ok(())
 }
 
@@ -218,7 +235,7 @@ pub fn save_or_report() {
 pub fn save_switch_or_report() {
    let written = {
       let _writing = SAVE.lock().unwrap_or_else(PoisonError::into_inner);
-      write().map(drop)
+      write(load())
    };
    report(written);
 }
@@ -235,7 +252,36 @@ mod tests {
    use super::{
       Channel,
       LauncherConfig,
+      Mutex,
+      persist_channel,
+      snapshot,
    };
+
+   #[test]
+   fn channel_is_published_only_after_the_file_write_succeeds() {
+      let before = LauncherConfig::default();
+      let current = Mutex::new(Some(before));
+      let change = Channel::Prerelease;
+      let failed = persist_channel(&current, change, |next| {
+         assert_eq!(next.channel, change);
+         assert_eq!(snapshot(&current), before);
+         Err("write failed".to_owned())
+      });
+      assert!(failed.is_err());
+      assert_eq!(snapshot(&current), before);
+
+      persist_channel(&current, change, |next| {
+         assert_eq!(next.channel, change);
+         current.lock().unwrap().as_mut().unwrap().tray_icon = false;
+         Ok(())
+      })
+      .unwrap();
+      assert_eq!(snapshot(&current), LauncherConfig {
+         channel: change,
+         tray_icon: false,
+         ..before
+      });
+   }
 
    #[test]
    fn missing_file_means_defaults() {
