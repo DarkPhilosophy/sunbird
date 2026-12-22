@@ -312,7 +312,7 @@ impl Target {
 }
 
 /// One slot per [`MenuTarget`].
-const KINDS: usize = 7;
+const KINDS: usize = 8;
 
 const fn slot(kind: MenuTarget) -> usize {
    match kind {
@@ -2784,6 +2784,23 @@ mod tests {
       }
       assert_eq!(table.map.get(&token).copied(), Some(row));
       assert!(table.order.len() <= MAX_PENDING_CLICKS);
+   }
+
+   #[test]
+   fn every_menu_has_a_slot_of_its_own() {
+      let menus = [
+         MenuTarget::Message,
+         MenuTarget::User,
+         MenuTarget::Channel,
+         MenuTarget::Guild,
+         MenuTarget::MessageToolbar,
+         MenuTarget::Folder,
+         MenuTarget::Status,
+         MenuTarget::Attach,
+      ];
+      let mut slots = menus.map(slot);
+      slots.sort_unstable();
+      assert_eq!(slots, std::array::from_fn::<_, KINDS, _>(|at| at));
    }
 
    #[test]

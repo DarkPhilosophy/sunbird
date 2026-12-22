@@ -838,10 +838,12 @@ impl Platform for Recorder {
       );
 
       self.asked(line, |host| {
-         if host.desktop() {
-            Ok(())
-         } else {
+         if !host.desktop() {
             action.target.on_mobile()
+         } else if action.target == MenuTarget::Attach && matches!(host, Host::Macos) {
+            Err(UiRefusal::NotFoundInThisBuild)
+         } else {
+            Ok(())
          }
       })?;
 
@@ -883,7 +885,10 @@ impl Platform for Recorder {
    fn unmount(&self, id: u64) {
       record(format!("unmount {id:?}"));
       self.free(&format!("button {id}"));
-      self.with(|state| state.icons.retain(|(held, ..)| *held != id));
+      self.with(|state| {
+         state.icons.retain(|(held, ..)| *held != id);
+         state.buttons.retain(|(.., held)| *held != id);
+      });
    }
 
    fn remove_shortcut(&self, id: u64) {

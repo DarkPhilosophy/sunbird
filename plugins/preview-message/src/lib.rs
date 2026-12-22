@@ -118,7 +118,8 @@ fn show(shown: Shown) -> Result<(), String> {
       && add_attach_action(0, &MenuAction {
          row:         Row {
             label:  "Preview message".to_owned(),
-            icon:   Some(Icon::Svg(GLYPH.to_owned())),
+            // Menus draw Discord's own icons only.
+            icon:   Some(Icon::Mana("Eye".to_owned())),
             danger: false,
          },
          priority:    0,

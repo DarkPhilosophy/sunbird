@@ -46,21 +46,21 @@ scenario!(avoids_an_ambiguous_account, |app| {
 });
 
 scenario!(shows_where_the_setting_says, |app| {
-   let _channel = app.dm().open();
+   let channel = app.dm().open();
    app.type_message("from the menu");
    assert!(app.attach_actions().is_empty());
 
    app.setting("shown").pick("menu");
    if !matches!(app.host(), Host::Linux | Host::Windows) {
       assert!(app.attach_actions().is_empty());
-      assert_eq!(app.buttons(), ["Preview message"], "it stays in the chat bar");
+      assert!(app.has_button(MountSlot::ComposerActions), "it stays in the chat bar");
       return;
    }
-   assert!(app.buttons().is_empty());
-   app.attach_actions()[0].press(500);
+   assert!(!app.has_button(MountSlot::ComposerActions));
+   app.attach_actions()[0].press(channel);
    assert_eq!(app.added().unwrap().content(), "from the menu");
 
    app.setting("shown").pick("both");
    assert_eq!(app.attach_actions().len(), 1);
-   assert_eq!(app.buttons(), ["Preview message"]);
+   assert!(app.has_button(MountSlot::ComposerActions));
 });
