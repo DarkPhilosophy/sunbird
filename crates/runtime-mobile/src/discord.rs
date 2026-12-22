@@ -86,6 +86,7 @@ use crate::{
       self,
       Action,
    },
+   history,
    host::{
       Event,
       Field,
@@ -219,13 +220,16 @@ pub fn intercept_call(frame: &[u8]) -> Action {
    let (method, url) = (method.to_owned(), url.to_owned());
    observe_call(&call, keys, &method, &url);
    let headers = headers(&call.args, keys.headers);
+   // Before the hooks, which can hold the request past an account switch.
+   let asker = history::asker(&method, &url);
    match observe_request(&method, &url, &headers, &call.body) {
-      Observed::Now(action) => acted(call, keys, &url, action),
+      Observed::Now(action) => acted(call, keys, asker, &url, action),
       Observed::Later(later) => {
          hold(Held {
             frame: frame.to_vec(),
             call,
             keys,
+            asker,
             url,
             later,
          })
@@ -235,22 +239,42 @@ pub fn intercept_call(frame: &[u8]) -> Action {
 
 /// What becomes of the frame `call` was read from for the hooks' `action`
 /// on it.
-fn acted(mut call: HostCall, keys: Numbers, url: &str, action: RequestAction) -> Action {
+fn acted(
+   mut call: HostCall,
+   keys: Numbers,
+   asker: Option<history::Asker>,
+   url: &str,
+   action: RequestAction,
+) -> Action {
+   let id = call.args.field(keys.id).and_then(Value::as_i32);
+   let method = call.args.field(keys.method).and_then(Value::as_str).map(str::to_owned);
+   // Noted as it leaves, since a hook can drop it or send it elsewhere.
+   let goes_to = |url: &str| {
+      if let (Some(id), Some(method), Some(asker)) = (id, &method, asker) {
+         history::asked(id, asker, method, url);
+      }
+   };
    match action {
-      RequestAction::Pass => Action::Pass,
+      RequestAction::Pass => {
+         goes_to(url);
+         Action::Pass
+      },
       RequestAction::Drop => Action::Drop,
       RequestAction::Respond { .. } => {
          log::warn!("discord onRequest: mobile can't answer a request, dropping it");
          Action::Drop
       },
       RequestAction::Replace(body) => {
+         goes_to(url);
          replace_body(&mut call, keys, body);
          Action::Replace(call.encode())
       },
       RequestAction::Rewrite { path, body } => {
          let Some(target) = rewritten_url(url, &path) else {
+            goes_to(url);
             return Action::Pass;
          };
+         goes_to(&target);
          if let Value::Obj(fields) = &mut call.args {
             for (key, value) in fields.iter_mut() {
                if *key == keys.url {
@@ -266,11 +290,13 @@ fn acted(mut call: HostCall, keys: Numbers, url: &str, action: RequestAction) ->
 
 /// A request its hooks hold back, and what it takes to send it.
 struct Held {
-   frame: Vec<u8>,
-   call:  HostCall,
-   keys:  Numbers,
-   url:   String,
-   later: Later,
+   frame:   Vec<u8>,
+   call:    HostCall,
+   keys:    Numbers,
+   /// Who asks for a page of history with it, if it may leave as one.
+   asker:   Option<history::Asker>,
+   url:     String,
+   later:   Later,
 }
 
 /// How long a held request waits at most, longer than the hooks may take to
@@ -323,7 +349,13 @@ impl Drop for Place {
 fn hold(held: Held) -> Action {
    let Some(place) = Place::take(&WAITING, MOST_WAITING) else {
       log::warn!("discord onRequest: too many requests held, sending one now");
-      return acted(held.call, held.keys, &held.url, held.later.ended());
+      return acted(
+         held.call,
+         held.keys,
+         held.asker,
+         &held.url,
+         held.later.ended(),
+      );
    };
    let (sender, receiver) = mpsc::channel::<Held>();
    let waits = thread::Builder::new()
@@ -336,7 +368,13 @@ fn hold(held: Held) -> Action {
    if waits.is_err() {
       // Nothing can wait for the hooks, so it goes as they leave it now.
       log::warn!("discord onRequest: no thread to hold a request on, sending it now");
-      return acted(held.call, held.keys, &held.url, held.later.ended());
+      return acted(
+         held.call,
+         held.keys,
+         held.asker,
+         &held.url,
+         held.later.ended(),
+      );
    }
    let _ = sender.send(held);
    Action::Drop
@@ -349,7 +387,7 @@ impl Held {
    fn send(self, place: &Arc<Place>) {
       let action = settled(&self.later, place);
       place.leave();
-      let sent = match acted(self.call, self.keys, &self.url, action) {
+      let sent = match acted(self.call, self.keys, self.asker, &self.url, action) {
          Action::Pass => bridge::invoke(&self.frame),
          Action::Replace(frame) => bridge::invoke(&frame),
          Action::Drop => return,
@@ -450,6 +488,7 @@ pub fn filter(bytes: &[u8]) -> Action {
       .is_some_and(|authorizing| authorizing.call.is_some());
    if !watching
       && !responses_pending()
+      && !history::waiting()
       && PENDING
          .lock()
          .unwrap_or_else(PoisonError::into_inner)
@@ -477,6 +516,7 @@ pub fn filter(bytes: &[u8]) -> Action {
                return Some((item.offset, Some(new)));
             }
             if let Some(in_flight) = take_response(key(id)) {
+               history::arrived(id);
                let status = args
                   .field(keys.status)
                   .and_then(Value::as_i32)
@@ -484,10 +524,11 @@ pub fn filter(bytes: &[u8]) -> Action {
                let owned_frame = frame.to_vec();
                let owned_body = body.to_vec();
                std::thread::spawn(move || {
-                  redispatch(in_flight, status, owned_frame, owned_body);
+                  redispatch(id, in_flight, status, owned_frame, owned_body);
                });
                return Some((item.offset, None));
             }
+            history::answered(id, body);
             return None;
          }
          let waiter = PENDING
@@ -522,10 +563,12 @@ pub fn filter(bytes: &[u8]) -> Action {
 
 /// Runs matched `phoenix.discord.onResponse` hooks off the `wasm-guest` thread,
 /// then re-dispatches the `@http` frame with the body they return.
-fn redispatch(in_flight: InFlight, status: i32, frame: Vec<u8>, body: Vec<u8>) {
+fn redispatch(id: i32, in_flight: InFlight, status: i32, frame: Vec<u8>, body: Vec<u8>) {
    let head = frame.len().saturating_sub(body.len());
    // The status stays whatever the host frame says: mobile rewrites bodies only.
    let (_, body) = run_response_hooks(in_flight, status, body);
+   // As Phoenix gets it, past what the hooks took out.
+   history::answered(id, &body);
    let mut out = frame;
    out.truncate(head);
    out.extend_from_slice(&body);

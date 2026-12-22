@@ -707,6 +707,11 @@ pub fn open_guild() -> Option<String> {
 /// `ctx` for a press: the open channel, and the message when there is one.
 /// It reads Phoenix's cache, so it runs on the worker.
 pub fn press_context(place: &Place) -> UiContext {
+   #[derive(serde::Deserialize)]
+   struct Fetched {
+      channel_id: String,
+   }
+
    let database =
       phoenix_runtime::state().and_then(|state| store::database(&state.files_dir()).ok());
    let rows = |sql: &str, args: &[String]| {
@@ -722,7 +727,18 @@ pub fn press_context(place: &Place) -> UiContext {
       let text = |column| found.as_ref()?.first(column)?.text();
       let channel =
          text("k").and_then(|key| Some(key.split(':').next()?.trim_start_matches('0').to_owned()));
-      (channel, text("v").map(str::to_owned))
+      let stored = (channel, text("v").map(str::to_owned));
+      if stored.1.is_some() {
+         return stored;
+      }
+      // One the user scrolled up to, which the cache does not store.
+      let Some(fetched) = id.parse().ok().and_then(crate::history::message) else {
+         return stored;
+      };
+      let channel = serde_json::from_str::<Fetched>(&fetched)
+         .ok()
+         .map(|message| message.channel_id);
+      (channel, Some(fetched.to_string()))
    };
 
    // The list keeps no id on some rows; keys sort like ids, all padded to 20.
