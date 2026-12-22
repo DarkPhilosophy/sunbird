@@ -608,27 +608,55 @@ scenario!(shows_an_edit_that_goes_out_as_the_same_text, |app| {
    assert_eq!(given(app), [(951, "buenas".to_owned())]);
 });
 
+/// Edits your message 951 to `typed`, which goes out as `sent`.
+fn edit_as(app: &App, typed: &str, sent: &'static str) {
+   google(app, sent, "es");
+   let edit = app.patch(951, &Draft::new(typed)).expect("the edit goes out");
+   assert_eq!(edit.content(), sent);
+}
+
+/// Delivers the update of your message 951 to `sent`, and returns the texts
+/// the plugin then gives messages.
+fn update_to(app: &App, sent: &str) -> Vec<(u64, String)> {
+   app.gateway(
+      Event::MessageUpdate,
+      &Message::new(951).by(app.me()).saying(sent),
+   );
+   given(app)
+}
+
 scenario!(shows_each_of_two_quick_edits_as_you_typed_it, |app| {
    app.setting("translateSent").switch(true);
-   let update = |text| {
-      app.gateway(
-         Event::MessageUpdate,
-         &Message::new(951).by(app.me()).saying(text),
-      );
-      given(app)
-   };
-   google(app, "Hello", "es");
-   app.patch(951, &Draft::new("hola")).expect("the edit goes out");
-   google(app, "Bye", "es");
-   app.patch(951, &Draft::new("adios")).expect("the edit goes out");
+   edit_as(app, "hola", "Hello");
+   edit_as(app, "adios", "Bye");
 
-   assert_eq!(update("Hello"), [(951, "hola".to_owned())]);
-   assert_eq!(update("Bye"), [(951, "adios".to_owned())]);
+   assert_eq!(update_to(app, "Hello"), [(951, "hola".to_owned())]);
+   assert_eq!(update_to(app, "Bye"), [(951, "adios".to_owned())]);
 
    // Neither edit answers to a later update, so what you switched to stays.
    switch_version(app, 951, &Message::new(951).by(app.me()).saying("Bye"));
    assert_eq!(given(app), [(951, "Bye".to_owned())]);
-   assert_eq!(update("Bye"), []);
+   assert_eq!(update_to(app, "Bye"), []);
+});
+
+scenario!(shows_quick_edits_that_go_out_as_the_same_text_in_order, |app| {
+   app.setting("translateSent").switch(true);
+   edit_as(app, "hola", "Hello");
+   edit_as(app, "buenas", "Hello");
+
+   assert_eq!(update_to(app, "Hello"), [(951, "hola".to_owned())]);
+   assert_eq!(update_to(app, "Hello"), [(951, "buenas".to_owned())]);
+});
+
+scenario!(shows_a_quick_edit_back_to_an_earlier_text_in_order, |app| {
+   app.setting("translateSent").switch(true);
+   edit_as(app, "hola", "Hello");
+   edit_as(app, "adios", "Bye");
+   edit_as(app, "buenas", "Hello");
+
+   assert_eq!(update_to(app, "Hello"), [(951, "hola".to_owned())]);
+   assert_eq!(update_to(app, "Bye"), [(951, "adios".to_owned())]);
+   assert_eq!(update_to(app, "Hello"), [(951, "buenas".to_owned())]);
 });
 
 scenario!(tells_messages_sent_as_the_same_text_apart, |app| {

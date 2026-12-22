@@ -1380,26 +1380,30 @@ fn sent_as(message: &Message, content: &str, edited: bool) -> Option<(String, St
    let nonce = message.nonce();
    let edit_of = if edited { message.id() } else { None };
    SENT.with_borrow_mut(|list| {
-      let entries = || {
-         list
-            .iter()
-            .enumerate()
-            .rev()
-            .filter(|(_, entry)| entry.message == edit_of)
-      };
-      let (found, entry) = entries()
+      let mut entries = list
+         .iter()
+         .enumerate()
+         .filter(|(_, entry)| entry.message == edit_of)
+         .collect::<Vec<_>>();
+      // The updates of a message come in the order its edits went out. Of new
+      // messages, the newest is the likeliest.
+      if !edited {
+         entries.reverse();
+      }
+      let (found, entry) = *entries
+         .iter()
          .find(|(_, entry)| nonce.is_some() && entry.nonce == nonce)
          .or_else(|| {
             // Two messages can go out as the same text, and someone else can
             // say it too: it only tells where no nonce does.
-            entries().find(|(_, entry)| {
+            entries.iter().find(|(_, entry)| {
                !other && (nonce.is_none() || entry.nonce.is_none()) && entry.sent == content.trim()
             })
          })?;
       let sent = (entry.typed.clone(), entry.label.clone(), entry.into.clone());
       if edited {
-         // This edit replaced the ones before it. One after it still waits
-         // for its own update.
+         // This edit replaced the ones before it, any Discord refused among
+         // them. One after it still waits for its own update.
          let mut at = 0;
          list.retain(|entry| {
             at += 1;
