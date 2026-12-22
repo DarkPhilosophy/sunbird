@@ -36,6 +36,18 @@ pub(super) const SERVER_INVITE: &str = "https://discord.gg/HuJbSbZctZ";
 pub(super) fn render_tab(b: &Builder, mut root: RawDiv) -> RawDiv {
    root = heading(b, root, "Developer");
    root = b.push_div(root, developer_card(b));
+   if crate::composer::room::supported() {
+      root = heading(b, root, "Chat");
+      let card = b.card(12.0, 16.0, 8.0, 0.20);
+      let switch = b.switch_row(
+         "sunbird-wide-composer",
+         "Expand long drafts",
+         Some("Use the full width below plugin buttons when your message wraps."),
+         crate::config::load().wide_composer,
+         Action::SetWideComposer,
+      );
+      root = b.push_div(root, b.push_div(card, switch));
+   }
    root = heading(b, root, "Startup");
    root = b.push_div(root, startup_card(b));
    root = heading(b, root, "Appearance");

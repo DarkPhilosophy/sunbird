@@ -679,6 +679,7 @@ enum Action {
    ToggleDeveloperMode,
    SetStartupSetting(fn(&mut crate::config::LauncherConfig, bool)),
    SetTrayIcon,
+   SetWideComposer,
    SetThemeUpdates,
    /// The Prerelease Channel switch, which `channel_gate` may hold back.
    SetPrerelease,
@@ -808,6 +809,12 @@ unsafe fn switch_callback(
          Action::SetThemeUpdates => {
             crate::config::update(|config| config.update_themes = on);
             std::thread::spawn(crate::config::save_switch_or_report);
+            crate::settings::refresh();
+         },
+         Action::SetWideComposer => {
+            crate::config::update(|config| config.wide_composer = on);
+            std::thread::spawn(crate::config::save_switch_or_report);
+            crate::composer::room::refresh();
             crate::settings::refresh();
          },
          Action::SetTrayIcon => {

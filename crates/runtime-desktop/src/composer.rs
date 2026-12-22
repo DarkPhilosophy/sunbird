@@ -28,6 +28,7 @@ use phoenix_sigs::locate::{
 
 #[cfg(any(x86_desktop, arm64_desktop))]
 pub mod input;
+pub mod room;
 
 type RetainFn = unsafe extern "C" fn(*mut u8, usize);
 
@@ -313,15 +314,21 @@ pub mod buttons {
    /// Adds or replaces the button with `button.id` in `place` and redraws.
    pub fn set(place: Place, button: Button) {
       let mut buttons = list(place).lock().unwrap_or_else(PoisonError::into_inner);
-      match buttons.iter_mut().find(|known| known.id == button.id) {
-         Some(known) => *known = button,
-         None => buttons.push(button),
-      }
+      let resized = if let Some(known) = buttons.iter_mut().find(|known| known.id == button.id) {
+         // Icon boxes have a fixed width. Only a text button draws its label.
+         let resized = known.icon.is_some() != button.icon.is_some()
+            || (button.icon.is_none() && known.label != button.label);
+         *known = button;
+         resized
+      } else {
+         buttons.push(button);
+         true
+      };
       drop(buttons);
-      match place {
-         Place::Composer => invalidate_composers(),
-         Place::Account => accessories::invalidate_discord_windows(),
+      if place == Place::Composer && resized {
+         super::room::refresh();
       }
+      accessories::invalidate_discord_windows();
    }
 
    /// Whether the chat bar's button row is hooked in this build.
@@ -347,10 +354,11 @@ pub mod buttons {
          buttons.retain(|button| !ids.contains(&button.id));
          buttons.len() != before
       });
-      if account_changed {
+      if composer_changed {
+         super::room::refresh();
+      }
+      if account_changed || composer_changed {
          accessories::invalidate_discord_windows();
-      } else if composer_changed {
-         invalidate_composers();
       }
    }
 
@@ -781,8 +789,13 @@ pub mod buttons {
       #[cfg(any(x86_desktop, arm64_desktop))]
       let in_box = in_bar || super::input::in_field();
       #[cfg(any(x86_desktop, arm64_desktop))]
-      if in_box && id == b"composer-field" {
-         super::input::FIELD_DRAWN.set(true);
+      if in_box && matches!(id, b"composer-field" | b"composer-area") {
+         let field = id == b"composer-field";
+         if field {
+            super::input::FIELD_DRAWN.set(true);
+         }
+         // SAFETY: the native div returned by Div::id is exclusively ours here.
+         unsafe { super::room::named(field, out) };
       }
       #[cfg(any(x86_desktop, target_os = "macos"))]
       if in_box && id == b"autocomplete-listbox" {
@@ -798,6 +811,14 @@ pub mod buttons {
          crate::user_panel::clear_under(id, out);
       }
       out
+   }
+
+   /// Whether plugins have buttons in the message box's row.
+   pub(super) fn any() -> bool {
+      !BUTTONS
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .is_empty()
    }
 
    /// Whether `Div::id` is hooked, which `phoenix.ui.addUserPanel` draws
@@ -1116,11 +1137,23 @@ pub mod buttons {
       unsafe {
          observe_app([a0, a1, a2, a3, a4]);
       }
+      // Where the box has a render of its own, `field_detour` places it.
+      #[cfg(any(x86_desktop, arm64_desktop))]
+      let draws_field = super::input::bar_draws_field();
+      #[cfg(any(x86_desktop, arm64_desktop))]
+      let drawing = draws_field.then(|| {
+         // SAFETY: the locator verified that this render draws the pane's editor.
+         super::room::DRAWING.replace(unsafe { super::input::make_room(a0, a4) })
+      });
       // SAFETY: forwards every argument to the render.
       let mut out = unsafe { orig(a0, a1, a2, a3, a4) };
+      #[cfg(any(x86_desktop, arm64_desktop))]
+      if let Some(previous) = drawing {
+         super::room::DRAWING.set(previous);
+      }
       IN_BAR.set(in_bar);
       #[cfg(any(x86_desktop, arm64_desktop))]
-      if super::input::FIELD_DRAWN.replace(previous_field) && super::input::bar_draws_field() {
+      if super::input::FIELD_DRAWN.replace(previous_field) && draws_field {
          // SAFETY: the render has released its child borrows. Its pane,
          // Window and Context stay live until this detour returns.
          unsafe { super::input::apply(a0, a1, a3, a4) };
