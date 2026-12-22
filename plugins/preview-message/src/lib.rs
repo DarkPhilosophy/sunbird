@@ -168,8 +168,13 @@ impl Plugin for PreviewMessage {
       }
    }
 
-   async fn menu_action(_tag: u32, _child: Option<u32>, _target: MenuTarget, _channel: u64) {
-      preview(current_place()).await;
+   async fn menu_action(_tag: u32, _child: Option<u32>, _target: MenuTarget, channel: u64) {
+      let place = current_place();
+      // The menu was opened in a channel the user has left since.
+      if place.channel != Some(channel) {
+         return;
+      }
+      preview(place).await;
    }
 
    async fn ui_event(_tag: u32, event: Event, place: Place) {

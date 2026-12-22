@@ -841,7 +841,7 @@ impl Platform for Recorder {
          if !host.desktop() {
             action.target.on_mobile()
          } else if action.target == MenuTarget::Attach && matches!(host, Host::Macos) {
-            Err(UiRefusal::NotFoundInThisBuild)
+            Err(UiRefusal::NotOnThisPlatform)
          } else {
             Ok(())
          }
