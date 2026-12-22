@@ -49,6 +49,18 @@ pub struct Platform {
 
 /// How many sign-ins are remembered, the newest ones.
 const MOST_SIGN_INS: usize = 32;
+/// How far this device's clock may be ahead of Discord's, in seconds.
+const CLOCKS_APART: u64 = 600;
+
+/// When Discord issued `token`, in Unix seconds, from its middle part: four
+/// bytes counting from 1970, or from 2011 in older tokens.
+fn issued_at(token: &str) -> Option<u64> {
+   const SINCE_2011: u64 = 1_293_840_000;
+   let part = token.trim().split('.').nth(1)?;
+   let bytes = URL_SAFE_NO_PAD.decode(part.trim_end_matches('=')).ok()?;
+   let at = u64::from(u32::from_be_bytes(bytes.try_into().ok()?));
+   Some(if at < SINCE_2011 { at + SINCE_2011 } else { at })
+}
 
 /// A sign-in, by the number of its token, and the platform it presented:
 /// `None` for the real one.
@@ -68,10 +80,13 @@ struct State {
    sign_ins:   Vec<SignIn>,
    /// The tokens in `sign_ins` whose platform was assumed before the
    /// remembered sign-ins were read, which may know better.
-   assumed:    Vec<u64>,
+   /// By number, with their users.
+   assumed:    Vec<(u64, u64)>,
    /// The platform a sign-in request presented, until its token shows up.
    #[expect(clippy::option_option, reason = "no sign-in is not the real platform")]
    signing_in: Option<Option<Platform>>,
+   /// When that request went out, in Unix seconds.
+   signing_at: u64,
    /// What each account's token speaks as, by its last request or Identify.
    spoken:     Vec<(u64, Option<Platform>)>,
 }
@@ -85,6 +100,7 @@ impl State {
          sign_ins:   Vec::new(),
          assumed:    Vec::new(),
          signing_in: None,
+         signing_at: 0,
          spoken:     Vec::new(),
       }
    }
@@ -114,14 +130,29 @@ impl State {
          .find(|sign_in| sign_in.token == number)
          .map(|sign_in| sign_in.platform.clone());
       let learnt = known.is_none();
+      // One in use is kept over ones that are not, without a write each time
+      // two accounts take turns.
+      if let Some(at) = self
+         .sign_ins
+         .iter()
+         .position(|sign_in| sign_in.token == number)
+         .filter(|at| self.sign_ins.len() - at > MOST_SIGN_INS / 2)
+      {
+         let in_use = self.sign_ins.remove(at);
+         self.sign_ins.push(in_use);
+         self.unsaved = true;
+      }
       let platform = known.unwrap_or_else(|| {
          // A sign-in's token takes what its request presented. One Discord
          // handed a signed-in account in place of its old one takes what
          // that one spoke as. One the client held before any sign-in was
          // seen takes the real platform.
-         let presented = self.signing_in.take();
+         // A sign-in that failed left no token, and one issued before it is
+         // no token of it.
+         let older = issued_at(token).is_some_and(|at| at + CLOCKS_APART < self.signing_at);
+         let presented = if older { None } else { self.signing_in.take() };
          if presented.is_none() && !self.loaded {
-            self.assumed.push(number);
+            self.assumed.push((number, user));
          }
          let platform = presented
             .or_else(|| self.spoken(user).cloned())
@@ -154,10 +185,25 @@ impl State {
    /// Puts the `read` sign-ins before the ones learnt since, which win unless
    /// their platform was only assumed.
    fn remember(&mut self, mut read: Vec<SignIn>) {
-      let assumed = std::mem::take(&mut self.assumed);
-      self.sign_ins.retain(|new| {
-         !assumed.contains(&new.token) || read.iter().all(|old| old.token != new.token)
-      });
+      for (token, user) in std::mem::take(&mut self.assumed) {
+         let Some(old) = read.iter().find(|old| old.token == token) else {
+            continue;
+         };
+         // What the account speaks as was taken from the assumed one, unless
+         // a newer token of it spoke since.
+         let latest = self
+            .sign_ins
+            .iter()
+            .rposition(|new| new.token == token)
+            .map(|at| self.sign_ins.remove(at));
+         if let (Some(assumed), Some((_, spoken))) = (
+            latest,
+            self.spoken.iter_mut().find(|(own, _)| *own == user),
+         ) && *spoken == assumed.platform
+         {
+            spoken.clone_from(&old.platform);
+         }
+      }
       read.retain(|old| self.sign_ins.iter().all(|new| new.token != old.token));
       read.append(&mut self.sign_ins);
       self.sign_ins = read;
@@ -326,9 +372,11 @@ pub fn current() -> Option<Platform> {
    }
    let front = crate::account::current_user();
    let state = lock();
-   let presented = front
-      .and_then(|user| state.spoken(user).cloned())
-      .unwrap_or_else(|| state.wanted());
+   let presented = front.map_or_else(
+      || state.wanted(),
+      // One not heard of yet takes the real platform with its first request.
+      |user| state.spoken(user).cloned().flatten(),
+   );
    drop(state);
    presented.or_else(|| REAL.get().cloned())
 }
@@ -480,20 +528,26 @@ fn present(
          platform
       },
    );
-   let mut presented = false;
-   if let Some(platform) = &platform {
-      for value in properties {
-         if let Some(changed) = presenting(value, platform) {
-            **value = changed;
-            presented = true;
-         }
-      }
+   // All of them or none, as which one goes out is decided later.
+   let changed = platform.as_ref().and_then(|platform| {
+      properties
+         .iter()
+         .map(|value| presenting(value, platform))
+         .collect::<Option<Vec<_>>>()
+   });
+   let presented = changed.is_some();
+   for (value, changed) in properties.iter_mut().zip(changed.into_iter().flatten()) {
+      **value = changed;
    }
    if token.is_none() && post && signs_in(path) {
       // Properties that could not be changed present the real platform.
       let platform = platform.filter(|_| presented);
       log::info!("platform: signing in as {}", name(platform.as_ref()));
-      lock().signing_in = Some(platform);
+      let mut state = lock();
+      state.signing_in = Some(platform);
+      state.signing_at = std::time::SystemTime::now()
+         .duration_since(std::time::UNIX_EPOCH)
+         .map_or(0, |now| now.as_secs());
    }
    presented
 }
@@ -1091,7 +1145,49 @@ mod tests {
          request("GET", "/users/@me", Some(&token(77, "a")), &native),
          None
       );
+      // One of two that can't be changed keeps both as they are.
+      let partial = STANDARD.encode(r#"{"browser":"Discord Client"}"#);
+      let mut headers = vec![
+         ("X-Super-Properties".to_owned(), native.clone()),
+         ("x-super-properties".to_owned(), partial.clone()),
+      ];
+      rewrite_headers("GET", "https://discord.com/api/v9/experiments", &mut headers);
+      assert_eq!([&headers[0].1, &headers[1].1], [&native, &partial]);
       withdraw(902);
+   }
+
+   #[test]
+   fn a_token_issued_before_a_sign_in_is_not_its_token() {
+      let console = platform("Xbox", "Discord Embedded");
+      let issued = |at: u32| URL_SAFE_NO_PAD.encode(at.to_be_bytes());
+      let now = 1_797_000_000_u32;
+      assert_eq!(issued_at(&token(1, &issued(now))), Some(now.into()));
+      assert_eq!(
+         issued_at(&token(1, &issued(now - 1_293_840_000))),
+         Some(now.into()),
+         "counted from 2011"
+      );
+      let mut state = State::new();
+      state.signing_in = Some(Some(console.clone()));
+      state.signing_at = now.into();
+      let held = token(1, &issued(now - 86_400));
+      assert_eq!(state.platform_of(&held), Some((None, true)));
+      let minted = token(2, &issued(now + 1));
+      assert_eq!(state.platform_of(&minted), Some((Some(console), true)));
+   }
+
+   #[test]
+   fn a_token_in_use_is_not_the_one_forgotten() {
+      let mut state = State::new();
+      state.signing_in = Some(Some(platform("Xbox", "Discord Embedded")));
+      let used = token(1, "a");
+      state.platform_of(&used);
+      for user in 2..2 + 3 * MOST_SIGN_INS as u64 {
+         state.platform_of(&token(user, "a"));
+         let kept = state.platform_of(&used);
+         assert!(matches!(kept, Some((Some(_), false))), "after {user}");
+      }
+      assert_eq!(state.sign_ins.len(), MOST_SIGN_INS);
    }
 
    #[test]
@@ -1111,6 +1207,8 @@ mod tests {
       };
       state.loaded = true;
       state.remember(vec![saved(&held), saved(&fresh)]);
+      assert_eq!(state.spoken(1), Some(&Some(console.clone())));
+      assert_eq!(state.spoken(2), Some(&None));
       assert_eq!(state.platform_of(&held), Some((Some(console.clone()), false)));
       assert_eq!(state.platform_of(&fresh), Some((None, false)));
    }
