@@ -98,6 +98,10 @@ impl Patches {
          let raw = frame[item.offset..item.offset + item.len].to_vec();
          if let Some(at) = self.resent.iter().position(|sent| *sent == raw) {
             self.resent.swap_remove(at);
+            // One held for a plugin that let it go reaches Discord now.
+            if let DispatchEvent::View { node, event, .. } = &item.event {
+               self.note_account_press(*node, *event);
+            }
             frames.push(raw);
             continue;
          }

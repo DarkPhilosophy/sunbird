@@ -66,6 +66,9 @@ struct State {
    /// Whether `sign_ins` holds some the file does not.
    unsaved:    bool,
    sign_ins:   Vec<SignIn>,
+   /// The tokens in `sign_ins` whose platform was assumed before the
+   /// remembered sign-ins were read, which may know better.
+   assumed:    Vec<u64>,
    /// The platform a sign-in request presented, until its token shows up.
    #[expect(clippy::option_option, reason = "no sign-in is not the real platform")]
    signing_in: Option<Option<Platform>>,
@@ -80,6 +83,7 @@ impl State {
          loaded:     false,
          unsaved:    false,
          sign_ins:   Vec::new(),
+         assumed:    Vec::new(),
          signing_in: None,
          spoken:     Vec::new(),
       }
@@ -115,9 +119,11 @@ impl State {
          // handed a signed-in account in place of its old one takes what
          // that one spoke as. One the client held before any sign-in was
          // seen takes the real platform.
-         let platform = self
-            .signing_in
-            .take()
+         let presented = self.signing_in.take();
+         if presented.is_none() && !self.loaded {
+            self.assumed.push(number);
+         }
+         let platform = presented
             .or_else(|| self.spoken(user).cloned())
             .unwrap_or(None);
          self.sign_ins.push(SignIn {
@@ -145,8 +151,13 @@ impl State {
             .any(|sign_in| sign_in.platform.is_some())
    }
 
-   /// Puts the `read` sign-ins before the ones learnt since, which win.
+   /// Puts the `read` sign-ins before the ones learnt since, which win unless
+   /// their platform was only assumed.
    fn remember(&mut self, mut read: Vec<SignIn>) {
+      let assumed = std::mem::take(&mut self.assumed);
+      self.sign_ins.retain(|new| {
+         !assumed.contains(&new.token) || read.iter().all(|old| old.token != new.token)
+      });
       read.retain(|old| self.sign_ins.iter().all(|new| new.token != old.token));
       read.append(&mut self.sign_ins);
       self.sign_ins = read;
@@ -431,33 +442,60 @@ pub fn request(
    authorization: Option<&str>,
    super_properties: &str,
 ) -> Option<String> {
-   learn_real(super_properties);
+   let mut value = super_properties.to_owned();
+   present(method, path, authorization, &mut [&mut value]).then_some(value)
+}
+
+/// `super_properties` with the `os` and `browser` of `platform`.
+fn presenting(super_properties: &str, platform: &Platform) -> Option<String> {
+   let (engine, json) = decode(super_properties)?;
+   Some(engine.encode(with_platform(&json, object_at(&json, &[])?, platform)?))
+}
+
+/// Writes the platform a request speaks as into each of its
+/// `X-Super-Properties`, which keep the rest of what they say. Whether any
+/// changed.
+fn present(
+   method: &str,
+   path: &str,
+   authorization: Option<&str>,
+   properties: &mut [&mut String],
+) -> bool {
+   if let Some(first) = properties.first() {
+      learn_real(first);
+   }
    let path = path.split('?').next().unwrap_or(path);
    let post = method.eq_ignore_ascii_case("POST");
-   let platform = authorization
+   let token = authorization
       .map(str::trim)
-      .filter(|value| !value.is_empty())
-      .map_or_else(
-         || {
-            let mut state = lock();
-            let wanted = state.wanted();
-            if post && signs_in(path) {
-               log::info!("platform: signing in as {}", name(wanted.as_ref()));
-               state.signing_in = Some(wanted.clone());
-            }
-            wanted
-         },
-         |token| {
-            let platform = speaks_as(token);
-            if post && path == "/auth/logout" {
-               // The sign-out itself goes out like the rest of its sign-in.
-               lock().signing_out(token);
-            }
-            platform
-         },
-      )?;
-   let (engine, json) = decode(super_properties)?;
-   Some(engine.encode(with_platform(&json, object_at(&json, &[])?, &platform)?))
+      .filter(|value| !value.is_empty());
+   let platform = token.map_or_else(
+      || lock().wanted(),
+      |token| {
+         let platform = speaks_as(token);
+         if post && path == "/auth/logout" {
+            // The sign-out itself goes out like the rest of its sign-in.
+            lock().signing_out(token);
+         }
+         platform
+      },
+   );
+   let mut presented = false;
+   if let Some(platform) = &platform {
+      for value in properties {
+         if let Some(changed) = presenting(value, platform) {
+            **value = changed;
+            presented = true;
+         }
+      }
+   }
+   if token.is_none() && post && signs_in(path) {
+      // Properties that could not be changed present the real platform.
+      let platform = platform.filter(|_| presented);
+      log::info!("platform: signing in as {}", name(platform.as_ref()));
+      lock().signing_in = Some(platform);
+   }
+   presented
 }
 
 /// Puts what [`request`] answers into `headers`, a request for `url`.
@@ -472,23 +510,16 @@ pub fn rewrite_headers(method: &str, url: &str, headers: &mut [(String, String)]
    };
    // Any a plugin wrote in another case is changed too, since which one goes
    // out is decided later.
-   let Some(properties) = at("x-super-properties") else {
+   if at("x-super-properties").is_none() {
       return;
-   };
-   let authorization = at("authorization").map(|at| headers[at].1.clone());
-   if let Some(value) = request(
-      method,
-      path,
-      authorization.as_deref(),
-      &headers[properties].1,
-   ) {
-      for (_, own) in headers
-         .iter_mut()
-         .filter(|(name, _)| name.eq_ignore_ascii_case("x-super-properties"))
-      {
-         own.clone_from(&value);
-      }
    }
+   let authorization = at("authorization").map(|at| headers[at].1.clone());
+   let mut properties = headers
+      .iter_mut()
+      .filter(|(name, _)| name.eq_ignore_ascii_case("x-super-properties"))
+      .map(|(_, value)| value)
+      .collect::<Vec<_>>();
+   present(method, path, authorization.as_deref(), &mut properties);
 }
 
 /// The account an Identify signs in. `None` for every other frame, and for
@@ -940,6 +971,10 @@ mod tests {
    /// The one test which goes through the process-wide state, as the hooks
    /// do.
    #[test]
+   #[expect(
+      clippy::too_many_lines,
+      reason = "one test owns the process-wide state from start to end"
+   )]
    fn the_wire_carries_what_each_token_signed_in_as() {
       let native = properties("Linux", "Discord Client");
       let named = |value: Option<String>| {
@@ -1030,6 +1065,54 @@ mod tests {
          Some("Playstation/Discord Embedded")
       );
       assert_eq!(request("GET", "/experiments", None, &native), None);
+
+      // Each of two headers keeps the rest of its own properties.
+      ask(902, platform("Xbox", "Discord Embedded"));
+      let canary = STANDARD
+         .encode(r#"{"os":"Linux","browser":"Discord Client","release_channel":"canary"}"#);
+      let mut headers = vec![
+         ("X-Super-Properties".to_owned(), native.clone()),
+         ("x-super-properties".to_owned(), canary),
+      ];
+      rewrite_headers("GET", "https://discord.com/api/v9/experiments", &mut headers);
+      assert_eq!(
+         named(Some(headers[0].1.clone())).as_deref(),
+         Some("Xbox/Discord Embedded")
+      );
+      let second = String::from_utf8(STANDARD.decode(&headers[1].1).unwrap()).unwrap();
+      assert_eq!(
+         second,
+         r#"{"os":"Xbox","browser":"Discord Embedded","release_channel":"canary"}"#
+      );
+      // A sign-in whose properties can't be changed presents the real
+      // platform, and so does its token.
+      assert_eq!(request("POST", "/auth/login", None, "no properties"), None);
+      assert_eq!(
+         request("GET", "/users/@me", Some(&token(77, "a")), &native),
+         None
+      );
+      withdraw(902);
+   }
+
+   #[test]
+   fn a_platform_assumed_before_the_sign_ins_were_read_gives_way_to_them() {
+      let console = platform("Xbox", "Discord Embedded");
+      let number = |token: &str| sign_in_of(token).unwrap().1;
+      let (held, fresh) = (token(1, "a"), token(2, "a"));
+      let mut state = State::new();
+      assert_eq!(state.platform_of(&held), Some((None, true)), "assumed");
+      state.signing_in = Some(None);
+      assert_eq!(state.platform_of(&fresh), Some((None, true)), "presented");
+      let saved = |token: &str| {
+         SignIn {
+            token:    number(token),
+            platform: Some(console.clone()),
+         }
+      };
+      state.loaded = true;
+      state.remember(vec![saved(&held), saved(&fresh)]);
+      assert_eq!(state.platform_of(&held), Some((Some(console.clone()), false)));
+      assert_eq!(state.platform_of(&fresh), Some((None, false)));
    }
 
    #[test]

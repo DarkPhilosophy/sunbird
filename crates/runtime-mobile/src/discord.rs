@@ -228,6 +228,7 @@ pub fn intercept_call(frame: &[u8]) -> Action {
             } else {
                frame.to_vec()
             },
+            presented,
             call,
             keys,
             url,
@@ -270,11 +271,14 @@ fn acted(mut call: HostCall, keys: Numbers, url: &str, action: RequestAction) ->
 
 /// A request its hooks hold back, and what it takes to send it.
 struct Held {
-   frame: Vec<u8>,
-   call:  HostCall,
-   keys:  Numbers,
-   url:   String,
-   later: Later,
+   /// The request as it goes when the hooks change nothing.
+   frame:     Vec<u8>,
+   /// Whether `frame` presents another platform than the client wrote.
+   presented: bool,
+   call:      HostCall,
+   keys:      Numbers,
+   url:       String,
+   later:     Later,
 }
 
 /// How long a held request waits at most, longer than the hooks may take to
@@ -327,7 +331,7 @@ impl Drop for Place {
 fn hold(held: Held) -> Action {
    let Some(place) = Place::take(&WAITING, MOST_WAITING) else {
       log::warn!("discord onRequest: too many requests held, sending one now");
-      return acted(held.call, held.keys, &held.url, held.later.ended());
+      return held.now();
    };
    let (sender, receiver) = mpsc::channel::<Held>();
    let waits = thread::Builder::new()
@@ -340,13 +344,21 @@ fn hold(held: Held) -> Action {
    if waits.is_err() {
       // Nothing can wait for the hooks, so it goes as they leave it now.
       log::warn!("discord onRequest: no thread to hold a request on, sending it now");
-      return acted(held.call, held.keys, &held.url, held.later.ended());
+      return held.now();
    }
    let _ = sender.send(held);
    Action::Drop
 }
 
 impl Held {
+   /// What becomes of the request when it can't wait for its hooks.
+   fn now(self) -> Action {
+      match acted(self.call, self.keys, &self.url, self.later.ended()) {
+         Action::Pass if self.presented => Action::Replace(self.frame),
+         action => action,
+      }
+   }
+
    /// Waits for the hooks and passes the request to the host, past the hooks
    /// on the guest's calls, which [`bridge::invoke`] does not run. Runs off
    /// the guest's thread.
@@ -412,17 +424,20 @@ fn present_platform(
    if !crate::PRESENTS_PLATFORMS {
       return false;
    }
-   let value = |headers: &[(String, String)]| {
+   let values = |headers: &[(String, String)]| {
       headers
          .iter()
-         .find(|(name, _)| name.eq_ignore_ascii_case(PROPERTIES))
+         .filter(|(name, _)| name.eq_ignore_ascii_case(PROPERTIES))
          .map(|(_, value)| value.clone())
+         .collect::<Vec<_>>()
    };
-   let before = value(headers);
+   let before = values(headers);
    phoenix_runtime::spoof::rewrite_headers(method, url, headers);
-   let Some(presented) = value(headers).filter(|after| before.as_ref() != Some(after)) else {
+   let after = values(headers);
+   if before == after {
       return false;
-   };
+   }
+   let mut presented = after.into_iter();
    let Value::Obj(ref mut fields) = call.args else {
       return false;
    };
@@ -438,8 +453,9 @@ fn present_platform(
          if let Value::Arr(parts) = pair
             && let [Value::Str(name), Value::Str(value)] = parts.as_mut_slice()
             && name.eq_ignore_ascii_case(PROPERTIES)
+            && let Some(presented) = presented.next()
          {
-            value.clone_from(&presented);
+            *value = presented;
             written = true;
          }
       }
