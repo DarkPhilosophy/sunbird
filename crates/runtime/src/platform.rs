@@ -220,6 +220,8 @@ pub enum Tweak {
    MiddleClickAutoscroll,
    /// New and deleted messages appear and disappear without fading.
    NoAnimationMessageFade,
+   /// Use a member or role's color in an otherwise plain label.
+   RoleColors(RoleColorPlace),
    /// In a message box Enter starts a new line and Ctrl+Enter sends.
    CtrlEnterSend,
    /// A GIF chosen in the picker goes into the message box instead of being
@@ -298,6 +300,21 @@ impl FromStr for RowLook {
 
 /// The name of [`Tweak::HorizontalServers`] before its [`RowLook`].
 const HORIZONTAL_SERVERS: &str = "horizontal-servers";
+/// Where [`Tweak::RoleColors`] colors names.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RoleColorPlace {
+   /// User mentions in chat and, on Windows, in the message box.
+   Mentions,
+   /// The headers of roles in the member list.
+   MemberList,
+   /// People in voice, under their channel.
+   VoiceUsers,
+   /// The dialog of who reacted to a message.
+   Reactors,
+   /// The dialog of who voted in a poll.
+   PollVoters,
+}
+
 /// The name of [`Tweak::QuickReactions`] before its count, like
 /// `quick-reactions-5`.
 const QUICK_REACTIONS: &str = "quick-reactions-";
@@ -333,6 +350,11 @@ impl FromStr for Tweak {
          "wheel-line-height" => Self::WheelLineHeight,
          "middle-click-autoscroll" => Self::MiddleClickAutoscroll,
          "no-animation-message-fade" => Self::NoAnimationMessageFade,
+         "role-color-mentions" => Self::RoleColors(RoleColorPlace::Mentions),
+         "role-color-member-list" => Self::RoleColors(RoleColorPlace::MemberList),
+         "role-color-voice-users" => Self::RoleColors(RoleColorPlace::VoiceUsers),
+         "role-color-reactors" => Self::RoleColors(RoleColorPlace::Reactors),
+         "role-color-poll-voters" => Self::RoleColors(RoleColorPlace::PollVoters),
          "ctrl-enter-send" => Self::CtrlEnterSend,
          "gif-paste" => Self::GifPaste,
          "plain-folder-icons" => Self::PlainFolderIcons,
@@ -627,6 +649,8 @@ pub struct FloatingPanelLook {
    /// Which header controls it draws.
    pub minimizable:   bool,
    pub closable:      bool,
+   /// Whether a press outside the panel closes it, as its close control does.
+   pub close_outside: bool,
    /// How tall its body may grow before it scrolls.
    pub max_height:    PanelHeight,
 }

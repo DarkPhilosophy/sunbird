@@ -2682,6 +2682,7 @@ const fn panel_look(panel: &ui::FloatingPanel) -> crate::platform::FloatingPanel
       drag_anywhere: panel.drag_anywhere,
       minimizable:   panel.minimizable,
       closable:      panel.closable,
+      close_outside: false,
       max_height:    match panel.max_height {
          ui::PanelHeight::Standard => crate::platform::PanelHeight::Standard,
          ui::PanelHeight::Fixed(px) => crate::platform::PanelHeight::Fixed(px),

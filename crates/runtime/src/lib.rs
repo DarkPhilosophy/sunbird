@@ -128,6 +128,7 @@ pub use platform::{
    Platform,
    ProgressSpec,
    Rendered,
+   RoleColorPlace,
    RowAlign,
    RowLook,
    SelectEntry,

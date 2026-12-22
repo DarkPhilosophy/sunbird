@@ -1457,6 +1457,14 @@ pub fn debug_tokens(requested: Option<&[String]>) -> DebugTokens {
    }
 }
 
+/// Draws every view again, the ones Discord keeps from their last layout too,
+/// which a redraw request leaves as they are.
+#[cfg(x86_desktop)]
+pub fn repaint() {
+   STATE.lock().unwrap_or_else(PoisonError::into_inner).repaint = true;
+   request_apply();
+}
+
 pub(crate) fn request_apply() {
    if HOOKS.get().is_some() {
       PENDING_APPLY.store(true, Ordering::Release);
