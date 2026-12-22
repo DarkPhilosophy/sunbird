@@ -786,6 +786,8 @@ pub struct Draft {
    #[serde(skip_serializing_if = "Option::is_none")]
    allowed_mentions:  Option<Mentions>,
    attachments:       Vec<Upload>,
+   #[serde(skip_serializing_if = "Option::is_none")]
+   nonce:             Option<String>,
 }
 
 impl Draft {
@@ -797,6 +799,7 @@ impl Draft {
          message_reference: None,
          allowed_mentions:  None,
          attachments:       Vec::new(),
+         nonce:             None,
       }
    }
 
@@ -816,6 +819,14 @@ impl Draft {
       self.attachments.push(Upload {
          filename: filename.to_owned(),
       });
+      self
+   }
+
+   /// With the snowflake the client makes up for it, which the message
+   /// carries when it comes back.
+   #[must_use]
+   pub fn nonce(mut self, nonce: u64) -> Self {
+      self.nonce = Some(nonce.to_string());
       self
    }
 }
@@ -1309,6 +1320,12 @@ impl App {
    #[must_use]
    pub const fn me(&self) -> u64 {
       ACCOUNT
+   }
+
+   /// The signed-in account, as the person a menu opens on.
+   #[must_use]
+   pub const fn me_as_user(&self) -> User {
+      User(ACCOUNT)
    }
 
    /// Answers the plugin's `request` to Discord with `status` from here on.
@@ -2331,6 +2348,27 @@ impl App {
    /// which here is someone typing.
    #[must_use]
    pub fn edited(&self) -> Option<Received> {
+      let change = self.change_taken()?;
+      Some(serde_json::from_str(&change).expect("the plugin leaves a message"))
+   }
+
+   /// What the change [`Self::edited`] returns names of the message, sorted.
+   /// Discord keeps the rest of the message as it holds it.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin leaves a change that is no JSON object.
+   #[must_use]
+   pub fn edited_keys(&self) -> Option<Vec<String>> {
+      let change = self.change_taken()?;
+      let change = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&change)
+         .expect("the plugin leaves a message");
+      let mut keys = change.keys().cloned().collect::<Vec<_>>();
+      keys.sort();
+      Some(keys)
+   }
+
+   fn change_taken(&self) -> Option<String> {
       while self.session.taken().is_some() {}
       self.change(Change::Typing {
          user:    ACCOUNT + 1,
@@ -2338,7 +2376,7 @@ impl App {
       });
       let first = self.session.taken()?;
       self.session.taken()?;
-      Some(serde_json::from_str(&first).expect("the plugin leaves a message"))
+      Some(first)
    }
 
    /// The message the plugin added on this device only, `None` when it added

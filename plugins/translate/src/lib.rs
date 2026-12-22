@@ -3,45 +3,110 @@ use std::{
       Cell,
       RefCell,
    },
-   collections::HashMap,
+   collections::{
+      HashMap,
+      HashSet,
+      VecDeque,
+   },
 };
 
+use exports::sunbird::plugin::{
+   discord_write_handler,
+   ui_handler,
+};
 use sunbird::plugin::{
+   discord::{
+      Interceptor,
+      Method as ApiMethod,
+      Request as ApiRequest,
+      Route,
+   },
+   discord_write::{
+      self,
+      intercept_requests,
+   },
+   entities::{
+      Body,
+      Message,
+   },
    gateway::{
       Filter,
       Payload,
       Subscription,
       subscribe,
    },
+   host::{
+      current_user,
+      defer,
+      running_on,
+      sleep,
+   },
    http::{
       Method as HttpMethod,
       Request as HttpRequest,
       fetch,
    },
+   json::Value,
    log::{
       Level,
       write,
    },
+   rewrite::enqueue,
    settings,
+   storage,
+   stores::{
+      self,
+      find_message,
+      sql,
+   },
+   types::{
+      Icon,
+      Place,
+      Platform,
+   },
    ui::{
       Action,
+      Align,
+      ClickSpot,
+      clicked_on,
+      Button,
+      ButtonStyle,
+      Toggle,
       Choice as UiChoice,
+      Component,
       Decorator,
+      Dialog,
+      DialogSize,
+      Glyph,
+      GlyphArt,
       MenuAction,
       MenuTarget,
       MessageAction,
+      Mounted,
+      Node,
       Piece,
       Rendered,
+      Select,
+      SelectEntry,
+      Space,
+      Stack,
+      Text,
+      TextStyle,
       UiError,
       add_menu_action,
       add_message_action,
+      add_message_click,
       decorate,
+      mount,
+      open_dialog,
       toast,
    },
 };
 use sunbird_sdk::{
+   Api,
    Decoration,
    Event,
+   Slot,
 };
 
 #[derive(Clone, Copy, sunbird_sdk::Choice)]
@@ -59,6 +124,14 @@ enum Service {
 
 #[derive(sunbird_sdk::Settings)]
 struct Options {
+   #[setting(
+      key = "everywhere",
+      title = "Every channel",
+      description = "New messages in DMs and every server are translated. A few server messages \
+                     are translated at a time, and the rest of a busy server's are skipped",
+      default = false
+   )]
+   everywhere:     bool,
    #[setting(
       key = "channels",
       title = "Channels",
@@ -82,7 +155,7 @@ struct Options {
       description = "Language code to translate into, like en or de",
       default = "en"
    )]
-   target:     String,
+   target:         String,
    #[setting(
       key = "service",
       title = "Service",
@@ -90,7 +163,7 @@ struct Options {
                      Google when Kagi has no token or runs out of quota",
       default = Service::Google
    )]
-   service:    Service,
+   service:        Service,
    #[setting(
       key = "kagiToken",
       title = "Kagi session token",
@@ -98,7 +171,31 @@ struct Options {
       default = "",
       secret
    )]
-   kagi_token: String,
+   kagi_token:     String,
+   #[setting(
+      key = "replace",
+      title = "Show the translation in place",
+      description = "A message shows one version, the translation first. Click it or its \
+                     translate icon to switch to the original and back",
+      default = true
+   )]
+   replace:        bool,
+   #[setting(
+      key = "translateSent",
+      title = "Translate my messages before sending",
+      description = "In every chat, or only in the servers and channels listed above once you \
+                     list some, your messages and edits go out in the language below, and you keep \
+                     seeing them as you typed them. The chat bar button changes this too",
+      default = false
+   )]
+   translate_sent: bool,
+   #[setting(
+      key = "sentTarget",
+      title = "Language my messages go out in",
+      description = "Language code, like en or de",
+      default = "en"
+   )]
+   sent_target:    String,
 }
 
 const GOOGLE_KEY: &str = "AIzaSyDLEeFI5OtFBwYBIoK_jj5m32rZK5CkCXA";
@@ -107,6 +204,55 @@ const MAX_NOTES: usize = 512;
 /// once. The rest are skipped, so a busy server never holds the callbacks
 /// listed channels need.
 const MAX_UNLISTED: usize = 4;
+/// Drawn messages that wait to be translated at most. Past it the oldest
+/// goes, which the chat has scrolled past.
+const MAX_DRAWN: usize = 128;
+/// Drawn messages translated at once.
+const DRAWN_AT_ONCE: usize = 3;
+/// Drawn messages remembered as looked at.
+const MAX_SEEN: usize = 4096;
+/// How often a drawn message Discord's cache lacks is looked for again, and
+/// how long after the last time.
+const MAX_LOOKS: u8 = 4;
+const LOOK_AGAIN_MS: u32 = 1500;
+/// How long drawn messages wait once the service failed, twice as long with
+/// each failure in a row up to the longest wait. Past that many failures
+/// they wait to be drawn again.
+const RETRY_MS: u32 = 2000;
+const RETRY_MAX_MS: u32 = 60_000;
+const MAX_RETRIES: u8 = 6;
+
+/// The translate icon.
+const ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 96 960 960"><path fill="currentColor" d="m475 976 181-480h82l186 480h-87l-41-126H604l-47 126h-82Zm151-196h142l-70-194h-2l-70 194Zm-466 76-55-55 204-204q-38-44-67.5-88.5T190 416h87q17 33 37.5 62.5T361 539q45-47 75-97.5T487 336H40v-80h280v-80h80v80h280v80H567q-22 69-58.5 135.5T419 598l98 99-30 81-127-122-200 200Z"/></svg>"#;
+/// Discord's own translate icon, which Android draws: phones take no SVG.
+const ICON_ANDROID: &str =
+   "res://design_components_icon_native_redesign_generated_images_languageicon";
+/// The icon's color while the translation shows, and while the original does.
+const SHOWING_TRANSLATION: u32 = 0xFF5865F2;
+const SHOWING_ORIGINAL_COLOR: u32 = 0xFF80848E;
+/// Decorator tags: the note under the message and the icon in its header.
+const NOTE: u32 = 0;
+const HEADER: u32 = 1;
+
+/// The languages the Translate submenu offers, by code.
+const LANGUAGES: [(&str, &str); 16] = [
+   ("en", "English"),
+   ("ro", "Romanian"),
+   ("de", "German"),
+   ("fr", "French"),
+   ("es", "Spanish"),
+   ("it", "Italian"),
+   ("pt", "Portuguese"),
+   ("nl", "Dutch"),
+   ("pl", "Polish"),
+   ("ru", "Russian"),
+   ("uk", "Ukrainian"),
+   ("tr", "Turkish"),
+   ("ar", "Arabic"),
+   ("ja", "Japanese"),
+   ("ko", "Korean"),
+   ("zh-CN", "Chinese"),
+];
 
 #[derive(sunbird_sdk::FromJson)]
 struct SupportedLanguages {
@@ -158,13 +304,628 @@ struct Translation {
    label: String,
 }
 
+/// Storage keys of what the chat bar dialog picks, which the plugin settings
+/// start from.
+const INCOMING: &str = "incoming";
+const OUTGOING: &str = "outgoing";
+const INCOMING_FROM: &str = "incomingFrom";
+const OUTGOING_FROM: &str = "outgoingFrom";
+/// The source language entry that lets the service detect it.
+const DETECT: &str = "auto";
+const AUTO_OUT: &str = "autoOutgoing";
+const EVERYWHERE: &str = "everywhereChosen";
+const IN_PLACE: &str = "inPlace";
+
+/// UI tags.
+const BUTTON: u32 = 10;
+const DIALOG: u32 = 11;
+const PICK_IN: u32 = 12;
+const PICK_OUT: u32 = 13;
+const TICK_AUTO_OUT: u32 = 15;
+const TICK_IN_PLACE: u32 = 16;
+const DONE: u32 = 17;
+const TICK_EVERYWHERE: u32 = 18;
+const PICK_IN_FROM: u32 = 19;
+const PICK_OUT_FROM: u32 = 20;
+const PICK_SERVER: u32 = 21;
+const PICK_PLACE: u32 = 22;
+/// The Remove buttons of the dialog's picked servers and channels, by row.
+const REMOVE: u32 = 1000;
+/// `deferred` tags.
+const CLICK: u32 = 0;
+const SEND: u32 = 1;
+/// Translates the drawn messages that wait.
+const DRAW: u32 = 2;
+/// Looks again for a drawn message Discord's cache did not hold yet.
+const AGAIN: u32 = 3;
+/// Translates the drawn messages that wait again, once the service had time.
+const RETRY: u32 = 4;
+
+/// The languages, translation of your messages and display the user picked,
+/// in the chat bar dialog or else the plugin settings.
+struct Prefs {
+   incoming:      String,
+   outgoing:      String,
+   incoming_from: String,
+   outgoing_from: String,
+   auto_out:   bool,
+   in_place:   bool,
+   everywhere: bool,
+}
+
+fn stored_text(key: &str) -> Option<String> {
+   let json = storage::get(key)?;
+   let text = json.trim().strip_prefix('"')?.strip_suffix('"')?;
+   (!text.is_empty()).then(|| text.to_owned())
+}
+
+fn stored_flag(key: &str) -> Option<bool> {
+   match storage::get(key)?.trim() {
+      "true" => Some(true),
+      "false" => Some(false),
+      _ => None,
+   }
+}
+
+impl Prefs {
+   fn load() -> Self {
+      let options = Options::load();
+      let target = options.target.trim();
+      let target = if target.is_empty() { "en" } else { target };
+      Self {
+         incoming: stored_text(INCOMING).unwrap_or_else(|| target.to_owned()),
+         outgoing: stored_text(OUTGOING).unwrap_or_else(|| {
+            let sent = options.sent_target.trim();
+            if sent.is_empty() {
+               "en".to_owned()
+            } else {
+               sent.to_owned()
+            }
+         }),
+         auto_out: stored_flag(AUTO_OUT).unwrap_or(options.translate_sent),
+         in_place: stored_flag(IN_PLACE).unwrap_or(options.replace),
+         everywhere: stored_flag(EVERYWHERE).unwrap_or(options.everywhere),
+         incoming_from: stored_text(INCOMING_FROM).unwrap_or_else(|| DETECT.to_owned()),
+         outgoing_from: stored_text(OUTGOING_FROM).unwrap_or_else(|| DETECT.to_owned()),
+      }
+   }
+}
+
+fn store_text(key: &str, value: &str) {
+   let json = format!("\"{}\"", value.replace(['\\', '"'], ""));
+   if storage::set(key, &json).is_err() {
+      write(Level::Warn, &format!("saving {key} failed"));
+   }
+}
+
+fn store_flag(key: &str, on: bool) {
+   if storage::set(key, if on { "true" } else { "false" }).is_err() {
+      write(Level::Warn, &format!("saving {key} failed"));
+   }
+}
+
+fn language_name_of(code: &str) -> &str {
+   LANGUAGES
+      .iter()
+      .find(|(known, _)| known.eq_ignore_ascii_case(code))
+      .map_or(code, |(_, name)| *name)
+}
+
+fn language_list(selected: &str, detect: bool) -> Select {
+   let detect = detect.then(|| SelectEntry {
+      value: DETECT.to_owned(),
+      label: "Detect language".to_owned(),
+   });
+   Select {
+      entries:  detect
+         .into_iter()
+         .chain(LANGUAGES.iter().map(|(code, name)| SelectEntry {
+            value: (*code).to_owned(),
+            label: (*name).to_owned(),
+         }))
+         .collect(),
+      selected: Some(selected.to_owned()),
+   }
+}
+
+
+/// The chat bar button, lit while your messages are translated before
+/// they go out.
+fn button_look(prefs: &Prefs) -> Component {
+   let label = if prefs.auto_out {
+      format!(
+         "Translate (your messages go out in {})",
+         language_name_of(&prefs.outgoing)
+      )
+   } else {
+      "Translate".to_owned()
+   };
+   Component::Button(Button {
+      label,
+      icon: Some(Icon::Svg(ICON.to_owned())),
+      style: ButtonStyle::Icon,
+      active: prefs.auto_out,
+      disabled: false,
+   })
+}
+
+/// Whether this is a desktop client, which has a message box to put a
+/// button in.
+fn desktop() -> bool {
+   matches!(
+      running_on(),
+      Platform::Windows | Platform::Linux | Platform::Macos
+   )
+}
+
+/// Whether this client draws a message's mark, which tells its version
+/// without a line of text: desktop, and Android with Discord's own icon.
+fn marks() -> bool {
+   desktop() || matches!(running_on(), Platform::Android)
+}
+
+fn mount_button() {
+   let made = Node::create(BUTTON, &button_look(&Prefs::load()))
+      .and_then(|node| mount(Slot::ComposerActions.name(), &node).map(|mounted| (node, mounted)));
+   match made {
+      Ok(button) => CHAT_BUTTON.set(Some(button)),
+      Err(err) => write(Level::Info, &format!("no chat bar button: {}", err.name())),
+   }
+}
+
+fn redraw_button() {
+   let look = button_look(&Prefs::load());
+   CHAT_BUTTON.with_borrow(|button| {
+      if let Some((node, _)) = button.as_ref() {
+         let _ = node.update(&look);
+      }
+   });
+}
+
+fn muted(text: &str) -> Result<Node, UiError> {
+   Node::create(
+      DIALOG,
+      &Component::Text(Text {
+         value: text.to_owned(),
+         style: TextStyle::Muted,
+         color: None,
+      }),
+   )
+}
+
+fn label(text: &str) -> Result<Node, UiError> {
+   Node::create(
+      DIALOG,
+      &Component::Text(Text {
+         value: text.to_owned(),
+         style: TextStyle::Label,
+         color: None,
+      }),
+   )
+}
+
+/// A picked server or channel, as the dialog lists it.
+struct Picked {
+   key:  &'static str,
+   id:   u64,
+   name: String,
+}
+
+fn text_at(row: &[stores::Cell], at: usize) -> Option<String> {
+   match row.get(at)? {
+      stores::Cell::Text(text) => Some(text.clone()),
+      stores::Cell::Integer(number) => Some(number.to_string()),
+      _ => None,
+   }
+}
+
+/// Every server's ID and name, by name.
+async fn server_names() -> Vec<(u64, String)> {
+   let rows = sql(
+      "SELECT k, json_extract(CAST(v AS TEXT), '$.properties.name'), \
+       json_extract(CAST(v AS TEXT), '$.name') FROM guilds"
+         .to_owned(),
+      Vec::new(),
+   )
+   .await
+   .map(|rows| rows.rows)
+   .unwrap_or_default();
+   let mut servers = rows
+      .iter()
+      .filter_map(|row| {
+         let id = text_at(row, 0)?.trim_start_matches('0').parse().ok()?;
+         let name = text_at(row, 1).or_else(|| text_at(row, 2))?;
+         Some((id, name))
+      })
+      .collect::<Vec<_>>();
+   servers.sort_by_key(|(_, name)| name.to_lowercase());
+   servers
+}
+
+/// The text channels of `server`, as Discord orders them.
+async fn channel_names(server: u64) -> Vec<(u64, String)> {
+   let rows = sql(
+      "SELECT k, json_extract(CAST(v AS TEXT), '$.name'), \
+       json_extract(CAST(v AS TEXT), '$.type'), json_extract(CAST(v AS TEXT), '$.position') \
+       FROM channels WHERE k LIKE ?1"
+         .to_owned(),
+      vec![format!("{server:020}:%")],
+   )
+   .await
+   .map(|rows| rows.rows)
+   .unwrap_or_default();
+   let mut channels = rows
+      .iter()
+      .filter_map(|row| {
+         let key = text_at(row, 0)?;
+         let id = key.split_once(':')?.1.trim_start_matches('0').parse().ok()?;
+         // Text, announcement and forum channels hold messages to translate.
+         let kind = text_at(row, 2)?.parse::<u32>().ok()?;
+         if !matches!(kind, 0 | 5 | 15) {
+            return None;
+         }
+         let position = text_at(row, 3).and_then(|at| at.parse::<i64>().ok()).unwrap_or(0);
+         Some((position, id, text_at(row, 1)?))
+      })
+      .collect::<Vec<_>>();
+   channels.sort_by_key(|(position, ..)| *position);
+   channels.into_iter().map(|(_, id, name)| (id, name)).collect()
+}
+
+/// The name of channel `id`, with its server's.
+async fn channel_label(id: u64, servers: &[(u64, String)]) -> String {
+   let rows = sql(
+      "SELECT k, json_extract(CAST(v AS TEXT), '$.name') FROM channels WHERE k LIKE ?1 LIMIT 1"
+         .to_owned(),
+      vec![format!("%:{id:020}")],
+   )
+   .await
+   .map(|rows| rows.rows)
+   .unwrap_or_default();
+   let Some(row) = rows.first() else {
+      return format!("Channel {id}");
+   };
+   let name = text_at(row, 1).unwrap_or_else(|| id.to_string());
+   let server = text_at(row, 0)
+      .and_then(|key| key.split_once(':')?.0.trim_start_matches('0').parse::<u64>().ok())
+      .and_then(|server| servers.iter().find(|(known, _)| *known == server))
+      .map(|(_, name)| name.clone());
+   match server {
+      Some(server) => format!("#{name} in {server}"),
+      None => format!("#{name}"),
+   }
+}
+
+thread_local! {
+   /// The rows the dialog lists, in order, so a Remove button finds its own.
+   static LISTED: RefCell<Vec<Picked>> = const { RefCell::new(Vec::new()) };
+   /// The server the dialog's second dropdown lists the channels of.
+   static PICKING: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+fn button(tag: u32, label: &str, style: ButtonStyle) -> Result<Node, UiError> {
+   Node::create(tag, &Component::Button(Button {
+      label: label.to_owned(),
+      icon: None,
+      style,
+      active: false,
+      disabled: false,
+   }))
+}
+
+fn row() -> Result<Node, UiError> {
+   Node::create(
+      DIALOG,
+      &Component::Row(Stack {
+         gap:   Space::Sm,
+         align: Align::Center,
+         wrap:  false,
+      }),
+   )
+}
+
+/// The picked servers and channels, each with a Remove button, and the
+/// dropdowns that add one: a server, then the whole server or one channel.
+async fn places(root: &Node) -> Result<(), UiError> {
+   let servers = server_names().await;
+   let mut listed = Vec::new();
+   for id in chosen(SERVERS) {
+      let name = servers
+         .iter()
+         .find(|(known, _)| *known == id)
+         .map_or_else(|| format!("Server {id}"), |(_, name)| name.clone());
+      listed.push(Picked { key: SERVERS, id, name: format!("{name}, every channel") });
+   }
+   for id in chosen(CHANNELS) {
+      listed.push(Picked { key: CHANNELS, id, name: channel_label(id, &servers).await });
+   }
+   root.insert(&label("Servers and channels whose new messages are translated")?, None);
+   if listed.is_empty() {
+      root.insert(&muted("None yet. Add one below, or right-click a server or channel")?, None);
+   }
+   for (at, place) in listed.iter().enumerate() {
+      let line = row()?;
+      line.insert(
+         &Node::create(DIALOG, &Component::Text(Text {
+            value: place.name.clone(),
+            style: TextStyle::Body,
+            color: None,
+         }))?,
+         None,
+      );
+      let at = u32::try_from(at).unwrap_or(u32::MAX - REMOVE);
+      line.insert(&button(REMOVE + at, "Remove", ButtonStyle::Secondary)?, None);
+      root.insert(&line, None);
+   }
+   LISTED.set(listed);
+   let picking = PICKING.get();
+   let mut entries = vec![SelectEntry {
+      value: String::new(),
+      label: "Add a server or channel".to_owned(),
+   }];
+   entries.extend(servers.iter().map(|(id, name)| SelectEntry {
+      value: id.to_string(),
+      label: name.clone(),
+   }));
+   root.insert(
+      &Node::create_select(PICK_SERVER, &Select {
+         entries,
+         selected: Some(picking.map(|id| id.to_string()).unwrap_or_default()),
+      })?,
+      None,
+   );
+   if let Some(server) = picking {
+      let mut entries = vec![
+         SelectEntry {
+            value: String::new(),
+            label: "Pick what to translate".to_owned(),
+         },
+         SelectEntry {
+            value: "server".to_owned(),
+            label: "Every channel of this server".to_owned(),
+         },
+      ];
+      entries.extend(channel_names(server).await.into_iter().map(|(id, name)| SelectEntry {
+         value: id.to_string(),
+         label: format!("#{name}"),
+      }));
+      root.insert(
+         &Node::create_select(PICK_PLACE, &Select {
+            entries,
+            selected: Some(String::new()),
+         })?,
+         None,
+      );
+   }
+   Ok(())
+}
+
+/// Draws the dialog again, after the list or the dropdowns changed.
+async fn reopen_settings() {
+   SETTINGS_DIALOG.with_borrow_mut(|dialog| drop(dialog.take()));
+   if let Err(err) = open_settings().await {
+      write(Level::Warn, &format!("no translate dialog: {}", err.name()));
+   }
+}
+
+/// The Translate dialog: the languages, the switches, and the servers
+/// and channels translated.
+async fn open_settings() -> Result<(), UiError> {
+   let prefs = Prefs::load();
+   let column = Stack {
+      gap:   Space::Sm,
+      align: Align::Stretch,
+      wrap:  false,
+   };
+   let root = Node::create(DIALOG, &Component::Column(column))?;
+   for (text, tag, selected, detect) in [
+      ("Language incoming messages are translated from", PICK_IN_FROM, &prefs.incoming_from, true),
+      ("Language incoming messages are translated to", PICK_IN, &prefs.incoming, false),
+      ("Language your messages are translated from", PICK_OUT_FROM, &prefs.outgoing_from, true),
+      ("Language your messages are translated to", PICK_OUT, &prefs.outgoing, false),
+   ] {
+      root.insert(&label(text)?, None);
+      root.insert(&Node::create_select(tag, &language_list(selected, detect))?, None);
+   }
+   root.insert(&Node::create(DIALOG, &Component::Divider)?, None);
+   for (tag, title, about, on) in [
+      (
+         TICK_AUTO_OUT,
+         "Auto Translate",
+         "Automatically translate your messages before sending, in every chat, or only in the \
+          servers and channels below once you list some. The translate button in the chat bar \
+          toggles this too",
+         prefs.auto_out,
+      ),
+      (
+         TICK_EVERYWHERE,
+         "Auto Translate Incoming",
+         "Automatically translate incoming messages from other users in every chat. Off, only the \
+          servers and channels below are",
+         prefs.everywhere,
+      ),
+      (
+         TICK_IN_PLACE,
+         "Immersive Mode",
+         "Show the translated version by default. A message always shows one version; click it or \
+          the translate icon next to its name to switch between original and translation.",
+         prefs.in_place,
+      ),
+   ] {
+      root.insert(
+         &Node::create(tag, &Component::Toggle(Toggle {
+            label: title.to_owned(),
+            on,
+         }))?,
+         None,
+      );
+      root.insert(&muted(about)?, None);
+   }
+   root.insert(&Node::create(DIALOG, &Component::Divider)?, None);
+   places(&root).await?;
+   let footer = Node::create(
+      DIALOG,
+      &Component::Row(Stack {
+         gap:   Space::Sm,
+         align: Align::Center,
+         wrap:  false,
+      }),
+   )?;
+   footer.insert(
+      &Node::create(
+         DONE,
+         &Component::Button(Button {
+            label:    "Done".to_owned(),
+            icon:     None,
+            style:    ButtonStyle::Primary,
+            active:   false,
+            disabled: false,
+         }),
+      )?,
+      None,
+   );
+   let dialog = open_dialog(
+      &Dialog {
+         title:    "Translate".to_owned(),
+         subtitle: None,
+         size:     DialogSize::Small,
+      },
+      &root,
+      Some(&footer),
+   )?;
+   SETTINGS_DIALOG.set(Some(dialog));
+   Ok(())
+}
+
+/// Lets your held-back message or edit go out as Discord built it, every
+/// field kept, with only its text in the outgoing language. A failed
+/// translation, or a channel outside the listed servers, lets it go as typed,
+/// so a message is never lost.
+async fn release_translated(token: u64, held: Held) {
+   let translated = async {
+      if !held.listed && !server_of(held.channel).await.is_some_and(listed_server) {
+         write(
+            Level::Info,
+            "this channel is not in a listed server, sent as typed",
+         );
+         return None;
+      }
+      let draft = Value::parse(&held.body)?;
+      let typed = draft.get("content")?.text()?;
+      let prefs = Prefs::load();
+      let options = Options::load();
+      match translate(
+         typed.trim(),
+         &prefs.outgoing_from,
+         &prefs.outgoing,
+         options.service,
+         &options.kagi_token,
+         false,
+      )
+      .await
+      {
+         Ok(translation) if base_language(&translation.from) != base_language(&prefs.outgoing) => {
+            write(
+               Level::Info,
+               &format!(
+                  "sending your message translated {} -> {}",
+                  translation.from, prefs.outgoing
+               ),
+            );
+            SENT.with_borrow_mut(|sent| {
+               if sent.len() >= 64 {
+                  sent.pop_front();
+               }
+               sent.push_back(Sent {
+                  nonce: draft.get("nonce").and_then(|nonce| nonce.text()),
+                  typed: typed.trim().to_owned(),
+                  sent:  translation.text.trim().to_owned(),
+                  label: translation.label.clone(),
+                  into:  language_name_of(&prefs.outgoing).to_owned(),
+               });
+            });
+            draft
+               .set("content", &json_string(&translation.text))
+               .then(|| draft.to_text())
+         },
+         Ok(translation) => {
+            write(
+               Level::Info,
+               &format!(
+                  "your message is already in {}, sent as typed",
+                  translation.from
+               ),
+            );
+            None
+         },
+         Err(err) => {
+            write(
+               Level::Warn,
+               &format!("translating your message: {err}, sent as typed"),
+            );
+            None
+         },
+      }
+   }
+   .await;
+   discord_write::release_request(token, translated.as_deref());
+}
+
+fn json_string(text: &str) -> String {
+   let mut out = String::with_capacity(text.len() + 2);
+   out.push('"');
+   for c in text.chars() {
+      match c {
+         '"' => out.push_str("\\\""),
+         '\\' => out.push_str("\\\\"),
+         '\n' => out.push_str("\\n"),
+         '\r' => out.push_str("\\r"),
+         '\t' => out.push_str("\\t"),
+         c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+         c => out.push(c),
+      }
+   }
+   out.push('"');
+   out
+}
+
 thread_local! {
    static NOTES: RefCell<Vec<(u64, String)>> = const { RefCell::new(Vec::new()) };
    static LANGUAGE_NAMES: RefCell<Option<HashMap<String, String>>> = const { RefCell::new(None) };
    static DECORATOR: RefCell<Option<Decorator>> = const { RefCell::new(None) };
-   static HOOKS: RefCell<Option<Subscription>> = const { RefCell::new(None) };
+   static HEADER_DECORATOR: RefCell<Option<Decorator>> = const { RefCell::new(None) };
+   static HOOKS: RefCell<Vec<Subscription>> = const { RefCell::new(Vec::new()) };
    static ACTION: RefCell<Option<Action>> = const { RefCell::new(None) };
+   static ORIGINAL_ACTION: RefCell<Option<Action>> = const { RefCell::new(None) };
+   /// Messages drawn in either of two versions.
+   static ORIGINALS: RefCell<Vec<Versions>> = const { RefCell::new(Vec::new()) };
+   /// Translated messages showing their original.
+   static SHOWING_ORIGINAL: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+   static CLICKS: RefCell<Option<Mounted>> = const { RefCell::new(None) };
+   static CHAT_BUTTON: RefCell<Option<(Node, Mounted)>> = const { RefCell::new(None) };
+   static SETTINGS_DIALOG: RefCell<Option<Mounted>> = const { RefCell::new(None) };
+   /// Your messages and edits held back to go out translated, by hold token.
+   static OUTBOX: RefCell<Vec<(u64, Held)>> = const { RefCell::new(Vec::new()) };
+   static OUTGOING_HOOKS: RefCell<Vec<Interceptor>> = const { RefCell::new(Vec::new()) };
+   static NEXT_SEND: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+   /// What your last messages went out as, so they never come back
+   /// translated, even when the account in front is not told apart.
+   static SENT: RefCell<std::collections::VecDeque<Sent>> = const { RefCell::new(std::collections::VecDeque::new()) };
    static UNLISTED: Cell<usize> = const { Cell::new(0) };
+   /// Drawn messages nothing looked at yet, oldest first.
+   static DRAWN: RefCell<VecDeque<u64>> = const { RefCell::new(VecDeque::new()) };
+   /// Drawn messages already looked at, so each is translated once however
+   /// often it is drawn.
+   static SEEN: RefCell<HashSet<u64>> = RefCell::new(HashSet::new());
+   static PUMPS: Cell<usize> = const { Cell::new(0) };
+   /// How often in a row the service failed a drawn message.
+   static FAILURES: Cell<u8> = const { Cell::new(0) };
+   /// Whether the drawn messages wait for the service to answer again.
+   static RESTING: Cell<bool> = const { Cell::new(false) };
+   /// How often each drawn message the cache lacked was looked for.
+   static LOOKS: RefCell<HashMap<u64, u8>> = RefCell::new(HashMap::new());
+   /// The ones of them that wait to be looked for again, together.
+   static LATER: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
    static MENUS: RefCell<Vec<Action>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -209,6 +970,23 @@ fn pick(key: &str, id: u64, on: bool) {
       list.push(id);
    }
    keep_chosen(key, &list);
+   look_again();
+}
+
+/// Moves IDs an earlier build kept in storage from the menus into their
+/// setting.
+fn adopt_stored(key: &str) {
+   let Some(json) = storage::get(key) else {
+      return;
+   };
+   let mut list = chosen(key);
+   for id in ids(json.trim().trim_matches('"')) {
+      if !list.contains(&id) {
+         list.push(id);
+      }
+   }
+   keep_chosen(key, &list);
+   storage::delete(key);
 }
 
 fn menu_row(tag: u32, target: MenuTarget, label: &str) -> Option<Action> {
@@ -254,6 +1032,344 @@ impl Drop for Unlisted {
    }
 }
 
+/// Whether new messages are translated anywhere, which is when drawn ones
+/// are looked at too.
+fn translates_somewhere() -> bool {
+   let options = Options::load();
+   stored_flag(EVERYWHERE).unwrap_or(options.everywhere)
+      || !ids(&options.servers).is_empty()
+      || !ids(&options.channels).is_empty()
+}
+
+/// Whether the messages of `channel` are translated as they come in: every
+/// chat, a picked channel, or one of a picked server, which `guild` names
+/// when the message carries it.
+async fn translated_here(channel: u64, guild: Option<u64>) -> bool {
+   if Prefs::load().everywhere || chosen(CHANNELS).contains(&channel) {
+      return true;
+   }
+   let servers = chosen(SERVERS);
+   if servers.is_empty() {
+      return false;
+   }
+   let guild = match guild {
+      Some(guild) => Some(guild),
+      None => server_of(channel).await,
+   };
+   guild.is_some_and(|guild| servers.contains(&guild))
+}
+
+/// Has a message drawn for the first time looked at, so the ones a chat
+/// already held when it opened are translated like the ones that come in.
+fn note_drawn(id: u64) {
+   if SEEN.with_borrow(|seen| seen.contains(&id)) || !translates_somewhere() {
+      return;
+   }
+   SEEN.with_borrow_mut(|seen| {
+      if seen.len() >= MAX_SEEN {
+         seen.clear();
+      }
+      seen.insert(id);
+   });
+   let dropped = DRAWN.with_borrow_mut(|drawn| {
+      let dropped = (drawn.len() >= MAX_DRAWN)
+         .then(|| drawn.pop_front())
+         .flatten();
+      drawn.push_back(id);
+      dropped
+   });
+   // One the chat scrolled past is looked at when it is drawn again.
+   if let Some(dropped) = dropped {
+      SEEN.with_borrow_mut(|seen| seen.remove(&dropped));
+   }
+   defer(DRAW, id);
+}
+
+/// Has the messages on screen looked at again, once where new messages are
+/// translated changed.
+fn look_again() {
+   SEEN.with_borrow_mut(HashSet::clear);
+   // Phones ask for the mark on some rows only, and for the note on all.
+   for decorator in [&HEADER_DECORATOR, &DECORATOR] {
+      decorator.with_borrow(|slot| {
+         if let Some(decorator) = slot.as_ref() {
+            decorator.invalidate(None);
+         }
+      });
+   }
+}
+
+/// Has drawn message `id` looked for again in a while, a few times: phones
+/// read it from Discord's cache, which takes a message some time after the
+/// chat draws it. Past them it waits to be drawn again. All that wait share
+/// one timer, so a screenful of them holds one callback.
+fn look_later(id: u64) {
+   let again = LOOKS.with_borrow_mut(|looks| {
+      if looks.len() >= MAX_DRAWN {
+         looks.clear();
+      }
+      let looked = looks.entry(id).or_default();
+      *looked += 1;
+      *looked <= MAX_LOOKS
+   });
+   if !again {
+      LOOKS.with_borrow_mut(|looks| looks.remove(&id));
+      SEEN.with_borrow_mut(|seen| seen.remove(&id));
+      return;
+   }
+   let (first, dropped) = LATER.with_borrow_mut(|later| {
+      let dropped = (later.len() >= MAX_DRAWN).then(|| later.remove(0));
+      later.push(id);
+      (later.len() == 1, dropped)
+   });
+   if let Some(dropped) = dropped {
+      SEEN.with_borrow_mut(|seen| seen.remove(&dropped));
+   }
+   if first {
+      defer(AGAIN, 0);
+   }
+}
+
+/// One run of [`translate_drawn`], counted while it works.
+struct Pump;
+
+impl Pump {
+   fn start() -> Option<Self> {
+      PUMPS.with(|running| {
+         (running.get() < DRAWN_AT_ONCE).then(|| {
+            running.set(running.get() + 1);
+            Self
+         })
+      })
+   }
+}
+
+impl Drop for Pump {
+   fn drop(&mut self) {
+      PUMPS.with(|running| running.set(running.get().saturating_sub(1)));
+   }
+}
+
+/// Translates the drawn messages that wait, a few at once: a chat opens with
+/// a screenful of them.
+async fn translate_drawn() {
+   if RESTING.get() {
+      return;
+   }
+   let Some(_pump) = Pump::start() else {
+      return;
+   };
+   while let Some(id) = DRAWN.with_borrow_mut(VecDeque::pop_front) {
+      let failed_before = FAILURES.get() > 0;
+      if !translate_drawn_one(id).await {
+         rest(id);
+         return;
+      }
+      // The service answers again: the rest go at the usual pace.
+      if failed_before && FAILURES.get() == 0 {
+         for _ in 1..DRAWN_AT_ONCE {
+            defer(DRAW, id);
+         }
+      }
+   }
+}
+
+/// Keeps drawn message `id` and the ones behind it for later, the service
+/// being down or out of quota: the chat draws a message once, so one given up
+/// here would stay as it is. Past [`MAX_RETRIES`] failures in a row they
+/// wait to be drawn again after all.
+fn rest(id: u64) {
+   DRAWN.with_borrow_mut(|drawn| drawn.push_front(id));
+   // Another of the messages translated at once already set the wait.
+   if RESTING.replace(true) {
+      return;
+   }
+   let failures = FAILURES.get().saturating_add(1);
+   if failures > MAX_RETRIES {
+      FAILURES.set(0);
+      RESTING.set(false);
+      let waiting = DRAWN.with_borrow_mut(std::mem::take);
+      write(
+         Level::Warn,
+         &format!(
+            "the translation service keeps failing, {} drawn messages wait to be drawn again",
+            waiting.len()
+         ),
+      );
+      SEEN.with_borrow_mut(|seen| {
+         for id in waiting {
+            seen.remove(&id);
+         }
+      });
+      return;
+   }
+   FAILURES.set(failures);
+   let wait = RETRY_MS
+      .saturating_mul(1 << (failures - 1))
+      .min(RETRY_MAX_MS);
+   write(
+      Level::Info,
+      &format!(
+         "the translation service failed, {} drawn messages wait {wait} ms",
+         DRAWN.with_borrow(VecDeque::len)
+      ),
+   );
+   defer(RETRY, wait.into());
+}
+
+/// Translates drawn message `id` where new messages are translated. False
+/// when the translation service failed.
+async fn translate_drawn_one(id: u64) -> bool {
+   if has_versions(id) {
+      return true;
+   }
+   let Some(message) = find_message(id).await else {
+      look_later(id);
+      return true;
+   };
+   LOOKS.with_borrow_mut(|looks| looks.remove(&id));
+   let Some(channel) = message.channel() else {
+      return true;
+   };
+   let author = message.author().and_then(|author| author.id());
+   // No one sent a message a plugin shows on this device, which Discord
+   // gives no author id: a preview of yours would come back translated.
+   if author == Some(0) {
+      return true;
+   }
+   let me = current_user();
+   if me.is_some() && author == me {
+      return true;
+   }
+   if !translated_here(channel, message.guild()).await {
+      return true;
+   }
+   translate_message(&message, true, None).await
+}
+
+/// A message of yours that went out translated.
+struct Sent {
+   /// The nonce Discord gave the draft, which comes back on the message.
+   nonce: Option<String>,
+   typed: String,
+   sent:  String,
+   /// The language you typed in.
+   label: String,
+   /// The language it went out in.
+   into:  String,
+}
+
+/// Your message or edit held back until it is translated: the body Discord
+/// built, and its channel, listed or else maybe in a listed server.
+struct Held {
+   body:    String,
+   channel: u64,
+   listed:  bool,
+}
+
+/// A message drawn in one of two versions, a click switching between them.
+struct Versions {
+   id:          u64,
+   channel:     u64,
+   guild:       Option<u64>,
+   original:    String,
+   translation: String,
+   /// The original's language.
+   label:       String,
+   /// For a message of yours, the language it went out in: its original is
+   /// what you typed, and its translation what was sent.
+   sent_in:     Option<String>,
+}
+
+impl Versions {
+   /// What the note under the message says while it shows the original or
+   /// the translation.
+   fn note(&self, showing_original: bool) -> String {
+      match (&self.sent_in, showing_original) {
+         (Some(into), true) => format!("Sent in {into}. Click to show it as sent"),
+         (Some(into), false) => format!("As sent in {into}. Click to show what you wrote"),
+         (None, true) => "Original. Click to show the translation".to_owned(),
+         (None, false) => translated_note(&self.label),
+      }
+   }
+}
+
+/// Shows a message you sent translated as you typed it, with what went out
+/// a click away, whatever the client drew from your draft. True when it is
+/// one of yours that went out translated, which what Discord holds tells: a
+/// request that could not wait for its translation went out as typed.
+fn show_sent(message: &Message) -> bool {
+   let content = message.content().unwrap_or_default();
+   let nonce = message.nonce();
+   let Some((typed, label, into)) = SENT.with_borrow(|list| {
+      list
+         .iter()
+         .find(|entry| (nonce.is_some() && entry.nonce == nonce) || entry.sent == content.trim())
+         .map(|entry| (entry.typed.clone(), entry.label.clone(), entry.into.clone()))
+   }) else {
+      return false;
+   };
+   if content.trim() == typed {
+      write(Level::Info, "your message went out as typed, not translated");
+      return false;
+   }
+   let Some(id) = message.id() else {
+      return true;
+   };
+   let Some(channel) = message.channel() else {
+      return true;
+   };
+   let guild = message.guild();
+   // The translation is the text Discord holds.
+   if !give_text(id, channel, guild, &typed) {
+      write(
+         Level::Warn,
+         &format!("showing your message {id} as you typed it failed"),
+      );
+      return true;
+   }
+   keep_versions(
+      Versions {
+         id,
+         channel,
+         guild,
+         original: typed,
+         translation: content,
+         label,
+         sent_in: Some(into),
+      },
+      true,
+   );
+   write(
+      Level::Info,
+      &format!("showing your message {id} as you typed it"),
+   );
+   true
+}
+
+/// The server `channel` is in, from the `<server>:<channel>` key Phoenix
+/// keeps it under, where DMs have server 0.
+async fn server_of(channel: u64) -> Option<u64> {
+   let rows = sql(
+      "SELECT k FROM channels WHERE k LIKE ?1 LIMIT 1".to_owned(),
+      vec![format!("%:{channel:020}")],
+   )
+   .await
+   .ok()?;
+   let Some(stores::Cell::Text(key)) = rows.rows.into_iter().next()?.into_iter().next() else {
+      return None;
+   };
+   key.split_once(':')?
+      .0
+      .parse()
+      .ok()
+      .filter(|server| *server != 0)
+}
+
+fn listed_server(server: u64) -> bool {
+   Prefs::load().everywhere || chosen(SERVERS).contains(&server)
+}
+
 fn base_language(code: &str) -> String {
    code.split('-').next().unwrap_or(code).to_ascii_lowercase()
 }
@@ -290,12 +1406,12 @@ async fn language_name(code: &str) -> String {
    map.get(code).cloned().unwrap_or_else(|| code.to_owned())
 }
 
-async fn google(text: &str, target: &str) -> Result<Translation, String> {
+async fn google(text: &str, source: &str, target: &str) -> Result<Translation, String> {
    let query = [
       ("params.client", "gtx"),
       ("dataTypes", "TRANSLATION"),
       ("key", GOOGLE_KEY),
-      ("query.sourceLanguage", "auto"),
+      ("query.sourceLanguage", source),
       ("query.targetLanguage", target),
       ("query.text", text),
    ]
@@ -330,12 +1446,13 @@ async fn kagi(
    token: &str,
    best: bool,
    text: &str,
+   source: &str,
    target: &str,
    fallback: bool,
 ) -> Result<Translation, String> {
    let body = KagiBody {
       text:            text.to_owned(),
-      source_lang:     "auto".to_owned(),
+      source_lang:     source.to_owned(),
       target_lang:     target.to_owned(),
       skip_definition: true,
       model:           if best {
@@ -359,7 +1476,7 @@ async fn kagi(
       200 => {},
       429 if fallback => {
          write(Level::Warn, "Kagi quota exceeded, using Google");
-         return google(text, target).await;
+         return google(text, source, target).await;
       },
       429 => return Err("Kagi quota exceeded".to_owned()),
       401 | 403 => return Err("Kagi rejected the session token".to_owned()),
@@ -387,18 +1504,19 @@ async fn kagi(
 /// quota goes to Google instead.
 async fn translate(
    text: &str,
+   source: &str,
    target: &str,
    service: Service,
    token: &str,
    fallback: bool,
 ) -> Result<Translation, String> {
    let best = match service {
-      Service::Google => return google(text, target).await,
+      Service::Google => return google(text, source, target).await,
       Service::Kagi => false,
       Service::KagiBest => true,
    };
    if !token.trim().is_empty() {
-      return kagi(token.trim(), best, text, target, fallback).await;
+      return kagi(token.trim(), best, text, source, target, fallback).await;
    }
    if !fallback {
       return Err("Kagi is selected without a session token".to_owned());
@@ -407,7 +1525,7 @@ async fn translate(
       Level::Warn,
       "Kagi is selected without a session token, using Google",
    );
-   google(text, target).await
+   google(text, source, target).await
 }
 
 fn url_encode(value: &str) -> String {
@@ -421,6 +1539,35 @@ fn url_encode(value: &str) -> String {
       }
    }
    out
+}
+
+fn redraw_header(id: u64) {
+   HEADER_DECORATOR.with_borrow(|slot| {
+      if let Some(decorator) = slot.as_ref() {
+         decorator.invalidate(Some(id));
+      }
+   });
+}
+
+/// Says which version of message `id` shows. Where the mark tells it, which
+/// takes no line, a note left under the message goes.
+fn say_version(id: u64, note: String) {
+   if !marks() {
+      show_under(id, note);
+      return;
+   }
+   let had = NOTES.with_borrow_mut(|notes| {
+      let before = notes.len();
+      notes.retain(|(key, _)| *key != id);
+      notes.len() != before
+   });
+   if had {
+      DECORATOR.with_borrow(|slot| {
+         if let Some(decorator) = slot.as_ref() {
+            decorator.invalidate(Some(id));
+         }
+      });
+   }
 }
 
 fn show_under(id: u64, text: String) {
@@ -438,18 +1585,133 @@ fn show_under(id: u64, text: String) {
    });
 }
 
-/// Translates message `id` and draws the result under it. An `automatic`
-/// translation of a new message stays with the selected service and only logs
-/// what went wrong.
-async fn translate_message(id: u64, content: &str, automatic: bool) {
-   if content.trim().is_empty() {
+/// Gives Discord `text` as the text of message `id` and nothing else of it.
+/// An update changes only what it names, so the files and embeds the message
+/// has by now stay as they are, whatever an edit or another plugin did to
+/// them since this plugin last saw it.
+fn give_text(id: u64, channel: u64, guild: Option<u64>, text: &str) -> bool {
+   let guild = guild.map_or_else(String::new, |guild| format!(",\"guild_id\":\"{guild}\""));
+   let update = format!(
+      "{{\"id\":\"{id}\",\"channel_id\":\"{channel}\"{guild},\"content\":{}}}",
+      json_string(text)
+   );
+   enqueue(Event::MessageUpdate.name(), &update).is_ok()
+}
+
+/// Puts the translation in place of the text, keeping both versions so a
+/// click switches between them. False when Discord could not be given the
+/// edit.
+fn replace_text(message: &Message, original: &str, text: &str, label: &str) -> bool {
+   let (Some(id), Some(channel)) = (message.id(), message.channel()) else {
+      return false;
+   };
+   let guild = message.guild();
+   if !give_text(id, channel, guild, text) {
+      return false;
+   }
+   keep_versions(
+      Versions {
+         id,
+         channel,
+         guild,
+         original: original.to_owned(),
+         translation: text.to_owned(),
+         label: label.to_owned(),
+         sent_in: None,
+      },
+      false,
+   );
+   true
+}
+
+/// Remembers both versions of a message Discord was just given one of, the
+/// original when `showing_original`, and says which one shows.
+fn keep_versions(versions: Versions, showing_original: bool) {
+   let id = versions.id;
+   let note = versions.note(showing_original);
+   ORIGINALS.with_borrow_mut(|originals| {
+      originals.retain(|known| known.id != id);
+      originals.push(versions);
+      if originals.len() > MAX_NOTES {
+         originals.remove(0);
+      }
+   });
+   SHOWING_ORIGINAL.with_borrow_mut(|shown| {
+      shown.retain(|key| *key != id);
+      if showing_original {
+         shown.push(id);
+         if shown.len() > MAX_NOTES {
+            shown.remove(0);
+         }
+      }
+   });
+   say_version(id, note);
+   redraw_header(id);
+}
+
+fn translated_note(label: &str) -> String {
+   format!("Translated from {label}. Click to show the original")
+}
+
+fn has_versions(id: u64) -> bool {
+   ORIGINALS.with_borrow(|originals| originals.iter().any(|known| known.id == id))
+}
+
+/// Shows the other version of a translated message: the original when the
+/// translation shows, the translation when the original does.
+fn toggle(id: u64) {
+   let showing_original = SHOWING_ORIGINAL.with_borrow(|shown| shown.contains(&id));
+   let switched = ORIGINALS.with_borrow(|originals| {
+      let versions = originals.iter().find(|known| known.id == id)?;
+      let text = if showing_original {
+         &versions.translation
+      } else {
+         &versions.original
+      };
+      Some((
+         give_text(id, versions.channel, versions.guild, text),
+         versions.note(!showing_original),
+      ))
+   });
+   let Some((true, note)) = switched else {
+      write(
+         Level::Warn,
+         &format!("switching the version of {id} failed"),
+      );
       return;
+   };
+   SHOWING_ORIGINAL.with_borrow_mut(|shown| {
+      if showing_original {
+         shown.retain(|key| *key != id);
+      } else {
+         shown.push(id);
+         if shown.len() > MAX_NOTES {
+            shown.remove(0);
+         }
+      }
+   });
+   say_version(id, note);
+   redraw_header(id);
+}
+
+/// Translates `message` and shows the result. An `automatic` translation of
+/// a new or drawn message stays with the selected service and only logs what
+/// went wrong. False when the service failed.
+async fn translate_message(message: &Message, automatic: bool, to: Option<&str>) -> bool {
+   let Some(id) = message.id() else {
+      return true;
+   };
+   let content = message.content().unwrap_or_default();
+   if content.trim().is_empty() {
+      return true;
    }
    let options = Options::load();
-   let target = options.target.trim();
+   let prefs = Prefs::load();
+   let target = to.unwrap_or_else(|| prefs.incoming.trim());
    let target = if target.is_empty() { "en" } else { target };
    let translation = match translate(
       content.trim(),
+      &prefs.incoming_from,
       target,
       options.service,
       &options.kagi_token,
@@ -457,14 +1719,17 @@ async fn translate_message(id: u64, content: &str, automatic: bool) {
    )
    .await
    {
-      Ok(translation) => translation,
+      Ok(translation) => {
+         FAILURES.set(0);
+         translation
+      },
       Err(err) => {
          if !automatic {
             show_under(id, format!("Translation failed: {err}"));
          } else {
             write(Level::Warn, &format!("translating {id}: {err}"));
          }
-         return;
+         return false;
       },
    };
    if base_language(&translation.from) == base_language(target)
@@ -474,30 +1739,62 @@ async fn translate_message(id: u64, content: &str, automatic: bool) {
          let name = language_name(&base_language(target)).await;
          show_under(id, format!("Already in {name}"));
       }
-      return;
+      return true;
+   }
+   if prefs.in_place {
+      if replace_text(message, &content, &translation.text, &translation.label) {
+         write(Level::Info, &format!("replaced {id} with its translation"));
+         return true;
+      }
+      write(
+         Level::Warn,
+         &format!("replacing {id} failed, shown under it"),
+      );
    }
    show_under(id, format!("{} ({})", translation.text, translation.label));
+   true
 }
 
 struct Translate;
 
 #[sunbird_sdk::plugin(
    settings: Options,
-   grants: [gateway, http],
+   grants: [gateway, rewrite, http, discord_write],
    description: "Translates messages from the message menu, or every message in selected servers and channels, using Kagi or Google",
-   version: "0.3.2",
+   version: "0.4.2",
    author: "amaanq",
    // The first loader with settings.set, which the menus write through.
-   min_sunbird: "2026.12.19.1820",
+   min_sunbird: "2026.12.22.1726",
 )]
 impl Plugin for Translate {
    async fn init() -> Result<(), String> {
-      let subscription = subscribe(0, Event::MessageCreate.name(), Filter {
+      adopt_stored(SERVERS);
+      adopt_stored(CHANNELS);
+      let all = Filter {
          channel: None,
          guild:   None,
          author:  None,
+      };
+      // Updates come back for your translated edits, and show as you typed.
+      let subscriptions = vec![
+         subscribe(0, Event::MessageCreate.name(), all)?,
+         subscribe(0, Event::MessageUpdate.name(), all)?,
+      ];
+      let decorator = decorate(NOTE, Decoration::MessageContent.name(), 0)?;
+      // Hosts from before `message-mark` draw the icon as a header piece.
+      let mark = decorate(HEADER, Decoration::MessageMark.name(), 0)
+         .or_else(|_| decorate(HEADER, Decoration::MessageHeader.name(), 0))?;
+      HEADER_DECORATOR.set(Some(mark));
+      let original = add_message_action(1, &MessageAction {
+         row:         UiChoice {
+            label:  "Switch original / translation".to_owned(),
+            icon:   None,
+            danger: false,
+         },
+         priority:    0,
+         conditional: true,
+         children:    vec![],
       })?;
-      let decorator = decorate(0, Decoration::MessageContent.name(), 0)?;
       let action = add_message_action(0, &MessageAction {
          row:         UiChoice {
             label:  "Translate".to_owned(),
@@ -506,11 +1803,41 @@ impl Plugin for Translate {
          },
          priority:    0,
          conditional: true,
-         children:    vec![],
+         children:    LANGUAGES
+            .iter()
+            .map(|(_, name)| {
+               UiChoice {
+                  label:  (*name).to_owned(),
+                  icon:   None,
+                  danger: false,
+               }
+            })
+            .collect(),
       })?;
       DECORATOR.set(Some(decorator));
-      HOOKS.set(Some(subscription));
+      HOOKS.set(subscriptions);
       ACTION.set(Some(action));
+      ORIGINAL_ACTION.set(Some(original));
+      mount_button();
+      OUTGOING_HOOKS.set(vec![
+         intercept_requests(0, &Route {
+            method:   Some(ApiMethod::Post),
+            endpoint: Api::Messages.into(),
+         }),
+         intercept_requests(0, &Route {
+            method:   Some(ApiMethod::Patch),
+            endpoint: Api::Message.into(),
+         }),
+      ]);
+      match add_message_click(CLICK) {
+         Ok(mounted) => CLICKS.set(Some(mounted)),
+         Err(err) => {
+            write(
+               Level::Warn,
+               &format!("no click to switch versions: {}", err.name()),
+            )
+         },
+      }
       MENUS.set(
          [
             (ADD_SERVER, MenuTarget::Guild, "Translate new messages"),
@@ -561,21 +1888,41 @@ impl Plugin for Translate {
       toast(done);
    }
 
+   /// The settings page and the chat bar dialog change the same choices, so
+   /// whichever changed one last wins.
+   async fn setting_changed(key: OptionsKey, options: Options) {
+      match key {
+         OptionsKey::Everywhere => store_flag(EVERYWHERE, options.everywhere),
+         OptionsKey::Target => store_text(INCOMING, options.target.trim()),
+         OptionsKey::SentTarget => store_text(OUTGOING, options.sent_target.trim()),
+         OptionsKey::TranslateSent => store_flag(AUTO_OUT, options.translate_sent),
+         OptionsKey::Replace => store_flag(IN_PLACE, options.replace),
+         _ => {},
+      }
+      look_again();
+      redraw_button();
+   }
+
    async fn gateway_event(_tag: u32, payload: &Payload) {
       let Some(message) = payload.message() else {
-         return;
-      };
-      let Some(id) = message.id() else {
          return;
       };
       let Some(channel) = message.channel() else {
          return;
       };
-      let listed = chosen(CHANNELS).contains(&channel);
+      if show_sent(&message) || payload.event() == Event::MessageUpdate.name() {
+         return;
+      }
+      let me = current_user();
+      if me.is_some() && message.author().and_then(|author| author.id()) == me {
+         return;
+      }
+      let everywhere = Prefs::load().everywhere;
+      let guild = message.guild();
+      let listed = chosen(CHANNELS).contains(&channel) || (everywhere && guild.is_none());
       if !listed
-         && !message
-            .guild()
-            .is_some_and(|guild| chosen(SERVERS).contains(&guild))
+         && !everywhere
+         && !guild.is_some_and(|guild| chosen(SERVERS).contains(&guild))
       {
          return;
       }
@@ -585,47 +1932,258 @@ impl Plugin for Translate {
          let Some(running) = Unlisted::start() else {
             write(
                Level::Warn,
-               &format!("skipped {id}: {MAX_UNLISTED} server messages are already translating"),
+               &format!(
+                  "skipped {}: {MAX_UNLISTED} server messages are already translating",
+                  message.id().unwrap_or_default()
+               ),
             );
             return;
          };
          Some(running)
       };
-      let content = message.content().unwrap_or_default();
-      translate_message(id, &content, true).await;
+      translate_message(&message, true, None).await;
       drop(running);
    }
 
-   fn action_visible(_tag: u32, message: &sunbird::plugin::entities::Message) -> bool {
-      message
-         .content()
-         .is_some_and(|content| !content.trim().is_empty())
-   }
-
-   async fn message_action(
-      _tag: u32,
-      _child: Option<u32>,
-      message: &sunbird::plugin::entities::Message,
-   ) {
+   fn action_visible(tag: u32, message: &Message) -> bool {
       let Some(id) = message.id() else {
-         return;
+         return false;
       };
-      let content = message.content().unwrap_or_default();
-      translate_message(id, &content, false).await;
+      let replaced = has_versions(id);
+      match tag {
+         0 => {
+            !replaced
+               && message
+                  .content()
+                  .is_some_and(|content| !content.trim().is_empty())
+         },
+         1 => replaced,
+         _ => false,
+      }
    }
 
-   fn render(_tag: u32, id: u64) -> Option<Rendered> {
-      NOTES.with_borrow(|notes| {
-         notes.iter().find(|(key, _)| *key == id).map(|(_, text)| {
-            Rendered {
-               pieces: vec![Piece {
-                  text:  text.clone(),
-                  color: None,
-                  icons: vec![],
-               }],
-               tint:   None,
+   async fn message_action(tag: u32, child: Option<u32>, message: &Message) {
+      match tag {
+         0 => {
+            let to = child
+               .and_then(|index| LANGUAGES.get(index as usize))
+               .map(|(code, _)| *code);
+            translate_message(message, false, to).await;
+         },
+         1 => {
+            if let Some(id) = message.id() {
+               toggle(id);
             }
-         })
+         },
+         _ => {},
+      }
+   }
+
+   fn message_clicked(_tag: u32, message: &Message) -> bool {
+      // Only the mark, or the note where none is drawn, switches versions: a
+      // click on the text stays Discord's and other plugins'.
+      if clicked_on() != ClickSpot::Decoration {
+         return false;
+      }
+      let Some(id) = message.id().filter(|id| has_versions(*id)) else {
+         return false;
+      };
+      defer(CLICK, id);
+      true
+   }
+
+   async fn deferred(tag: u32, id: u64) {
+      match tag {
+         CLICK => toggle(id),
+         DRAW => translate_drawn().await,
+         RETRY => {
+            sleep(u32::try_from(id).unwrap_or(RETRY_MAX_MS)).await;
+            RESTING.set(false);
+            translate_drawn().await;
+         },
+         AGAIN => {
+            sleep(LOOK_AGAIN_MS).await;
+            let later = LATER.with_borrow_mut(std::mem::take);
+            write(
+               Level::Info,
+               &format!("looking again for {} drawn messages Discord's cache lacked", later.len()),
+            );
+            DRAWN.with_borrow_mut(|drawn| drawn.extend(later));
+            translate_drawn().await;
+         },
+         SEND => {
+            let held = OUTBOX.with_borrow_mut(|outbox| {
+               let index = outbox.iter().position(|(key, ..)| *key == id)?;
+               Some(outbox.remove(index))
+            });
+            if let Some((token, held)) = held {
+               release_translated(token, held).await;
+            }
+         },
+         _ => {},
+      }
+   }
+
+   /// Holds back your message or edit when it should go out translated: only
+   /// its text changes, so its files go out with it. One without text goes
+   /// out as it is.
+   fn discord_request(
+      _tag: u32,
+      request: ApiRequest,
+      body: &Body,
+   ) -> discord_write_handler::RequestVerdict {
+      let keep = discord_write_handler::RequestVerdict::Keep;
+      if !matches!(request.method, ApiMethod::Post | ApiMethod::Patch) {
+         return keep;
+      }
+      if !Prefs::load().auto_out {
+         return keep;
+      }
+      let Some(channel) = request.channel else {
+         return keep;
+      };
+      let (servers, channels) = (chosen(SERVERS), chosen(CHANNELS));
+      // Every chat while nothing is picked, else only the
+      // picked ones.
+      let listed = (servers.is_empty() && channels.is_empty()) || channels.contains(&channel);
+      // A channel's server takes a query, so the release checks it.
+      if !listed && servers.is_empty() {
+         return keep;
+      }
+      let Some(text) = body.text() else {
+         return keep;
+      };
+      let Some(draft) = Value::parse(&text) else {
+         return keep;
+      };
+      let typed = draft
+         .get("content")
+         .and_then(|content| content.text())
+         .unwrap_or_default();
+      if typed.trim().is_empty() {
+         return keep;
+      }
+      let id = NEXT_SEND.get();
+      // Where the request cannot wait, like on phones, it goes out as typed.
+      if !discord_write::hold_request(id) {
+         write(
+            Level::Info,
+            "this request cannot wait for a translation, sent as typed",
+         );
+         return keep;
+      }
+      NEXT_SEND.set(id + 1);
+      OUTBOX.with_borrow_mut(|outbox| {
+         outbox.push((id, Held {
+            body: text,
+            channel,
+            listed,
+         }));
+      });
+      defer(SEND, id);
+      keep
+   }
+
+   async fn ui_event(tag: u32, event: ui_handler::Event, _place: Place) {
+      use ui_handler::Event;
+      match (tag, event) {
+         (BUTTON, Event::Press) => {
+            if let Err(err) = open_settings().await {
+               write(Level::Warn, &format!("no translate dialog: {}", err.name()));
+            }
+         },
+         (PICK_IN, Event::Input(code)) => store_text(INCOMING, &code),
+         (PICK_OUT, Event::Input(code)) => store_text(OUTGOING, &code),
+         (TICK_AUTO_OUT, Event::Toggled(on)) => store_flag(AUTO_OUT, on),
+         (TICK_IN_PLACE, Event::Toggled(on)) => store_flag(IN_PLACE, on),
+         (TICK_EVERYWHERE, Event::Toggled(on)) => {
+            store_flag(EVERYWHERE, on);
+            look_again();
+         },
+         (PICK_IN_FROM, Event::Input(code)) => store_text(INCOMING_FROM, &code),
+         (PICK_OUT_FROM, Event::Input(code)) => store_text(OUTGOING_FROM, &code),
+         (PICK_SERVER, Event::Input(server)) => {
+            PICKING.set(server.parse().ok());
+            reopen_settings().await;
+         },
+         (PICK_PLACE, Event::Input(place)) => {
+            let Some(server) = PICKING.get() else {
+               return;
+            };
+            if place == "server" {
+               pick(SERVERS, server, true);
+            } else if let Ok(channel) = place.parse() {
+               pick(CHANNELS, channel, true);
+            } else {
+               return;
+            }
+            PICKING.set(None);
+            reopen_settings().await;
+         },
+         (tag, Event::Press) if tag >= REMOVE => {
+            let place = LISTED.with_borrow(|listed| {
+               listed
+                  .get(usize::try_from(tag - REMOVE).unwrap_or(usize::MAX))
+                  .map(|place| (place.key, place.id))
+            });
+            if let Some((key, id)) = place {
+               pick(key, id, false);
+            }
+            reopen_settings().await;
+         },
+         (DONE, Event::Press) | (DIALOG, Event::Dismissed) => {
+            SETTINGS_DIALOG.with_borrow_mut(|dialog| drop(dialog.take()));
+         },
+         _ => {},
+      }
+      redraw_button();
+   }
+
+   fn render(tag: u32, id: u64) -> Option<Rendered> {
+      if tag == HEADER {
+         if !has_versions(id) {
+            note_drawn(id);
+            return None;
+         }
+         let original = SHOWING_ORIGINAL.with_borrow(|shown| shown.contains(&id));
+         return Some(Rendered {
+            pieces: vec![Piece {
+               text:  String::new(),
+               color: None,
+               icons: vec![Glyph {
+                  art:   GlyphArt::Svg(ICON.to_owned()),
+                  color: Some(if original {
+                     SHOWING_ORIGINAL_COLOR
+                  } else {
+                     SHOWING_TRANSLATION
+                  }),
+                  uri:   matches!(running_on(), Platform::Android)
+                     .then(|| ICON_ANDROID.to_owned()),
+               }],
+            }],
+            tint:   None,
+         });
+      }
+      let note = NOTES.with_borrow(|notes| {
+         notes
+            .iter()
+            .find(|(key, _)| *key == id)
+            .map(|(_, text)| text.clone())
+      });
+      let Some(text) = note else {
+         // Phones ask for the mark on some rows only, and for this on all.
+         if !has_versions(id) {
+            note_drawn(id);
+         }
+         return None;
+      };
+      Some(Rendered {
+         pieces: vec![Piece {
+            text,
+            color: None,
+            icons: vec![],
+         }],
+         tint:   None,
       })
    }
 }
