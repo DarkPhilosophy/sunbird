@@ -158,22 +158,43 @@ pub fn active(decoration: Decoration) -> bool {
    COUNTS[slot(decoration)].load(Ordering::Acquire) > 0
 }
 
+/// How often [`render`] asks a decorator whose plugin was busy, each ask
+/// waiting on the plugin as long as a blocking hook does.
+const BUSY_TRIES: usize = 8;
+
+/// What `ask` gives for each of `decorators`. One that is busy is asked again
+/// once the others were, [`BUSY_TRIES`] times at most, since what a row
+/// draws is kept and a decorator that was skipped would stay undrawn on it.
+fn settle<T>(mut decorators: Vec<u64>, mut ask: impl FnMut(u64) -> Result<Option<T>, Busy>) -> Vec<T> {
+   let mut drawn = Vec::new();
+   for _ in 0..BUSY_TRIES {
+      decorators.retain(|decorator| {
+         match ask(*decorator) {
+            Ok(rendered) => {
+               drawn.extend(rendered);
+               false
+            },
+            Err(Busy) => true,
+         }
+      });
+      if decorators.is_empty() {
+         break;
+      }
+   }
+   drawn
+}
+
 /// What each plugin decorating at `decoration` draws for `id`, by priority.
+/// Blocks on each plugin, and on a busy one more than once.
 #[must_use]
-#[expect(
-   clippy::needless_collect,
-   reason = "plugins may register or drop decorators, so the lock goes before calling them"
-)]
 pub fn render(decoration: Decoration, id: u64) -> Vec<Rendered> {
+   // Plugins may register or drop decorators, so the lock goes before calling them.
    let decorators = lock(&REGISTRATIONS)
       .iter()
       .filter(|registration| registration.decorator.decoration == decoration)
       .map(|registration| registration.decorator.id)
       .collect::<Vec<_>>();
-   let mut drawn = decorators
-      .into_iter()
-      .filter_map(|decorator| render_one(decorator, id).ok().flatten())
-      .collect::<Vec<_>>();
+   let mut drawn = settle(decorators, |decorator| render_one(decorator, id));
    drawn.sort_by_key(|rendered| rendered.priority);
    drawn
 }
@@ -288,5 +309,42 @@ impl From<ui::Glyph> for Glyph {
          color: glyph.color,
          uri: glyph.uri,
       }
+   }
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   #[test]
+   fn a_busy_decorator_is_asked_again() {
+      let mut asks = Vec::new();
+      let drawn = settle(vec![1, 2, 3], |decorator| {
+         asks.push(decorator);
+         let asked = asks.iter().filter(|asked| **asked == decorator).count();
+         match decorator {
+            // Busy for its first two asks.
+            1 if asked < 3 => Err(Busy),
+            // Draws nothing.
+            2 => Ok(None),
+            _ => Ok(Some(decorator)),
+         }
+      });
+      assert_eq!(drawn, [3, 1], "the busy one draws once its plugin is free");
+      assert_eq!(asks, [1, 2, 3, 1, 1], "only the busy one is asked again");
+   }
+
+   #[test]
+   fn a_decorator_that_stays_busy_is_given_up() {
+      let mut asks = 0;
+      let drawn = settle(vec![1, 2], |decorator| {
+         if decorator == 1 {
+            asks += 1;
+            return Err(Busy);
+         }
+         Ok(Some(decorator))
+      });
+      assert_eq!(drawn, [2]);
+      assert_eq!(asks, BUSY_TRIES);
    }
 }
