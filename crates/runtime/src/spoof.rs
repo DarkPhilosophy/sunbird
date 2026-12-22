@@ -1018,13 +1018,17 @@ mod tests {
          named(Some(headers[1].1.clone())).as_deref(),
          Some("Playstation/Discord Embedded")
       );
-      // The sign-out goes out as its sign-in did, which then is forgotten.
+      // The sign-out goes out as its sign-in did, and so does what the token
+      // still sends after it, since a sign-out can fail.
       assert_eq!(
          named(request("POST", "/auth/logout", Some(&fresh), &native)).as_deref(),
          Some("Playstation/Discord Embedded")
       );
       withdraw(901);
-      assert_eq!(request("GET", "/users/@me", Some(&fresh), &native), None);
+      assert_eq!(
+         named(request("GET", "/users/@me", Some(&fresh), &native)).as_deref(),
+         Some("Playstation/Discord Embedded")
+      );
       assert_eq!(request("GET", "/experiments", None, &native), None);
    }
 
