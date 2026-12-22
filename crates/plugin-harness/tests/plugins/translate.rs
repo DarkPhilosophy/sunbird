@@ -1,4 +1,7 @@
-use phoenix_runtime::Decoration;
+use phoenix_runtime::{
+   Decoration,
+   MountSlot,
+};
 use plugin_harness::{
    App,
    Draft,
@@ -87,10 +90,24 @@ fn under(app: &App, message: u64) -> Vec<String> {
       .collect()
 }
 
-/// Checks what tells which version of `message` shows: its mark everywhere,
-/// which Android draws with Discord's own icon, and where no mark is drawn
-/// the `note` under it too.
+/// How much tells which version of `message` shows, once drawing it has done
+/// what it starts: its mark, or the note under it on iOS, which draws no mark.
+fn tellers(app: &App, message: u64) -> usize {
+   let spot = if matches!(app.host(), Host::Ios) {
+      Decoration::MessageContent
+   } else {
+      Decoration::MessageMark
+   };
+   app.decorations(spot, message).len()
+}
+
+/// Checks what tells which version of `message` shows: its mark, which
+/// Android draws with Discord's own icon, and on iOS the `note` under it.
 fn tells_version(app: &App, message: u64, note: &str) {
+   if matches!(app.host(), Host::Ios) {
+      assert_eq!(under(app, message), [note]);
+      return;
+   }
    let marks = app.decorations(Decoration::MessageMark, message);
    assert_eq!(marks.len(), 1);
    let drawable = marks[0].icons().any(|icon| {
@@ -100,11 +117,32 @@ fn tells_version(app: &App, message: u64, note: &str) {
          .is_some_and(|uri| uri.starts_with("res://"))
    });
    assert_eq!(drawable, matches!(app.host(), Host::Android));
-   if matches!(app.host(), Host::Ios) {
-      assert_eq!(under(app, message), [note]);
-   } else {
-      assert!(under(app, message).is_empty());
-   }
+   assert!(under(app, message).is_empty());
+}
+
+const TRANSLATED: &str = "Translated from Spanish. Click to show the original";
+
+/// The texts the plugin gave messages since, in order.
+fn given(app: &App) -> Vec<(u64, String)> {
+   app.edits()
+      .iter()
+      .map(|edit| (edit.id(), edit.content().to_owned()))
+      .collect()
+}
+
+/// Has the chat hold `message`: desktop reads it as drawn, and phones from
+/// their cache.
+fn show(app: &App, message: &Message) {
+   app.draw_message(message);
+   app.cache_message(message);
+}
+
+/// Whether the plugin asked Google about `part`, a pair of the query.
+fn asked_with(app: &App, part: &str) -> bool {
+   app.fetched()
+      .iter()
+      .filter_map(|url| url.strip_prefix(TRANSLATE))
+      .any(|query| query.trim_start_matches('?').split('&').any(|pair| pair == part))
 }
 
 /// Shows the other version of `message`: by a click on desktop, and from the
@@ -147,7 +185,7 @@ scenario!(puts_the_translation_in_place_of_the_text, |app| {
    tells_version(
       app,
       900,
-      "Translated from Spanish. Click to show the original",
+      TRANSLATED,
    );
 });
 
@@ -169,7 +207,7 @@ scenario!(a_click_switches_between_original_and_translation, |app| {
    tells_version(
       app,
       900,
-      "Translated from Spanish. Click to show the original",
+      TRANSLATED,
    );
 });
 
@@ -491,7 +529,7 @@ scenario!(
       let posted = app.post(Draft::new("hola")).expect("the message goes out");
       assert_eq!(posted.content(), "Hello");
 
-      let message = Message::new(950).saying("Hello");
+      let message = Message::new(950).by(app.me()).saying("Hello");
       app.gateway(Event::MessageCreate, &message);
 
       let shown = app.edited().expect("your message shows as you typed it");
@@ -524,7 +562,7 @@ scenario!(
       assert_eq!(posted.content(), "Hello");
       app.gateway(
          Event::MessageCreate,
-         &Message::new(952).saying("hola").nonce(77),
+         &Message::new(952).by(app.me()).saying("hola").nonce(77),
       );
 
       assert!(app.edited().is_none(), "it stays as Discord holds it");
@@ -540,11 +578,182 @@ scenario!(shows_your_edit_as_you_typed_it_when_it_comes_back, |app| {
    google(app, "Hello", "es");
    app.setting("translateSent").switch(true);
 
-   app.post(Draft::new("hola")).expect("the edit goes out");
-   app.gateway(Event::MessageUpdate, &Message::new(951).saying("Hello"));
+   let sent = app
+      .patch(951, &Draft::new("hola"))
+      .expect("the edit goes out, held until translated");
+   assert_eq!(sent.content(), "Hello");
+   let edit = Message::new(951).by(app.me()).saying("Hello");
+   app.gateway(Event::MessageUpdate, &edit);
 
    let shown = app.edited().expect("your edit shows as you typed it");
    assert_eq!(shown.content(), "hola");
+
+   // An embed unfurling leaves the version you switched to.
+   switch_version(app, 951, &edit);
+   assert_eq!(given(app), [(951, "Hello".to_owned())]);
+   app.gateway(Event::MessageUpdate, &edit);
+   assert_eq!(given(app), []);
+});
+
+scenario!(shows_an_edit_that_goes_out_as_the_same_text, |app| {
+   google(app, "Hello", "es");
+   app.setting("translateSent").switch(true);
+   let message = Message::new(951).by(app.me()).saying("Hello");
+   app.post(Draft::new("hola")).expect("the message goes out");
+   app.gateway(Event::MessageCreate, &message);
+
+   app.patch(951, &Draft::new("buenas")).expect("the edit goes out");
+   app.gateway(Event::MessageUpdate, &message);
+
+   assert_eq!(given(app), [(951, "buenas".to_owned())]);
+});
+
+scenario!(tells_messages_sent_as_the_same_text_apart, |app| {
+   google(app, "Hello", "es");
+   app.setting("translateSent").switch(true);
+   let message = |id| Message::new(id).by(app.me()).saying("Hello");
+   app.post(Draft::new("hola").nonce(1)).expect("it goes out");
+   app.post(Draft::new("buenas").nonce(2)).expect("it goes out");
+
+   app.gateway(Event::MessageCreate, &message(952).nonce(2));
+   assert_eq!(given(app), [(952, "buenas".to_owned())]);
+   app.gateway(Event::MessageCreate, &message(951).nonce(1));
+   assert_eq!(given(app), [(951, "hola".to_owned())]);
+   // One that names another draft is none of them.
+   app.gateway(Event::MessageCreate, &message(953).nonce(3));
+   assert_eq!(given(app), []);
+   // Without a nonce, the newest is the likeliest.
+   app.gateway(Event::MessageCreate, &message(954));
+   assert_eq!(given(app), [(954, "buenas".to_owned())]);
+});
+
+scenario!(leaves_someone_else_saying_what_you_sent, |app| {
+   google(app, "Hello", "es");
+   app.setting("translateSent").switch(true);
+   app.post(Draft::new("hola")).expect("the message goes out");
+
+   app.gateway(Event::MessageCreate, &Message::new(960).saying("Hello"));
+
+   assert_eq!(given(app), []);
+   assert_eq!(tellers(app, 960), 0);
+});
+
+scenario!(translates_the_new_text_of_a_message_edited_meanwhile, |app| {
+   google(app, "hello", "es");
+   app.setting("replace").switch(true);
+   app.setting("everywhere").switch(true);
+   let edit = Message::new(900).saying("adios");
+
+   app.gateway_on_fetch(Event::MessageUpdate, &edit);
+   app.gateway(Event::MessageCreate, &Message::new(900).saying("hola"));
+
+   assert!(asked_with(app, "query.text=hola"));
+   assert!(asked_with(app, "query.text=adios"));
+   assert_eq!(given(app), [(900, "hello".to_owned())]);
+   switch_version(app, 900, &edit);
+   assert_eq!(given(app), [(900, "adios".to_owned())]);
+});
+
+scenario!(keeps_the_version_that_shows_when_discord_puts_the_other_back, |app| {
+   google(app, "hello", "es");
+   app.setting("replace").switch(true);
+   let message = Message::new(900).saying("hola");
+   app.action().press(&message);
+   assert_eq!(given(app), [(900, "hello".to_owned())]);
+
+   // An embed unfurls, which comes with the text Discord holds.
+   app.gateway(Event::MessageUpdate, &message);
+   assert_eq!(given(app), [(900, "hello".to_owned())]);
+   // The text given then, were it to come back, ends it.
+   app.gateway(Event::MessageUpdate, &Message::new(900).saying("hello"));
+   assert_eq!(given(app), []);
+   // One that names no text changes none.
+   app.gateway_json(
+      Event::MessageUpdate,
+      r#"{"id":"900","channel_id":"1","flags":4}"#,
+   );
+   assert_eq!(given(app), []);
+   tells_version(app, 900, TRANSLATED);
+
+   switch_version(app, 900, &message);
+   assert_eq!(given(app), [(900, "hola".to_owned())]);
+   app.gateway(Event::MessageUpdate, &message);
+   assert_eq!(given(app), []);
+});
+
+scenario!(forgets_the_versions_of_a_message_that_was_edited, |app| {
+   google(app, "hello", "es");
+   app.setting("replace").switch(true);
+   app.action().press(&Message::new(900).saying("hola"));
+   assert_eq!(given(app), [(900, "hello".to_owned())]);
+   let edit = Message::new(900).saying("adios");
+
+   // Its chat is none whose new messages are translated.
+   app.gateway(Event::MessageUpdate, &edit);
+
+   assert_eq!(given(app), []);
+   assert_eq!(tellers(app, 900), 0);
+   assert!(!app.action_labeled("Switch original / translation").shown_on(&edit));
+   assert!(!asked_with(app, "query.text=adios"));
+});
+
+scenario!(translates_an_edit_where_new_messages_are, |app| {
+   google(app, "hello", "es");
+   app.setting("replace").switch(true);
+   app.setting("everywhere").switch(true);
+   app.gateway(Event::MessageCreate, &Message::new(900).saying("hola"));
+   assert_eq!(given(app), [(900, "hello".to_owned())]);
+   let edit = Message::new(900).saying("adios");
+
+   app.gateway(Event::MessageUpdate, &edit);
+
+   assert_eq!(given(app), [(900, "hello".to_owned())]);
+   tells_version(app, 900, TRANSLATED);
+   switch_version(app, 900, &edit);
+   assert_eq!(given(app), [(900, "adios".to_owned())]);
+});
+
+/// How many messages the plugin keeps in two versions.
+const KEPT: u64 = 2048;
+
+scenario!(gives_the_oldest_messages_back_the_text_discord_holds, |app| {
+   google(app, "hello", "es");
+   app.setting("replace").switch(true);
+   app.setting("everywhere").switch(true);
+   app.setting("translateSent").switch(true);
+   let say = |id| Message::new(id).saying("hola");
+   app.post(Draft::new("hola")).expect("the message goes out");
+   app.gateway(
+      Event::MessageCreate,
+      &Message::new(950).by(app.me()).saying("hello"),
+   );
+   app.gateway(Event::MessageCreate, &say(951));
+   app.gateway(Event::MessageCreate, &say(952));
+   switch_version(app, 952, &say(952));
+   for id in 1000..1000 + KEPT - 3 {
+      app.gateway(Event::MessageCreate, &say(id));
+   }
+   tells_version(app, 951, TRANSLATED);
+   let _ = app.edits();
+
+   let next = |id| {
+      app.gateway(Event::MessageCreate, &say(id));
+      given(app)
+   };
+   // Yours goes back to what was sent, and someone else's to what they wrote.
+   assert_eq!(next(9000), [
+      (9000, "hello".to_owned()),
+      (950, "hello".to_owned())
+   ]);
+   assert_eq!(next(9001), [
+      (9001, "hello".to_owned()),
+      (951, "hola".to_owned())
+   ]);
+   // This one showed it already.
+   assert_eq!(next(9002), [(9002, "hello".to_owned())]);
+   for id in [950, 951, 952] {
+      assert_eq!(tellers(app, id), 0, "{id} has no version to switch to");
+   }
 });
 
 scenario!(a_rehearsed_message_is_translated_and_not_sent, |app| {
@@ -707,49 +916,43 @@ scenario!(menus_and_the_setting_edit_the_same_list, |app| {
 });
 
 scenario!(translates_a_message_the_chat_already_showed, |app| {
-   if matches!(app.host(), Host::Android | Host::Ios) {
-      // Phones read a drawn message from their cache, which is empty here.
-      return;
-   }
    google(app, "hello", "es");
    app.setting("replace").switch(true);
    app.setting("everywhere").switch(true);
    let message = Message::new(900).in_channel(500).saying("hola");
-   app.draw_message(&message);
+   show(app, &message);
 
-   // Its mark is asked for as the chat draws it, which starts the translation.
-   assert_eq!(app.decorations(Decoration::MessageMark, 900).len(), 1);
+   // Its mark or note is asked for as the chat draws it, which starts the
+   // translation.
+   assert_eq!(tellers(app, 900), 1);
 
    let edited = app.edited().expect("the drawn message is translated");
    assert_eq!(edited.content(), "hello");
    // Drawn again, it is not translated a second time.
-   assert_eq!(app.decorations(Decoration::MessageMark, 900).len(), 1);
+   assert_eq!(tellers(app, 900), 1);
    assert!(app.edited().is_none());
 });
 
 scenario!(translates_a_drawn_message_asked_for_its_note_alone, |app| {
-   if matches!(app.host(), Host::Android | Host::Ios) {
-      // Phones read a drawn message from their cache, which is empty here.
-      return;
-   }
    google(app, "hello", "es");
    app.setting("replace").switch(true);
    app.setting("everywhere").switch(true);
    let message = Message::new(900).in_channel(500).saying("hola");
-   app.draw_message(&message);
+   show(app, &message);
 
    // Phones ask for the mark on some rows only, and for the note on all.
-   assert!(under(app, 900).is_empty());
+   let notes = under(app, 900);
+   if matches!(app.host(), Host::Ios) {
+      assert_eq!(notes, [TRANSLATED]);
+   } else {
+      assert!(notes.is_empty(), "the mark tells it");
+   }
 
    let edited = app.edited().expect("the drawn message is translated");
    assert_eq!(edited.content(), "hello");
 });
 
 scenario!(translates_a_drawn_message_once_the_service_answers_again, |app| {
-   if matches!(app.host(), Host::Android | Host::Ios) {
-      // Phones read a drawn message from their cache, which is empty here.
-      return;
-   }
    let asked = |app: &App| {
       app.fetched()
          .iter()
@@ -760,10 +963,10 @@ scenario!(translates_a_drawn_message_once_the_service_answers_again, |app| {
    app.setting("replace").switch(true);
    app.setting("everywhere").switch(true);
    let message = Message::new(900).in_channel(500).saying("hola");
-   app.draw_message(&message);
+   show(app, &message);
 
    // The chat draws it once, and the service is out of quota then.
-   let _ = app.decorations(Decoration::MessageMark, 900);
+   assert_eq!(tellers(app, 900), 0);
    assert_eq!(asked(app), 1);
    assert!(app.edited().is_none());
 
@@ -776,18 +979,14 @@ scenario!(translates_a_drawn_message_once_the_service_answers_again, |app| {
 });
 
 scenario!(leaves_a_message_a_plugin_showed_on_this_device, |app| {
-   if matches!(app.host(), Host::Android | Host::Ios) {
-      // Phones read a drawn message from their cache, which is empty here.
-      return;
-   }
    google(app, "hello", "es");
    app.setting("replace").switch(true);
    app.setting("everywhere").switch(true);
    // A preview, say: local messages come from user 0.
    let message = Message::new(900).by(0).in_channel(500).saying("hola");
-   app.draw_message(&message);
+   show(app, &message);
 
-   let _ = app.decorations(Decoration::MessageMark, 900);
+   assert_eq!(tellers(app, 900), 0);
 
    assert!(app.edited().is_none());
    assert!(app.fetched().is_empty(), "nothing is translated");
@@ -797,9 +996,125 @@ scenario!(leaves_a_drawn_message_alone_where_nothing_is_picked, |app| {
    google(app, "hello", "es");
    app.setting("replace").switch(true);
    let message = Message::new(900).in_channel(500).saying("hola");
-   app.draw_message(&message);
+   show(app, &message);
 
-   assert!(app.decorations(Decoration::MessageMark, 900).is_empty());
+   assert_eq!(tellers(app, 900), 0);
 
    assert!(app.edited().is_none());
+});
+
+/// The chat bar dialog's dropdowns, top to bottom.
+const INCOMING_FROM: usize = 0;
+const INCOMING_TO: usize = 1;
+const OUTGOING_FROM: usize = 2;
+const OUTGOING_TO: usize = 3;
+const ADD_SERVER: usize = 4;
+const ADD_PLACE: usize = 5;
+/// Its switches.
+const AUTO_TRANSLATE: usize = 0;
+const AUTO_TRANSLATE_INCOMING: usize = 1;
+const IMMERSIVE: usize = 2;
+
+fn open_dialog(app: &App) {
+   app.button(MountSlot::ComposerActions).press();
+}
+
+scenario!(the_dialog_picks_the_languages_of_incoming_messages, |app| {
+   google(app, "hallo", "es");
+   open_dialog(app);
+   let dialog = app.page();
+   assert_eq!(dialog.title(), "Translate");
+
+   dialog.pick(INCOMING_FROM, "es");
+   dialog.pick(INCOMING_TO, "de");
+   app.action().press(&Message::new(900).saying("hola"));
+
+   assert!(asked_with(app, "query.sourceLanguage=es"));
+   assert!(asked_with(app, "query.targetLanguage=de"));
+});
+
+scenario!(the_dialog_has_your_messages_go_out_translated, |app| {
+   google(app, "Salut", "ro");
+   open_dialog(app);
+   let dialog = app.page();
+
+   dialog.pick(OUTGOING_FROM, "ro");
+   dialog.pick(OUTGOING_TO, "fr");
+   assert!(dialog.flip(AUTO_TRANSLATE));
+
+   assert_eq!(
+      app.button(MountSlot::ComposerActions).label(),
+      "Translate (your messages go out in French)"
+   );
+   let posted = app.post(Draft::new("buna")).expect("the message goes out");
+   assert_eq!(posted.content(), "Salut");
+   assert!(asked_with(app, "query.sourceLanguage=ro"));
+   assert!(asked_with(app, "query.targetLanguage=fr"));
+
+   open_dialog(app);
+   assert!(!app.page().flip(AUTO_TRANSLATE));
+   let posted = app.post(Draft::new("buna")).expect("the message goes out");
+   assert_eq!(posted.content(), "buna");
+});
+
+scenario!(the_dialog_translates_every_chat_and_picks_where_it_shows, |app| {
+   google(app, "hello", "es");
+   let say = |id| app.gateway(Event::MessageCreate, &Message::new(id).saying("hola"));
+   open_dialog(app);
+   let dialog = app.page();
+
+   assert!(dialog.flip(AUTO_TRANSLATE_INCOMING));
+   say(900);
+   assert_eq!(given(app), [(900, "hello".to_owned())]);
+   assert!(!dialog.flip(IMMERSIVE));
+   say(901);
+   assert_eq!(given(app), []);
+   assert_eq!(under(app, 901), ["hello (Spanish)"]);
+
+   open_dialog(app);
+   assert!(!app.page().flip(AUTO_TRANSLATE_INCOMING));
+   say(902);
+   assert!(under(app, 902).is_empty());
+});
+
+scenario!(the_dialog_adds_and_removes_a_server_and_a_channel, |app| {
+   app.setting("replace").switch(false);
+   google(app, "hello", "es");
+   let (server, other) = (app.server(), app.server());
+   let channel = other.channel();
+   let translated = |id, server: Server, channel: Channel| {
+      app.gateway(
+         Event::MessageCreate,
+         &Message::new(id)
+            .in_server(server)
+            .in_channel(channel.id())
+            .saying("hola"),
+      );
+      !under(app, id).is_empty()
+   };
+   let whole = format!("server{}, every channel", server.id());
+   let one = format!("#channel{} in server{}", channel.id(), other.id());
+
+   open_dialog(app);
+   app.page().pick(ADD_SERVER, &server.id().to_string());
+   app.page().pick(ADD_PLACE, "server");
+   app.page().pick(ADD_SERVER, &other.id().to_string());
+   app.page().pick(ADD_PLACE, &channel.id().to_string());
+
+   let dialog = app.page();
+   assert!(dialog.texts().contains(&whole.as_str()));
+   assert!(dialog.texts().contains(&one.as_str()));
+   assert_eq!(dialog.buttons(), ["Remove", "Remove", "Done"]);
+   assert!(translated(900, server, server.channel()));
+   assert!(translated(901, other, channel));
+   assert!(!translated(902, other, other.channel()));
+
+   dialog.press(0);
+   assert!(!app.page().texts().contains(&whole.as_str()));
+   assert!(!translated(903, server, server.channel()));
+   assert!(translated(904, other, channel));
+
+   app.page().press(0);
+   assert_eq!(app.page().buttons(), ["Done"]);
+   assert!(!translated(905, other, channel));
 });

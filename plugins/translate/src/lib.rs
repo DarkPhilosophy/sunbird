@@ -200,6 +200,9 @@ struct Options {
 
 const GOOGLE_KEY: &str = "AIzaSyDLEeFI5OtFBwYBIoK_jj5m32rZK5CkCXA";
 const MAX_NOTES: usize = 512;
+/// Messages kept in two versions at most. Past it the oldest goes back to the
+/// text Discord holds.
+const MAX_VERSIONS: usize = 2048;
 /// New messages from listed servers outside the listed channels translated at
 /// once. The rest are skipped, so a busy server never holds the callbacks
 /// listed channels need.
@@ -747,8 +750,8 @@ async fn open_settings() -> Result<(), UiError> {
       (
          TICK_IN_PLACE,
          "Immersive Mode",
-         "Show the translated version by default. A message always shows one version; click it or \
-          the translate icon next to its name to switch between original and translation.",
+         "Show the translated version by default. A message always shows one version; click the \
+          translate icon next to its name to switch between original and translation.",
          prefs.in_place,
       ),
    ] {
@@ -837,6 +840,7 @@ async fn release_translated(token: u64, held: Held) {
                   sent.pop_front();
                }
                sent.push_back(Sent {
+                  message: held.message,
                   nonce: draft.get("nonce").and_then(|nonce| nonce.text()),
                   typed: typed.trim().to_owned(),
                   sent:  translation.text.trim().to_owned(),
@@ -912,6 +916,9 @@ thread_local! {
    /// translated, even when the account in front is not told apart.
    static SENT: RefCell<std::collections::VecDeque<Sent>> = const { RefCell::new(std::collections::VecDeque::new()) };
    static UNLISTED: Cell<usize> = const { Cell::new(0) };
+   /// The messages being translated: how many translations of each run, and
+   /// the text its newest edit since gave it.
+   static FETCHING: RefCell<HashMap<u64, (usize, Option<String>)>> = RefCell::new(HashMap::new());
    /// Drawn messages nothing looked at yet, oldest first.
    static DRAWN: RefCell<VecDeque<u64>> = const { RefCell::new(VecDeque::new()) };
    /// Drawn messages already looked at, so each is translated once however
@@ -1029,6 +1036,45 @@ impl Unlisted {
 impl Drop for Unlisted {
    fn drop(&mut self) {
       UNLISTED.with(|running| running.set(running.get().saturating_sub(1)));
+   }
+}
+
+/// A translation of a message, counted while it runs so an edit that comes
+/// meanwhile reaches it: what the client stores can lag behind the gateway.
+struct Fetching(u64);
+
+impl Fetching {
+   fn start(id: u64) -> Self {
+      FETCHING.with_borrow_mut(|fetching| fetching.entry(id).or_default().0 += 1);
+      Self(id)
+   }
+
+   /// Hands `content`, the message's new text, to every translation of it.
+   /// True when one besides this runs.
+   fn edited(&self, content: &str) -> bool {
+      FETCHING.with_borrow_mut(|fetching| {
+         let (running, edit) = fetching.entry(self.0).or_default();
+         *edit = Some(content.to_owned());
+         *running > 1
+      })
+   }
+
+   /// The text the newest edit gave the message since its translation began.
+   fn edit(&self) -> Option<String> {
+      FETCHING.with_borrow(|fetching| fetching.get(&self.0)?.1.clone())
+   }
+}
+
+impl Drop for Fetching {
+   fn drop(&mut self) {
+      FETCHING.with_borrow_mut(|fetching| {
+         if let Some((running, _)) = fetching.get_mut(&self.0) {
+            *running -= 1;
+            if *running == 0 {
+               fetching.remove(&self.0);
+            }
+         }
+      });
    }
 }
 
@@ -1223,6 +1269,8 @@ async fn translate_drawn_one(id: u64) -> bool {
    if has_versions(id) {
       return true;
    }
+   // From before the read, whose text an edit can outrun.
+   let _fetching = Fetching::start(id);
    let Some(message) = find_message(id).await else {
       look_later(id);
       return true;
@@ -1247,8 +1295,10 @@ async fn translate_drawn_one(id: u64) -> bool {
    translate_message(&message, true, None).await
 }
 
-/// A message of yours that went out translated.
+/// A message or edit of yours that went out translated.
 struct Sent {
+   /// The message an edit is of.
+   message: Option<u64>,
    /// The nonce Discord gave the draft, which comes back on the message.
    nonce: Option<String>,
    typed: String,
@@ -1264,6 +1314,8 @@ struct Sent {
 struct Held {
    body:    String,
    channel: u64,
+   /// The message an edit is of.
+   message: Option<u64>,
    listed:  bool,
 }
 
@@ -1292,21 +1344,60 @@ impl Versions {
          (None, false) => translated_note(&self.label),
       }
    }
+
+   /// The version that shows, then the other one.
+   fn shown(&self, showing_original: bool) -> (&str, &str) {
+      if showing_original {
+         (&self.original, &self.translation)
+      } else {
+         (&self.translation, &self.original)
+      }
+   }
+
+   /// The version Discord itself has: what was sent.
+   fn held(&self) -> &str {
+      if self.sent_in.is_some() {
+         &self.translation
+      } else {
+         &self.original
+      }
+   }
+}
+
+/// What `message` of yours was typed as, the language of that and the one it
+/// went out in. `edited` when it comes from an update, which only an edit of
+/// that very message answers to.
+fn sent_as(message: &Message, content: &str, edited: bool) -> Option<(String, String, String)> {
+   let me = current_user();
+   let author = message.author().and_then(|author| author.id());
+   let other = author.is_some() && author != me;
+   if other && me.is_some() {
+      return None;
+   }
+   let nonce = message.nonce();
+   let edit_of = if edited { message.id() } else { None };
+   SENT.with_borrow(|list| {
+      let entries = || list.iter().rev().filter(|entry| entry.message == edit_of);
+      entries()
+         .find(|entry| nonce.is_some() && entry.nonce == nonce)
+         .or_else(|| {
+            // Two messages can go out as the same text, and someone else can
+            // say it too: it only tells where no nonce does.
+            entries().find(|entry| {
+               !other && (nonce.is_none() || entry.nonce.is_none()) && entry.sent == content.trim()
+            })
+         })
+         .map(|entry| (entry.typed.clone(), entry.label.clone(), entry.into.clone()))
+   })
 }
 
 /// Shows a message you sent translated as you typed it, with what went out
 /// a click away, whatever the client drew from your draft. True when it is
 /// one of yours that went out translated, which what Discord holds tells: a
 /// request that could not wait for its translation went out as typed.
-fn show_sent(message: &Message) -> bool {
+fn show_sent(message: &Message, edited: bool) -> bool {
    let content = message.content().unwrap_or_default();
-   let nonce = message.nonce();
-   let Some((typed, label, into)) = SENT.with_borrow(|list| {
-      list
-         .iter()
-         .find(|entry| (nonce.is_some() && entry.nonce == nonce) || entry.sent == content.trim())
-         .map(|entry| (entry.typed.clone(), entry.label.clone(), entry.into.clone()))
-   }) else {
+   let Some((typed, label, into)) = sent_as(message, &content, edited) else {
       return false;
    };
    if content.trim() == typed {
@@ -1319,6 +1410,10 @@ fn show_sent(message: &Message) -> bool {
    let Some(channel) = message.channel() else {
       return true;
    };
+   if edited {
+      // Shown once: later updates of it leave the version you switched to.
+      SENT.with_borrow_mut(|sent| sent.retain(|entry| entry.message != Some(id)));
+   }
    let guild = message.guild();
    // The translation is the text Discord holds.
    if !give_text(id, channel, guild, &typed) {
@@ -1552,10 +1647,14 @@ fn redraw_header(id: u64) {
 /// Says which version of message `id` shows. Where the mark tells it, which
 /// takes no line, a note left under the message goes.
 fn say_version(id: u64, note: String) {
-   if !marks() {
+   if marks() {
+      clear_note(id);
+   } else {
       show_under(id, note);
-      return;
    }
+}
+
+fn clear_note(id: u64) {
    let had = NOTES.with_borrow_mut(|notes| {
       let before = notes.len();
       notes.retain(|(key, _)| *key != id);
@@ -1632,21 +1731,85 @@ fn keep_versions(versions: Versions, showing_original: bool) {
    ORIGINALS.with_borrow_mut(|originals| {
       originals.retain(|known| known.id != id);
       originals.push(versions);
-      if originals.len() > MAX_NOTES {
-         originals.remove(0);
-      }
    });
-   SHOWING_ORIGINAL.with_borrow_mut(|shown| {
-      shown.retain(|key| *key != id);
-      if showing_original {
-         shown.push(id);
-         if shown.len() > MAX_NOTES {
-            shown.remove(0);
-         }
-      }
-   });
+   set_shows_original(id, showing_original);
    say_version(id, note);
    redraw_header(id);
+   give_back_oldest();
+}
+
+fn shows_original(id: u64) -> bool {
+   SHOWING_ORIGINAL.with_borrow(|shown| shown.contains(&id))
+}
+
+fn set_shows_original(id: u64, on: bool) {
+   SHOWING_ORIGINAL.with_borrow_mut(|shown| {
+      shown.retain(|key| *key != id);
+      if on {
+         shown.push(id);
+      }
+   });
+}
+
+/// Past [`MAX_VERSIONS`], shows the oldest message as Discord holds it: once
+/// its versions are gone, nothing could switch it back.
+fn give_back_oldest() {
+   let oldest = ORIGINALS.with_borrow(|originals| {
+      let versions = originals.first().filter(|_| originals.len() > MAX_VERSIONS)?;
+      let (shown, _) = versions.shown(shows_original(versions.id));
+      let held = versions.held();
+      let given = shown == held || give_text(versions.id, versions.channel, versions.guild, held);
+      Some((versions.id, given))
+   });
+   let Some((id, given)) = oldest else {
+      return;
+   };
+   if !given {
+      write(
+         Level::Warn,
+         &format!("giving {id} back the text Discord holds failed"),
+      );
+   }
+   forget(id);
+}
+
+/// Drops both versions of message `id`, and what said which one shows.
+fn forget(id: u64) -> Option<Versions> {
+   let versions = ORIGINALS.with_borrow_mut(|originals| {
+      let at = originals.iter().position(|known| known.id == id)?;
+      Some(originals.remove(at))
+   })?;
+   set_shows_original(id, false);
+   clear_note(id);
+   redraw_header(id);
+   Some(versions)
+}
+
+/// Whether `content`, which an update gave message `id`, is one of its two
+/// versions and so no edit. Discord puts back the one it holds as an embed
+/// unfurls, and the version that showed is given again. That one coming back
+/// changes nothing, so this ends there.
+fn is_version(id: u64, content: &str) -> bool {
+   let content = content.trim();
+   ORIGINALS.with_borrow(|originals| {
+      let Some(versions) = originals.iter().find(|known| known.id == id) else {
+         return false;
+      };
+      let (shown, other) = versions.shown(shows_original(id));
+      if content == shown.trim() {
+         return true;
+      }
+      if content != other.trim() {
+         return false;
+      }
+      if !give_text(id, versions.channel, versions.guild, shown) {
+         write(
+            Level::Warn,
+            &format!("showing the version of {id} again failed"),
+         );
+      }
+      true
+   })
 }
 
 fn translated_note(label: &str) -> String {
@@ -1660,16 +1823,12 @@ fn has_versions(id: u64) -> bool {
 /// Shows the other version of a translated message: the original when the
 /// translation shows, the translation when the original does.
 fn toggle(id: u64) {
-   let showing_original = SHOWING_ORIGINAL.with_borrow(|shown| shown.contains(&id));
+   let showing_original = shows_original(id);
    let switched = ORIGINALS.with_borrow(|originals| {
       let versions = originals.iter().find(|known| known.id == id)?;
-      let text = if showing_original {
-         &versions.translation
-      } else {
-         &versions.original
-      };
+      let (_, other) = versions.shown(showing_original);
       Some((
-         give_text(id, versions.channel, versions.guild, text),
+         give_text(id, versions.channel, versions.guild, other),
          versions.note(!showing_original),
       ))
    });
@@ -1680,16 +1839,7 @@ fn toggle(id: u64) {
       );
       return;
    };
-   SHOWING_ORIGINAL.with_borrow_mut(|shown| {
-      if showing_original {
-         shown.retain(|key| *key != id);
-      } else {
-         shown.push(id);
-         if shown.len() > MAX_NOTES {
-            shown.remove(0);
-         }
-      }
-   });
+   set_shows_original(id, !showing_original);
    say_version(id, note);
    redraw_header(id);
 }
@@ -1701,24 +1851,34 @@ async fn translate_message(message: &Message, automatic: bool, to: Option<&str>)
    let Some(id) = message.id() else {
       return true;
    };
-   let content = message.content().unwrap_or_default();
-   if content.trim().is_empty() {
-      return true;
-   }
+   let fetching = Fetching::start(id);
+   let mut content = message.content().unwrap_or_default();
    let options = Options::load();
    let prefs = Prefs::load();
    let target = to.unwrap_or_else(|| prefs.incoming.trim());
    let target = if target.is_empty() { "en" } else { target };
-   let translation = match translate(
-      content.trim(),
-      &prefs.incoming_from,
-      target,
-      options.service,
-      &options.kagi_token,
-      !automatic,
-   )
-   .await
-   {
+   let translated = loop {
+      if let Some(edit) = fetching.edit() {
+         content = edit;
+      }
+      if content.trim().is_empty() {
+         return true;
+      }
+      let translated = translate(
+         content.trim(),
+         &prefs.incoming_from,
+         target,
+         options.service,
+         &options.kagi_token,
+         !automatic,
+      )
+      .await;
+      // The translation of a text edited meanwhile would undo the edit.
+      if fetching.edit().is_none_or(|edit| edit == content) {
+         break translated;
+      }
+   };
+   let translation = match translated {
       Ok(translation) => {
          FAILURES.set(0);
          translation
@@ -1755,6 +1915,36 @@ async fn translate_message(message: &Message, automatic: bool, to: Option<&str>)
    true
 }
 
+/// Translates `message`, new or just edited, where new messages are.
+async fn translate_new(message: &Message, channel: u64, guild: Option<u64>) {
+   let me = current_user();
+   if me.is_some() && message.author().and_then(|author| author.id()) == me {
+      return;
+   }
+   let everywhere = Prefs::load().everywhere;
+   let listed = chosen(CHANNELS).contains(&channel) || (everywhere && guild.is_none());
+   if !listed && !everywhere && !guild.is_some_and(|guild| chosen(SERVERS).contains(&guild)) {
+      return;
+   }
+   let running = if listed {
+      None
+   } else {
+      let Some(running) = Unlisted::start() else {
+         write(
+            Level::Warn,
+            &format!(
+               "skipped {}: {MAX_UNLISTED} server messages are already translating",
+               message.id().unwrap_or_default()
+            ),
+         );
+         return;
+      };
+      Some(running)
+   };
+   translate_message(message, true, None).await;
+   drop(running);
+}
+
 struct Translate;
 
 #[sunbird_sdk::plugin(
@@ -1775,7 +1965,8 @@ impl Plugin for Translate {
          guild:   None,
          author:  None,
       };
-      // Updates come back for your translated edits, and show as you typed.
+      // Updates come back for your translated edits, which show as you typed
+      // them, and tell when a message kept in two versions changed.
       let subscriptions = vec![
          subscribe(0, Event::MessageCreate.name(), all)?,
          subscribe(0, Event::MessageUpdate.name(), all)?,
@@ -1910,39 +2101,29 @@ impl Plugin for Translate {
       let Some(channel) = message.channel() else {
          return;
       };
-      if show_sent(&message) || payload.event() == Event::MessageUpdate.name() {
+      if payload.event() != Event::MessageUpdate.name() {
+         if !show_sent(&message, false) {
+            translate_new(&message, channel, message.guild()).await;
+         }
          return;
       }
-      let me = current_user();
-      if me.is_some() && message.author().and_then(|author| author.id()) == me {
+      // An update without text leaves the text as it is.
+      let (Some(id), Some(content)) = (message.id(), message.content()) else {
          return;
-      }
-      let everywhere = Prefs::load().everywhere;
-      let guild = message.guild();
-      let listed = chosen(CHANNELS).contains(&channel) || (everywhere && guild.is_none());
-      if !listed
-         && !everywhere
-         && !guild.is_some_and(|guild| chosen(SERVERS).contains(&guild))
-      {
-         return;
-      }
-      let running = if listed {
-         None
-      } else {
-         let Some(running) = Unlisted::start() else {
-            write(
-               Level::Warn,
-               &format!(
-                  "skipped {}: {MAX_UNLISTED} server messages are already translating",
-                  message.id().unwrap_or_default()
-               ),
-            );
-            return;
-         };
-         Some(running)
       };
-      translate_message(&message, true, None).await;
-      drop(running);
+      if show_sent(&message, true) || is_version(id, &content) {
+         return;
+      }
+      // Held until it is translated, for the redraw below looks at it too.
+      let fetching = Fetching::start(id);
+      let running = fetching.edited(&content);
+      let Some(old) = forget(id) else {
+         return;
+      };
+      // One already running translates the new text.
+      if !running && old.sent_in.is_none() {
+         translate_new(&message, channel, message.guild().or(old.guild)).await;
+      }
    }
 
    fn action_visible(tag: u32, message: &Message) -> bool {
@@ -2077,6 +2258,7 @@ impl Plugin for Translate {
          outbox.push((id, Held {
             body: text,
             channel,
+            message: request.message,
             listed,
          }));
       });
@@ -2145,7 +2327,7 @@ impl Plugin for Translate {
             note_drawn(id);
             return None;
          }
-         let original = SHOWING_ORIGINAL.with_borrow(|shown| shown.contains(&id));
+         let original = shows_original(id);
          return Some(Rendered {
             pieces: vec![Piece {
                text:  String::new(),

@@ -103,6 +103,7 @@ type Delivery = Box<dyn FnOnce() + Send>;
 struct State {
    query:    Option<[Delivery; 2]>,
    answer:   Option<Delivery>,
+   fetch:    Option<Delivery>,
    drawn:    Option<(u64, Arc<str>)>,
    trace:    Vec<String>,
    /// How many holds were handed out.
@@ -290,6 +291,7 @@ impl Recorder {
          State {
             query:    None,
             answer:   None,
+            fetch:    None,
             drawn:    None,
             trace:    Vec::new(),
             holds:    0,
@@ -343,6 +345,11 @@ impl Recorder {
 
    pub fn before_answer(&self, deliver: Delivery) {
       self.with(|state| state.answer = Some(deliver));
+   }
+
+   /// Runs `deliver` before the next web request is answered.
+   pub fn on_fetch(&self, deliver: Delivery) {
+      self.with(|state| state.fetch = Some(deliver));
    }
 
    pub fn draw(&self, id: u64, message: String) {
@@ -594,6 +601,9 @@ impl Recorder {
 impl Platform for Recorder {
    fn send(&self, request: &Request) -> Result<Response, FetchError> {
       record(format!("http {} {}", request.method, request.url));
+      if let Some(deliver) = self.with(|state| state.fetch.take()) {
+         deliver();
+      }
       self.with(|state| {
          state.fetched.push(request.url.clone());
          if let Some(user) = state.switch.take() {
