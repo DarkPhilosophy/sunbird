@@ -527,9 +527,9 @@ static CLICKS: Mutex<Vec<(u64, Weak<Session>, u32)>> = Mutex::new(Vec::new());
 pub(crate) fn add_click(id: u64, session: Weak<Session>, tag: u32) -> Result<(), ui::UiError> {
    let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
    let mut clicks = lock(&CLICKS);
-   if clicks.is_empty() {
-      platform.message_clicks(true).map_err(refusal)?;
-   }
+   // Phones refresh marks when their owner starts or stops listening,
+   // even if another plugin still takes row clicks.
+   platform.message_clicks(true).map_err(refusal)?;
    clicks.push((id, session, tag));
    drop(clicks);
    Ok(())
@@ -538,11 +538,17 @@ pub(crate) fn add_click(id: u64, session: Weak<Session>, tag: u32) -> Result<(),
 pub(crate) fn remove_click(id: u64) {
    let mut clicks = lock(&CLICKS);
    clicks.retain(|(click, ..)| *click != id);
-   if clicks.is_empty()
-      && let Some(platform) = crate::platform()
-   {
-      let _ = platform.message_clicks(false);
+   if let Some(platform) = crate::platform() {
+      let _ = platform.message_clicks(!clicks.is_empty());
    }
+}
+
+/// Whether this decoration's own plugin takes message clicks.
+#[must_use]
+pub fn wasm_decorator_clicks(id: u64) -> bool {
+   crate::wasm::decorations::owner(id).is_some_and(|owner| {
+      lock(&CLICKS).iter().any(|(_, session, _)| owner.ptr_eq(session))
+   })
 }
 
 static EDITED: Mutex<Vec<(u64, Weak<Session>, u32)>> = Mutex::new(Vec::new());
@@ -587,14 +593,25 @@ pub fn edited_clicked(message: u64) {
    }
 }
 
-/// Asks every plugin, so one that only watches still hears a click another
-/// takes.
+/// A stale decoration must never turn into a click on the message beneath it.
 #[must_use]
-pub fn clicked(message: &str) -> bool {
+pub fn clicked(message: &str, decorator: Option<u64>) -> bool {
+   let (owner, spot) = match decorator {
+      Some(id) => {
+         let Some(owner) = crate::wasm::decorations::owner(id) else {
+            return false;
+         };
+         (Some(owner), ui::ClickSpot::Decoration)
+      },
+      None => (None, ui::ClickSpot::Message),
+   };
    let clicks = lock(&CLICKS).clone();
    let lease = lease_of(message);
    let mut taken = false;
    for (_, session, tag) in clicks {
+      if owner.as_ref().is_some_and(|owner| !owner.ptr_eq(&session)) {
+         continue;
+      }
       let Some(session) = session.upgrade() else {
          continue;
       };
@@ -603,10 +620,17 @@ pub fn clicked(message: &str) -> bool {
          let Some(handler) = exports.click.as_ref() else {
             return Ok(false);
          };
-         let message = accessor.with(|mut access| access.get().table.push(root))?;
+         let message = accessor.with(|mut access| {
+            let guest = access.get();
+            guest.table.push(root).inspect(|_| guest.clicked = spot)
+         })?;
          let borrowed = Resource::new_borrow(message.rep());
          let took = handler.call_message_clicked(accessor, tag, borrowed).await;
-         accessor.with(|mut access| access.get().table.delete(message))?;
+         accessor.with(|mut access| {
+            let guest = access.get();
+            guest.clicked = ui::ClickSpot::Message;
+            guest.table.delete(message)
+         })?;
          took
       });
       taken |= took == Some(true);

@@ -150,6 +150,10 @@ fn plain_markup(text: &str, id: u64) -> String {
    markup::plain(&parsed, &names, &markup::Clock::local(markup::hour12()), now)
 }
 
+pub fn takes_taps(contribution: ContributionId) -> bool {
+   matches!(owner(contribution), Some(Owned::Decorator(id)) if phoenix_runtime::wasm_decorator_clicks(id))
+}
+
 fn owner(contribution: ContributionId) -> Option<Owned> {
    contributions()
       .iter()
@@ -477,7 +481,14 @@ pub fn press(contribution: ContributionId, on: Option<Subject>) -> bool {
       Some(Owned::Button(id)) => phoenix_runtime::wasm_button_pressed(id),
       Some(Owned::Action(action)) => press_action(action, on),
       Some(Owned::Status(action)) => press_action(action, Subject::status()),
-      Some(Owned::Decorator(_) | Owned::Tab(_)) | None => return false,
+      Some(Owned::Decorator(decorator)) => {
+         let Some(Subject::Message(message)) = on else {
+            return false;
+         };
+         // The tap was on the mark, so Discord has no use for one nobody took.
+         let _ = phoenix_runtime::wasm_message_click(&message, Some(decorator));
+      },
+      Some(Owned::Tab(_)) | None => return false,
    }
    true
 }

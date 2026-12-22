@@ -3742,6 +3742,10 @@ impl ui::Host for Guest {
       Ok(held)
    }
 
+   fn clicked_on(&mut self) -> ui::ClickSpot {
+      self.clicked
+   }
+
    fn add_message_click(&mut self, tag: u32) -> Result<Resource<Mounted>, ui::UiError> {
       let id = next_id();
       actions::add_click(id, self.session.clone(), tag)?;

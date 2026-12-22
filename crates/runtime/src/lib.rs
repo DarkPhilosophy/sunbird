@@ -781,11 +781,16 @@ pub fn wasm_dm_section(owner: Option<u64>, event: DmSectionEvent) {
    wasm::actions::dm_section(owner, event);
 }
 
+pub use wasm::actions::wasm_decorator_clicks;
+
 /// Whether a wasm plugin asking about clicks took the click on `message`, the
-/// message's JSON. Blocks on each plugin in turn, and each one hears it.
+/// message's JSON.
+///
+/// Blocks on each plugin in turn, and each one hears it. A click on what
+/// `decorator` drew on the message reaches its plugin alone.
 #[must_use]
-pub fn wasm_message_click(message: &str) -> bool {
-   wasm::actions::clicked(message)
+pub fn wasm_message_click(message: &str, decorator: Option<u64>) -> bool {
+   wasm::actions::clicked(message, decorator)
 }
 
 /// Tells the wasm plugin behind image lens `id` what zoom and size a press

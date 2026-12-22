@@ -460,9 +460,11 @@ pub struct Piece {
 /// What one wasm decorator drew for one item.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rendered {
-   pub priority: i32,
-   pub pieces:   Vec<Piece>,
-   pub tint:     Option<u32>,
+   pub priority:  i32,
+   pub pieces:    Vec<Piece>,
+   pub tint:      Option<u32>,
+   /// The decorator that drew it, which a click on it is told apart by.
+   pub decorator: u64,
 }
 
 impl Rendered {

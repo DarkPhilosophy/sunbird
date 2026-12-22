@@ -444,6 +444,10 @@ impl Found {
    }
 }
 
+pub fn header_clicks() -> bool {
+   crate::double_click::wasm_clicks() && supported()
+}
+
 /// Every hook, in the order of [`Found::targets`], and whether `sheet` needs
 /// it.
 fn hooks(sheet: Option<&Sheet>) -> [(&'static Hook, bool); 7] {
@@ -467,7 +471,11 @@ fn hooks(sheet: Option<&Sheet>) -> [(&'static Hook, bool); 7] {
       (picture, ending(Target::Image) || graying() || lens),
       (svg, ending(Target::Icon)),
       // The server row turns its markers there.
-      (quad, ending(Target::Box) || lens || row),
+      // Painting tells where the icons in message headers are.
+      (
+         quad,
+         ending(Target::Box) || lens || row || header_clicks(),
+      ),
    ]
 }
 
@@ -641,8 +649,8 @@ struct Flushed {
    generation: u64,
    /// Whether the hooks went in for the debug shell.
    recording:  bool,
-   /// Extra image and text paints needed outside a theme.
-   paints:     (bool, bool, bool),
+   /// Extra paints needed outside a theme.
+   paints:     (bool, bool, bool, bool),
    /// Whether they went in for the body's padding.
    padding:    bool,
 }
@@ -697,7 +705,7 @@ impl Flushed {
          _ => false,
       };
       let recording = inspecting() || crate::edits::clicking();
-      let paints = (graying(), lensing(), gradient::wanted());
+      let paints = (graying(), lensing(), gradient::wanted(), header_clicks());
       let paints_changed = std::mem::replace(&mut self.paints, paints) != paints;
       let padding = padding();
       let padded = std::mem::replace(&mut self.padding, padding) != padding;

@@ -1895,9 +1895,15 @@ impl App {
 
    /// Clicks `message` holding `held`, and whether a plugin took the click
    /// from Discord, once what the plugin started from it has settled.
+   #[must_use]
    pub fn click(&self, message: &Message, held: HeldKeys) -> bool {
+      self.click_on(message, held, None)
+   }
+
+   /// Press a particular decoration, including a stale one, or the row itself.
+   pub fn click_on(&self, message: &Message, held: HeldKeys, decorator: Option<u64>) -> bool {
       RECORDER.hold(held);
-      let taken = phoenix_runtime::wasm_message_click(&message.json());
+      let taken = phoenix_runtime::wasm_message_click(&message.json(), decorator);
       RECORDER.hold(HeldKeys::default());
       self.session.wait().expect("the plugin settles");
       taken

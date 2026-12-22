@@ -252,6 +252,7 @@ fn parse_rendered(
          row: None,
          bare: false,
          gray: false,
+         owner: None,
       });
    }
    if let Some(obj) = value.as_object() {
@@ -296,6 +297,7 @@ fn parse_rendered(
          row: None,
          bare: false,
          gray: false,
+         owner: None,
       });
    }
    None

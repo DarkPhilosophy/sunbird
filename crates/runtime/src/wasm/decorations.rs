@@ -178,6 +178,15 @@ pub fn render(decoration: Decoration, id: u64) -> Vec<Rendered> {
    drawn
 }
 
+/// The session of the plugin that registered `decorator`, while it is
+/// registered.
+pub(crate) fn owner(decorator: u64) -> Option<Weak<Session>> {
+   lock(&REGISTRATIONS)
+      .iter()
+      .find(|registration| registration.decorator.id == decorator)
+      .map(|registration| registration.session.clone())
+}
+
 /// Non-blocking variant of [`render`]: returns `None` if any active decorator's
 /// plugin store is currently busy so the caller can fall back to a worker.
 #[must_use]
@@ -263,6 +272,7 @@ fn render_one_with(decorator: u64, id: u64, wait: bool) -> Result<Option<Rendere
       priority,
       pieces,
       tint: rendered.tint,
+      decorator,
    }))
 }
 
