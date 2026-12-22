@@ -14,6 +14,7 @@ mod favorite_media;
 #[cfg(target_os = "android")] mod fonts;
 #[cfg(target_os = "android")] mod gate;
 #[cfg(target_os = "ios")] mod foundation;
+mod history;
 #[cfg(target_os = "ios")] mod objc;
 mod host;
 mod icons;
@@ -292,6 +293,10 @@ impl Platform for Mobile {
 
    fn insert_composer(&self, text: &str) -> Result<(), UiRefusal> {
       patches::commands::queue_insert_composer(text)
+   }
+
+   fn fetched_message(&self, id: u64) -> Option<std::sync::Arc<str>> {
+      history::message(id)
    }
 
    fn composer_text(&self) -> Option<String> {

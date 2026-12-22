@@ -1798,6 +1798,12 @@ pub trait Platform: Sync {
       None
    }
 
+   /// Message `id` as JSON, as the client fetched it, for messages its cache
+   /// does not store. Asked once the cache has none.
+   fn fetched_message(&self, _id: u64) -> Option<Arc<str>> {
+      None
+   }
+
    /// Asks every visible window for a frame, for a native library drawing
    /// something that moves.
    fn request_frames(&self) {}

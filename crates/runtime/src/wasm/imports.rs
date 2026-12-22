@@ -2498,7 +2498,12 @@ impl<T: Send> stores::HostWithStore<T> for HasSelf<Guest> {
          return Some(drawn);
       }
       let files = crate::state()?.files_dir();
-      let message = off_thread(&owner(accessor), move || crate::store::message(&files, id))
+      let message = off_thread(&owner(accessor), move || {
+         crate::store::message(&files, id).or_else(|| {
+            let fetched = crate::platform()?.fetched_message(id)?;
+            serde_json::from_str(&fetched).ok()
+         })
+      })
          .await
          .flatten()?;
       let root = Lease::new(&Doc::shared(message), false).root();
