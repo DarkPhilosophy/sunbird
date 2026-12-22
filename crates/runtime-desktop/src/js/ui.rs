@@ -938,6 +938,8 @@ fn build_menu_context<'js>(
       MenuTarget::Channel => ("channel", "channelId"),
       MenuTarget::Guild => ("guild", "guildId"),
       MenuTarget::Folder => ("folder", "folderId"),
+      // The status menu is on yourself.
+      MenuTarget::Status => ("status", "userId"),
       // Message rows are called with `build_message_context` instead.
       MenuTarget::Message | MenuTarget::MessageToolbar => ("message", "messageId"),
    };
@@ -1151,10 +1153,11 @@ fn menu_target(ctx: &Ctx<'_>, name: &str) -> rquickjs::Result<MenuTarget> {
       "channel" => Ok(MenuTarget::Channel),
       "guild" => Ok(MenuTarget::Guild),
       "folder" => Ok(MenuTarget::Folder),
+      "status" => Ok(MenuTarget::Status),
       _ => {
          Err(Exception::throw_type(
             ctx,
-            "addMenuAction target must be user, channel, guild or folder",
+            "addMenuAction target must be user, channel, guild, folder or status",
          ))
       },
    }
@@ -1167,7 +1170,15 @@ fn add_menu_action<'js>(
    plugin: &str,
    options: &Object<'js>,
 ) -> rquickjs::Result<Function<'js>> {
-   let kind = menu_target(ctx, &options.get::<_, String>("target")?)?;
+   let name = options.get::<_, String>("target")?;
+   let kind = menu_target(ctx, &name)?;
+   if !context_menu::supports(kind) {
+      // The same answer a wasm plugin gets for a menu this build left alone.
+      return Err(Exception::throw_message(
+         ctx,
+         &format!("addMenuAction: the {name} menu is not hooked in this build"),
+      ));
+   }
    add_action(ctx, plugin, options, kind, "addMenuAction")
 }
 

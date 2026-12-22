@@ -31,7 +31,7 @@ impl MenuTarget {
    /// Phones open a profile where Desktop has a person's menu.
    pub const fn on_mobile(self) -> Result<(), UiRefusal> {
       match self {
-         Self::Message | Self::Channel | Self::Guild => Ok(()),
+         Self::Message | Self::Channel | Self::Guild | Self::Status => Ok(()),
          Self::User | Self::MessageToolbar | Self::Folder => Err(UiRefusal::NotOnThisPlatform),
       }
    }
@@ -107,6 +107,7 @@ impl TryFrom<Tweak> for MobileTweak {
          | Tweak::SpotifyFreeListenAlong
          | Tweak::UnlockStreamQuality
          | Tweak::WheelLineHeight
+         | Tweak::MiddleClickAutoscroll
          | Tweak::NoAnimationMessageFade
          | Tweak::CtrlEnterSend
          | Tweak::GifPaste
@@ -134,7 +135,7 @@ impl Tweak {
          },
          Self::NativeTitlebar if os != "linux" => Err(UiRefusal::NotOnThisPlatform),
          Self::NoAnimationMessageFade if arch != "x86_64" => Err(UiRefusal::NotOnThisPlatform),
-         Self::CtrlEnterSend if arch != "x86_64" && os != "macos" => {
+         Self::MiddleClickAutoscroll | Self::CtrlEnterSend if arch != "x86_64" && os != "macos" => {
             Err(UiRefusal::NotOnThisPlatform)
          },
          Self::NoHaptics => Err(UiRefusal::NotOnThisPlatform),

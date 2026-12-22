@@ -169,6 +169,11 @@ pub fn queue(channel: u64, text: &str) {
    });
 }
 
+/// Whether [`drawn_channel`] follows the open channel.
+pub fn tracks_channel() -> bool {
+   INPUT.get().is_some()
+}
+
 /// [`DRAWN`], once a message box was drawn.
 pub fn drawn_channel() -> Option<u64> {
    Some(DRAWN.load(Ordering::Relaxed)).filter(|&channel| channel != 0)

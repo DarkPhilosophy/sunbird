@@ -166,13 +166,14 @@ fn fnv1a(bytes: &[u8]) -> u64 {
    })
 }
 
-/// Hooks Discord's asset loader during [`crate::prepare`], once
-/// [`gpui::locate_svg`] found the `Svg` builders.
+/// Resolves the `Img` builders, then hooks Discord's asset loader during
+/// [`crate::prepare`] once [`gpui::locate_svg`] found the `Svg` builders.
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+   // Images don't need `Svg`, so they still draw when its locator misses.
+   gpui::locate_img(ix);
    if !gpui::svg_ready() {
       return;
    }
-   gpui::locate_img(ix);
    let found = crate::located::get("svg::asset_load", || asset_load(ix));
    let load = match found {
       Ok(load) => load,

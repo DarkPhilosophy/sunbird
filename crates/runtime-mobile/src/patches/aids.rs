@@ -31,6 +31,10 @@ pub const MESSAGE_ROW_PREFIX: &str = "message.actions.";
 /// A row in the account sheet's list of signed-in accounts,
 /// `switch-account-<user id>`: a radio, checked for the account in front.
 pub const ACCOUNT_ROW_PREFIX: &str = "switch-account-";
+/// The first and the last status of the account sheet, where you set your
+/// status: one radio each, in one group.
+pub const STATUS_ONLINE: &str = "Online";
+pub const STATUS_INVISIBLE: &str = "Invisible";
 
 /// The part of a message a `message.<part>:<id>` id names.
 #[derive(Clone, Copy, PartialEq, Eq)]

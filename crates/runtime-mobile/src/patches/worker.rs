@@ -264,8 +264,26 @@ pub fn take_jobs() -> Option<Receiver<Job>> {
       .take()
 }
 
+#[cfg(not(test))]
 pub fn queue(job: Job) {
    let _ = try_queue(job);
+}
+
+#[cfg(test)]
+thread_local! {
+   static QUEUED: std::cell::RefCell<Vec<Job>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Keeps `job` for the test on this thread to read with [`queued`].
+#[cfg(test)]
+pub fn queue(job: Job) {
+   QUEUED.with_borrow_mut(|jobs| jobs.push(job));
+}
+
+/// The jobs this thread's test queued since it last asked.
+#[cfg(test)]
+pub fn queued() -> Vec<Job> {
+   QUEUED.with_borrow_mut(std::mem::take)
 }
 
 /// [`queue`], returning whether the worker took the job.
@@ -457,6 +475,7 @@ fn evaluate(contribution: ContributionId, place: Place) -> Vec<Op> {
    };
    let owned = match &place {
       _ if action => wasm::visible(contribution, subject(&place, &context)),
+      _ if target == Some(Target::Status) => wasm::visible(contribution, None),
       Place::Message(id) | Place::User(Some(id)) => wasm::render(contribution, id),
       _ => None,
    };

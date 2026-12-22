@@ -457,6 +457,9 @@ struct Patches {
    confirmations:  HashMap<i32, delete_confirm::Question>,
    /// How often each pending answer found its plugin busy.
    busy:           HashMap<(ContributionId, Place), u8>,
+   /// The pending answers a later opening asked for again, which are asked
+   /// once more when they come.
+   stale:          HashSet<(ContributionId, Place)>,
    next_id:        i32,
    /// The channel last seen open.
    channel:        Option<String>,
@@ -628,6 +631,8 @@ pub fn remove(id: ContributionId) {
    state
       .results
       .retain(|(contribution, _), _| *contribution != id);
+   // An answer on its way for it asks nothing further.
+   state.stale.retain(|(contribution, _)| *contribution != id);
    drop(state);
    queue(Job::Refresh(target));
 }
@@ -845,6 +850,10 @@ pub fn forget(plugin: &str) {
    state
       .results
       .retain(|(contribution, _), _| !gone.contains(contribution));
+   // An answer on its way for one of them asks nothing further.
+   state
+      .stale
+      .retain(|(contribution, _)| !gone.contains(contribution));
    let had_commands = state
       .commands
       .iter()
