@@ -165,23 +165,28 @@ const BUSY_TRIES: usize = 8;
 /// What `ask` gives for each of `decorators`. One that is busy is asked again
 /// once the others were, [`BUSY_TRIES`] times at most, since what a row
 /// draws is kept and a decorator that was skipped would stay undrawn on it.
-fn settle<T>(mut decorators: Vec<u64>, mut ask: impl FnMut(u64) -> Result<Option<T>, Busy>) -> Vec<T> {
-   let mut drawn = Vec::new();
+/// What they give keeps the order of `decorators`, whichever was busy.
+fn settle<T>(decorators: Vec<u64>, mut ask: impl FnMut(u64) -> Result<Option<T>, Busy>) -> Vec<T> {
+   let mut answers = decorators
+      .into_iter()
+      .map(|decorator| (decorator, Err(Busy)))
+      .collect::<Vec<_>>();
    for _ in 0..BUSY_TRIES {
-      decorators.retain(|decorator| {
-         match ask(*decorator) {
-            Ok(rendered) => {
-               drawn.extend(rendered);
-               false
-            },
-            Err(Busy) => true,
+      let mut busy = false;
+      for (decorator, answer) in &mut answers {
+         if answer.is_err() {
+            *answer = ask(*decorator);
+            busy |= answer.is_err();
          }
-      });
-      if decorators.is_empty() {
+      }
+      if !busy {
          break;
       }
    }
-   drawn
+   answers
+      .into_iter()
+      .filter_map(|(_, answer)| answer.ok().flatten())
+      .collect()
 }
 
 /// What each plugin decorating at `decoration` draws for `id`, by priority.
@@ -330,8 +335,25 @@ mod tests {
             _ => Ok(Some(decorator)),
          }
       });
-      assert_eq!(drawn, [3, 1], "the busy one draws once its plugin is free");
+      assert_eq!(drawn, [1, 3], "the busy one draws in its place once its plugin is free");
       assert_eq!(asks, [1, 2, 3, 1, 1], "only the busy one is asked again");
+   }
+
+   #[test]
+   fn drawings_keep_the_order_of_their_decorators() {
+      // How many asks each decorator is busy for.
+      for busy in [[0, 0, 0], [2, 1, 0], [1, 0, 2], [0, 3, 1]] {
+         let mut left = busy;
+         let drawn = settle(vec![0, 1, 2], |decorator| {
+            let left = &mut left[usize::try_from(decorator).expect("an index")];
+            if *left > 0 {
+               *left -= 1;
+               return Err(Busy);
+            }
+            Ok(Some(decorator))
+         });
+         assert_eq!(drawn, [0, 1, 2], "busy for {busy:?}");
+      }
    }
 
    #[test]
