@@ -115,7 +115,6 @@ impl Patches {
             frames.push(raw);
             continue;
          };
-         self.note_account_press(*node, *event);
          if *event == Prop::PRESS.key() {
             if let Some(question) = self.confirmations.remove(node) {
                question.confirm(self, &mut frames);
@@ -125,7 +124,13 @@ impl Patches {
             self.delete_pressed(*node);
             self.press_before_menu(*node);
          }
-         changed |= self.take_view(*node, *event, payload, raw, &mut frames);
+         let taken = self.take_view(*node, *event, payload, raw, &mut frames);
+         if !taken {
+            // A press a plugin took never reaches Discord, which stays on its
+            // account.
+            self.note_account_press(*node, *event);
+         }
+         changed |= taken;
       }
       if !changed {
          return Action::Pass;

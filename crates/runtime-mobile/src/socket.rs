@@ -103,14 +103,18 @@ fn note_sockets(frame: &[u8], items: &[Dispatch<'_>], ws: Option<u16>) {
       let DispatchEvent::Host { event, body, .. } = item.event else {
          continue;
       };
-      if ws.is_some_and(|number| event != number)
-         || (memmem::find(body, READY_PREFIX).is_none()
-            && memmem::find(body, RESUMED_TAG).is_none())
-      {
+      if ws.is_some_and(|number| event != number) {
          continue;
       }
+      let opens = memmem::find(body, READY_PREFIX).is_some()
+         || memmem::find(body, RESUMED_TAG).is_some();
       let head = &frame[item.offset..item.offset + item.len - body.len()];
       let mut sockets = SOCKETS.lock().unwrap_or_else(PoisonError::into_inner);
+      // The one heard from last goes last, so a closed socket makes room
+      // before one that is still open.
+      if !opens && sockets.iter().all(|known| known != head) {
+         continue;
+      }
       sockets.retain(|known| known != head);
       sockets.push(head.to_vec());
       if sockets.len() > MAX_SOCKETS {

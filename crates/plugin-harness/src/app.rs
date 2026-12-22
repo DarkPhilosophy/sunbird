@@ -1569,12 +1569,13 @@ impl App {
    }
 
    /// The gateway frame `frame` as the client sends it, past the platform a
-   /// plugin asked for and the send hooks.
+   /// plugin asked for and the send hooks. `None` when a hook drops it.
    #[must_use]
-   pub fn gateway_sends(&self, frame: &str) -> String {
+   pub fn gateway_sends(&self, frame: &str) -> Option<String> {
       match phoenix_runtime::gateway::observe_send(frame) {
-         phoenix_runtime::gateway::SendAction::Replace(frame) => frame,
-         _ => frame.to_owned(),
+         phoenix_runtime::gateway::SendAction::Replace(frame) => Some(frame),
+         phoenix_runtime::gateway::SendAction::Pass => Some(frame.to_owned()),
+         phoenix_runtime::gateway::SendAction::Drop => None,
       }
    }
 

@@ -63,6 +63,8 @@ struct State {
    asked:      Vec<(u64, Platform)>,
    /// Whether the remembered sign-ins were read.
    loaded:     bool,
+   /// Whether `sign_ins` holds some the file does not.
+   unsaved:    bool,
    sign_ins:   Vec<SignIn>,
    /// The platform a sign-in request presented, until its token shows up.
    #[expect(clippy::option_option, reason = "no sign-in is not the real platform")]
@@ -76,6 +78,7 @@ impl State {
       Self {
          asked:      Vec::new(),
          loaded:     false,
+         unsaved:    false,
          sign_ins:   Vec::new(),
          signing_in: None,
          spoken:     Vec::new(),
@@ -142,15 +145,21 @@ impl State {
             .any(|sign_in| sign_in.platform.is_some())
    }
 
-   /// Forgets the sign-in `token` ends. Whether one was remembered.
-   fn signed_out(&mut self, token: &str) -> bool {
-      let Some((user, number)) = sign_in_of(token) else {
-         return false;
-      };
-      self.spoken.retain(|(own, _)| *own != user);
-      let before = self.sign_ins.len();
-      self.sign_ins.retain(|sign_in| sign_in.token != number);
-      self.sign_ins.len() != before
+   /// Puts the `read` sign-ins before the ones learnt since, which win.
+   fn remember(&mut self, mut read: Vec<SignIn>) {
+      read.retain(|old| self.sign_ins.iter().all(|new| new.token != old.token));
+      read.append(&mut self.sign_ins);
+      self.sign_ins = read;
+   }
+
+   /// Notes that `token` asks to sign out, so the account's next token is a
+   /// sign-in like any other. What `token` itself speaks as stays remembered:
+   /// the request can still fail or be dropped, and a live token must not
+   /// change its platform.
+   fn signing_out(&mut self, token: &str) {
+      if let Some((user, _)) = sign_in_of(token) {
+         self.spoken.retain(|(own, _)| *own != user);
+      }
    }
 }
 
@@ -170,31 +179,38 @@ fn lock() -> MutexGuard<'static, State> {
    if !state.loaded
       && let Some(path) = STORE.get()
    {
-      state.loaded = true;
       match std::fs::read_to_string(path) {
          Ok(text) => {
+            state.loaded = true;
             match decode_sign_ins(&text) {
                Some(sign_ins) => {
                   log::info!("platform: sign-ins remembered: {}", sign_ins.len());
-                  state.sign_ins = sign_ins;
+                  state.remember(sign_ins);
                },
                None => log::warn!("platform: the remembered sign-ins can't be read, none are used"),
             }
          },
-         Err(err) if err.kind() == ErrorKind::NotFound => {},
-         Err(err) => log::warn!("platform: the remembered sign-ins can't be read: {err}"),
+         Err(err) if err.kind() == ErrorKind::NotFound => state.loaded = true,
+         // Read again with the next request.
+         Err(err) => log::warn!("platform: the remembered sign-ins can't be read yet: {err}"),
       }
    }
    state
 }
 
-fn save(sign_ins: &[SignIn]) {
+/// Writes the sign-ins of `state` to the file, and whether that worked. While
+/// the file could not be read it is left alone, since what it holds is not in
+/// `state`.
+fn save(state: &State) -> bool {
    let Some(path) = STORE.get() else {
-      return;
+      return true;
    };
-   if let Err(err) = crate::atomic_file::replace(path, encode_sign_ins(sign_ins).as_bytes()) {
-      log::warn!("platform: the sign-ins can't be remembered: {err}");
+   if !state.loaded {
+      return false;
    }
+   crate::atomic_file::replace(path, encode_sign_ins(&state.sign_ins).as_bytes())
+      .inspect_err(|err| log::warn!("platform: the sign-ins can't be remembered: {err}"))
+      .is_ok()
 }
 
 fn encode_sign_ins(sign_ins: &[SignIn]) -> String {
@@ -293,6 +309,10 @@ pub fn withdraw(id: u64) {
 /// a sign-in would present while nobody is signed in.
 #[must_use]
 pub fn current() -> Option<Platform> {
+   // Nothing the client sends is changed there.
+   if cfg!(target_os = "ios") {
+      return REAL.get().cloned();
+   }
    let front = crate::account::current_user();
    let state = lock();
    let presented = front
@@ -389,7 +409,11 @@ fn speaks_as(token: &str) -> Option<Platform> {
          "platform: a new sign-in speaks as {}",
          name(platform.as_ref())
       );
-      save(&state.sign_ins);
+      state.unsaved = true;
+   }
+   if state.unsaved {
+      // Tried again with the next request while it does not work.
+      state.unsaved = !save(&state);
    }
    platform
 }
@@ -427,10 +451,7 @@ pub fn request(
             let platform = speaks_as(token);
             if post && path == "/auth/logout" {
                // The sign-out itself goes out like the rest of its sign-in.
-               let mut state = lock();
-               if state.signed_out(token) {
-                  save(&state.sign_ins);
-               }
+               lock().signing_out(token);
             }
             platform
          },
@@ -449,6 +470,8 @@ pub fn rewrite_headers(method: &str, url: &str, headers: &mut [(String, String)]
          .iter()
          .position(|(own, _)| own.eq_ignore_ascii_case(name))
    };
+   // Any a plugin wrote in another case is changed too, since which one goes
+   // out is decided later.
    let Some(properties) = at("x-super-properties") else {
       return;
    };
@@ -459,7 +482,12 @@ pub fn rewrite_headers(method: &str, url: &str, headers: &mut [(String, String)]
       authorization.as_deref(),
       &headers[properties].1,
    ) {
-      headers[properties].1 = value;
+      for (_, own) in headers
+         .iter_mut()
+         .filter(|(name, _)| name.eq_ignore_ascii_case("x-super-properties"))
+      {
+         own.clone_from(&value);
+      }
    }
 }
 
@@ -767,8 +795,32 @@ mod tests {
       state.signing_in = Some(Some(platform("Xbox", "Discord Embedded")));
       assert!(state.platform_of(&token(2, "a")).is_some());
       assert!(state.engaged());
-      assert!(state.signed_out(&token(2, "a")));
-      assert!(!state.engaged());
+      // Asking to sign out changes nothing for a token that may live on.
+      state.signing_out(&token(2, "a"));
+      assert!(state.engaged());
+      assert_eq!(
+         state.platform_of(&token(2, "a")),
+         Some((Some(platform("Xbox", "Discord Embedded")), false))
+      );
+   }
+
+   #[test]
+   fn sign_ins_read_late_do_not_replace_newer_ones() {
+      let console = platform("Xbox", "Discord Embedded");
+      let mut state = State::new();
+      state.signing_in = Some(Some(console.clone()));
+      state.platform_of(&token(1, "a"));
+      let (_, known) = sign_in_of(&token(1, "a")).unwrap();
+      let sign_in = |token| {
+         SignIn {
+            token,
+            platform: None,
+         }
+      };
+      state.remember(vec![sign_in(5), sign_in(known)]);
+      let kept = state.sign_ins.iter().map(|sign_in| sign_in.token).collect::<Vec<_>>();
+      assert_eq!(kept, [5, known]);
+      assert_eq!(state.platform_of(&token(1, "a")), Some((Some(console), false)));
    }
 
    #[test]
@@ -793,8 +845,7 @@ mod tests {
       state.signing_in = Some(None);
       assert_eq!(state.platform_of(&token(3, "a")), Some((None, true)));
       // Signed out, the account's next token is a sign-in like any other.
-      assert!(state.signed_out(&token(3, "a")));
-      assert!(!state.signed_out(&token(3, "a")));
+      state.signing_out(&token(3, "a"));
       assert_eq!(state.spoken(3), None);
       assert_eq!(state.platform_of(&token(3, "b")), Some((None, true)));
    }
