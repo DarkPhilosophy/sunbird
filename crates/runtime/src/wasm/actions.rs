@@ -255,6 +255,16 @@ impl Guest {
       self.register_action(tag, MenuTarget::Status, action)
    }
 
+   /// A row in the menu of the message box's `+` button. Its callbacks get
+   /// the channel menu's target and the open channel.
+   pub(crate) fn add_attach_row(
+      &mut self,
+      tag: u32,
+      action: ui::MenuAction,
+   ) -> Result<Resource<Action>, ui::UiError> {
+      self.register_action(tag, MenuTarget::Attach, action)
+   }
+
    pub(crate) fn add_gif_action(
       &mut self,
       tag: u32,
@@ -797,7 +807,8 @@ const fn to_wit(target: MenuTarget) -> Option<ui::MenuTarget> {
    match target {
       // The status menu is on yourself.
       MenuTarget::User | MenuTarget::Status => Some(ui::MenuTarget::User),
-      MenuTarget::Channel => Some(ui::MenuTarget::Channel),
+      // The message box's menu is on its channel.
+      MenuTarget::Channel | MenuTarget::Attach => Some(ui::MenuTarget::Channel),
       MenuTarget::Guild => Some(ui::MenuTarget::Guild),
       MenuTarget::Message
       | MenuTarget::MessageToolbar
@@ -846,6 +857,13 @@ pub fn menu_children(id: u64, target: MenuTarget, on: u64) -> Option<Vec<ChoiceS
 }
 
 pub fn menu_press(id: u64, child: Option<u32>, target: MenuTarget, on: u64) {
+   // That menu is part of a message box, so its rows act on it as buttons do.
+   let composer = matches!(target, MenuTarget::Attach).then(|| {
+      crate::ComposerTarget {
+         channel: on,
+         input:   crate::platform().and_then(crate::Platform::composer_input),
+      }
+   });
    let (Some((session, tag)), Some(target)) = (registered(id), to_wit(target)) else {
       return;
    };
@@ -854,9 +872,8 @@ pub fn menu_press(id: u64, child: Option<u32>, target: MenuTarget, on: u64) {
          let Some(handler) = instance.menu.as_ref() else {
             return Ok(());
          };
-         handler
-            .call_on_menu_action(accessor, tag, child, target, on)
-            .await
+         let call = handler.call_on_menu_action(accessor, tag, child, target, on);
+         super::imports::pressed_in(accessor, composer, call).await
       })
    }));
 }

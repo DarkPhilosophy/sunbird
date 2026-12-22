@@ -1030,10 +1030,12 @@ impl Platform for Recorder {
       );
 
       self.asked(line, |host| {
-         if host.desktop() {
-            Ok(())
-         } else {
+         if !host.desktop() {
             action.target.on_mobile()
+         } else if action.target == MenuTarget::Attach && matches!(host, Host::Macos) {
+            Err(UiRefusal::NotOnThisPlatform)
+         } else {
+            Ok(())
          }
       })?;
 
