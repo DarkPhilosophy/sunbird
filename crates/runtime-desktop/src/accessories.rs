@@ -786,6 +786,13 @@ std::thread_local! {
    static RENDERING: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+/// Whether chat rows are wrapped, which a press inside one needs to name its
+/// message: the row's render is hooked and returns an element to wrap.
+#[cfg(x86_desktop)]
+pub fn wraps_chat_rows() -> bool {
+   WRAPS_ROWS.load(Ordering::Acquire) && ORIG_RENDER_ROW.get().is_some()
+}
+
 /// The message id currently being rendered on this thread.
 pub fn current_rendering_message_id() -> u64 {
    RENDERING.with(std::cell::Cell::get)
