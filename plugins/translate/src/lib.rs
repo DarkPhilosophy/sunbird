@@ -203,6 +203,8 @@ const MAX_NOTES: usize = 512;
 /// Messages kept in two versions at most. Past it the oldest goes back to the
 /// text Discord holds.
 const MAX_VERSIONS: usize = 2048;
+/// How many more are kept while giving them back fails.
+const MAX_STUCK: usize = 64;
 /// New messages from listed servers outside the listed channels translated at
 /// once. The rest are skipped, so a busy server never holds the callbacks
 /// listed channels need.
@@ -1366,7 +1368,8 @@ impl Versions {
 
 /// What `message` of yours was typed as, the language of that and the one it
 /// went out in. `edited` when it comes from an update, which only an edit of
-/// that very message answers to.
+/// that very message answers to, once: later updates of it leave the version
+/// you switched to.
 fn sent_as(message: &Message, content: &str, edited: bool) -> Option<(String, String, String)> {
    let me = current_user();
    let author = message.author().and_then(|author| author.id());
@@ -1376,18 +1379,34 @@ fn sent_as(message: &Message, content: &str, edited: bool) -> Option<(String, St
    }
    let nonce = message.nonce();
    let edit_of = if edited { message.id() } else { None };
-   SENT.with_borrow(|list| {
-      let entries = || list.iter().rev().filter(|entry| entry.message == edit_of);
-      entries()
-         .find(|entry| nonce.is_some() && entry.nonce == nonce)
+   SENT.with_borrow_mut(|list| {
+      let entries = || {
+         list
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, entry)| entry.message == edit_of)
+      };
+      let (found, entry) = entries()
+         .find(|(_, entry)| nonce.is_some() && entry.nonce == nonce)
          .or_else(|| {
             // Two messages can go out as the same text, and someone else can
             // say it too: it only tells where no nonce does.
-            entries().find(|entry| {
+            entries().find(|(_, entry)| {
                !other && (nonce.is_none() || entry.nonce.is_none()) && entry.sent == content.trim()
             })
-         })
-         .map(|entry| (entry.typed.clone(), entry.label.clone(), entry.into.clone()))
+         })?;
+      let sent = (entry.typed.clone(), entry.label.clone(), entry.into.clone());
+      if edited {
+         // This edit replaced the ones before it. One after it still waits
+         // for its own update.
+         let mut at = 0;
+         list.retain(|entry| {
+            at += 1;
+            at > found + 1 || entry.message != edit_of
+         });
+      }
+      Some(sent)
    })
 }
 
@@ -1410,10 +1429,6 @@ fn show_sent(message: &Message, edited: bool) -> bool {
    let Some(channel) = message.channel() else {
       return true;
    };
-   if edited {
-      // Shown once: later updates of it leave the version you switched to.
-      SENT.with_borrow_mut(|sent| sent.retain(|entry| entry.message != Some(id)));
-   }
    let guild = message.guild();
    // The translation is the text Discord holds.
    if !give_text(id, channel, guild, &typed) {
@@ -1751,26 +1766,38 @@ fn set_shows_original(id: u64, on: bool) {
    });
 }
 
-/// Past [`MAX_VERSIONS`], shows the oldest message as Discord holds it: once
-/// its versions are gone, nothing could switch it back.
+/// Past [`MAX_VERSIONS`], shows the oldest messages as Discord holds them:
+/// once its versions are gone, nothing could switch one back. One that fails
+/// goes behind the rest, to be tried again when its turn comes.
 fn give_back_oldest() {
-   let oldest = ORIGINALS.with_borrow(|originals| {
-      let versions = originals.first().filter(|_| originals.len() > MAX_VERSIONS)?;
-      let (shown, _) = versions.shown(shows_original(versions.id));
-      let held = versions.held();
-      let given = shown == held || give_text(versions.id, versions.channel, versions.guild, held);
-      Some((versions.id, given))
-   });
-   let Some((id, given)) = oldest else {
-      return;
-   };
-   if !given {
+   loop {
+      let oldest = ORIGINALS.with_borrow(|originals| {
+         let versions = originals.first().filter(|_| originals.len() > MAX_VERSIONS)?;
+         let (shown, _) = versions.shown(shows_original(versions.id));
+         let held = versions.held();
+         let given =
+            shown == held || give_text(versions.id, versions.channel, versions.guild, held);
+         Some((versions.id, given, originals.len() > MAX_VERSIONS + MAX_STUCK))
+      });
+      let Some((id, given, full)) = oldest else {
+         return;
+      };
+      if given {
+         forget(id);
+         continue;
+      }
+      let then = if full { "given up" } else { "tried again later" };
       write(
          Level::Warn,
-         &format!("giving {id} back the text Discord holds failed"),
+         &format!("giving {id} back the text Discord holds failed, {then}"),
       );
+      if full {
+         forget(id);
+      } else {
+         ORIGINALS.with_borrow_mut(|originals| originals.rotate_left(1));
+      }
+      return;
    }
-   forget(id);
 }
 
 /// Drops both versions of message `id`, and what said which one shows.

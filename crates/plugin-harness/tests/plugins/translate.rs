@@ -608,6 +608,29 @@ scenario!(shows_an_edit_that_goes_out_as_the_same_text, |app| {
    assert_eq!(given(app), [(951, "buenas".to_owned())]);
 });
 
+scenario!(shows_each_of_two_quick_edits_as_you_typed_it, |app| {
+   app.setting("translateSent").switch(true);
+   let update = |text| {
+      app.gateway(
+         Event::MessageUpdate,
+         &Message::new(951).by(app.me()).saying(text),
+      );
+      given(app)
+   };
+   google(app, "Hello", "es");
+   app.patch(951, &Draft::new("hola")).expect("the edit goes out");
+   google(app, "Bye", "es");
+   app.patch(951, &Draft::new("adios")).expect("the edit goes out");
+
+   assert_eq!(update("Hello"), [(951, "hola".to_owned())]);
+   assert_eq!(update("Bye"), [(951, "adios".to_owned())]);
+
+   // Neither edit answers to a later update, so what you switched to stays.
+   switch_version(app, 951, &Message::new(951).by(app.me()).saying("Bye"));
+   assert_eq!(given(app), [(951, "Bye".to_owned())]);
+   assert_eq!(update("Bye"), []);
+});
+
 scenario!(tells_messages_sent_as_the_same_text_apart, |app| {
    google(app, "Hello", "es");
    app.setting("translateSent").switch(true);
@@ -1071,8 +1094,7 @@ scenario!(the_dialog_translates_every_chat_and_picks_where_it_shows, |app| {
    assert_eq!(given(app), []);
    assert_eq!(under(app, 901), ["hello (Spanish)"]);
 
-   open_dialog(app);
-   assert!(!app.page().flip(AUTO_TRANSLATE_INCOMING));
+   assert!(!dialog.flip(AUTO_TRANSLATE_INCOMING));
    say(902);
    assert!(under(app, 902).is_empty());
 });
