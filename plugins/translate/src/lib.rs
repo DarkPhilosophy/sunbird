@@ -175,7 +175,7 @@ struct Options {
    #[setting(
       key = "replace",
       title = "Show the translation in place",
-      description = "A message shows one version, the translation first. Click it or its \
+      description = "A message shows one version, the translation first. Click its \
                      translate icon to switch to the original and back",
       default = true
    )]
