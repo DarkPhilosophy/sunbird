@@ -19,11 +19,13 @@ use sunbird::plugin::{
       Interceptor,
       Method as ApiMethod,
       Request as ApiRequest,
+      Response as ApiResponse,
       Route,
    },
    discord_write::{
       self,
       intercept_requests,
+      intercept_responses,
    },
    entities::{
       Body,
@@ -912,6 +914,8 @@ thread_local! {
    static SETTINGS_DIALOG: RefCell<Option<Mounted>> = const { RefCell::new(None) };
    /// Your messages and edits held back to go out translated, by hold token.
    static OUTBOX: RefCell<Vec<(u64, Held)>> = const { RefCell::new(Vec::new()) };
+   /// Asks for the pages of history Discord fetches.
+   static HISTORY: RefCell<Option<Interceptor>> = const { RefCell::new(None) };
    static OUTGOING_HOOKS: RefCell<Vec<Interceptor>> = const { RefCell::new(Vec::new()) };
    static NEXT_SEND: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
    /// What your last messages went out as, so they never come back
@@ -926,6 +930,12 @@ thread_local! {
    /// Drawn messages already looked at, so each is translated once however
    /// often it is drawn.
    static SEEN: RefCell<HashSet<u64>> = RefCell::new(HashSet::new());
+   /// The texts that needed no translation, by message: what the client kept
+   /// can be a translation given before, and Discord's own text comes later.
+   static LEFT: RefCell<HashMap<u64, String>> = RefCell::new(HashMap::new());
+   /// The texts Discord's history gave messages since, until they are looked
+   /// at: the client's cache takes them some time after.
+   static FETCHED: RefCell<HashMap<u64, String>> = RefCell::new(HashMap::new());
    static PUMPS: Cell<usize> = const { Cell::new(0) };
    /// How often in a row the service failed a drawn message.
    static FAILURES: Cell<u8> = const { Cell::new(0) };
@@ -1119,6 +1129,11 @@ fn note_drawn(id: u64) {
       }
       seen.insert(id);
    });
+   look_at(id);
+}
+
+/// Has message `id` looked at after the ones that wait already.
+fn look_at(id: u64) {
    let dropped = DRAWN.with_borrow_mut(|drawn| {
       let dropped = (drawn.len() >= MAX_DRAWN)
          .then(|| drawn.pop_front())
@@ -1137,6 +1152,7 @@ fn note_drawn(id: u64) {
 /// translated changed.
 fn look_again() {
    SEEN.with_borrow_mut(HashSet::clear);
+   LEFT.with_borrow_mut(HashMap::clear);
    // Phones ask for the mark on some rows only, and for the note on all.
    for decorator in [&HEADER_DECORATOR, &DECORATOR] {
       decorator.with_borrow(|slot| {
@@ -1272,12 +1288,17 @@ async fn translate_drawn_one(id: u64) -> bool {
       return true;
    }
    // From before the read, whose text an edit can outrun.
-   let _fetching = Fetching::start(id);
+   let fetching = Fetching::start(id);
    let Some(message) = find_message(id).await else {
       look_later(id);
       return true;
    };
    LOOKS.with_borrow_mut(|looks| looks.remove(&id));
+   if let Some(text) = FETCHED.with_borrow_mut(|fetched| fetched.remove(&id))
+      && fetching.edit().is_none()
+   {
+      fetching.edited(&text);
+   }
    let Some(channel) = message.channel() else {
       return true;
    };
@@ -1366,11 +1387,23 @@ impl Versions {
    }
 }
 
+/// What a message or edit of yours that went out translated was typed as, the
+/// language of that and the one it went out in.
+struct SentAs {
+   typed:   String,
+   label:   String,
+   into:    String,
+   /// The message it is an edit of.
+   edit_of: Option<u64>,
+   /// Where in [`SENT`] it is.
+   found:   usize,
+}
+
 /// What `message` of yours was typed as, the language of that and the one it
 /// went out in. `edited` when it comes from an update, which only an edit of
 /// that very message answers to, once: later updates of it leave the version
 /// you switched to.
-fn sent_as(message: &Message, content: &str, edited: bool) -> Option<(String, String, String)> {
+fn sent_as(message: &Message, content: &str, edited: bool) -> Option<SentAs> {
    let me = current_user();
    let author = message.author().and_then(|author| author.id());
    let other = author.is_some() && author != me;
@@ -1379,7 +1412,7 @@ fn sent_as(message: &Message, content: &str, edited: bool) -> Option<(String, St
    }
    let nonce = message.nonce();
    let edit_of = if edited { message.id() } else { None };
-   SENT.with_borrow_mut(|list| {
+   SENT.with_borrow(|list| {
       let mut entries = list
          .iter()
          .enumerate()
@@ -1400,18 +1433,32 @@ fn sent_as(message: &Message, content: &str, edited: bool) -> Option<(String, St
                !other && (nonce.is_none() || entry.nonce.is_none()) && entry.sent == content.trim()
             })
          })?;
-      let sent = (entry.typed.clone(), entry.label.clone(), entry.into.clone());
-      if edited {
-         // This edit replaced the ones before it, any Discord refused among
-         // them. One after it still waits for its own update.
+      Some(SentAs {
+         typed:   entry.typed.clone(),
+         label:   entry.label.clone(),
+         into:    entry.into.clone(),
+         edit_of,
+         found,
+      })
+   })
+}
+
+impl SentAs {
+   /// Drops the edit once it shows as typed, and the ones before it that it
+   /// replaced, any Discord refused among them. One after it still waits for
+   /// its own update.
+   fn settle(&self) {
+      if self.edit_of.is_none() {
+         return;
+      }
+      SENT.with_borrow_mut(|list| {
          let mut at = 0;
          list.retain(|entry| {
             at += 1;
-            at > found + 1 || entry.message != edit_of
+            at > self.found + 1 || entry.message != self.edit_of
          });
-      }
-      Some(sent)
-   })
+      });
+   }
 }
 
 /// Shows a message you sent translated as you typed it, with what went out
@@ -1420,10 +1467,11 @@ fn sent_as(message: &Message, content: &str, edited: bool) -> Option<(String, St
 /// request that could not wait for its translation went out as typed.
 fn show_sent(message: &Message, edited: bool) -> bool {
    let content = message.content().unwrap_or_default();
-   let Some((typed, label, into)) = sent_as(message, &content, edited) else {
+   let Some(sent) = sent_as(message, &content, edited) else {
       return false;
    };
-   if content.trim() == typed {
+   if content.trim() == sent.typed {
+      sent.settle();
       write(Level::Info, "your message went out as typed, not translated");
       return false;
    }
@@ -1434,23 +1482,25 @@ fn show_sent(message: &Message, edited: bool) -> bool {
       return true;
    };
    let guild = message.guild();
-   // The translation is the text Discord holds.
-   if !give_text(id, channel, guild, &typed) {
+   // The translation is the text Discord holds. An edit that fails here is
+   // tried again with the message's next update.
+   if !has_room(id) || !give_text(id, channel, guild, &sent.typed) {
       write(
          Level::Warn,
          &format!("showing your message {id} as you typed it failed"),
       );
       return true;
    }
+   sent.settle();
    keep_versions(
       Versions {
          id,
          channel,
          guild,
-         original: typed,
+         original: sent.typed,
          translation: content,
-         label,
-         sent_in: Some(into),
+         label: sent.label,
+         sent_in: Some(sent.into),
       },
       true,
    );
@@ -1724,7 +1774,7 @@ fn replace_text(message: &Message, original: &str, text: &str, label: &str) -> b
       return false;
    };
    let guild = message.guild();
-   if !give_text(id, channel, guild, text) {
+   if !has_room(id) || !give_text(id, channel, guild, text) {
       return false;
    }
    keep_versions(
@@ -1770,9 +1820,30 @@ fn set_shows_original(id: u64, on: bool) {
    });
 }
 
+/// The first message that shows the text Discord holds, whose versions can go
+/// with nothing given back.
+fn first_settled(originals: &[Versions]) -> Option<u64> {
+   originals
+      .iter()
+      .find(|versions| versions.shown(shows_original(versions.id)).0 == versions.held())
+      .map(|versions| versions.id)
+}
+
+/// Whether message `id` can be kept in two versions. Not while
+/// [`MAX_STUCK`] more than [`MAX_VERSIONS`] wait to be given back their text:
+/// dropping one of those would leave it translated with nothing to switch it.
+fn has_room(id: u64) -> bool {
+   ORIGINALS.with_borrow(|originals| {
+      originals.len() < MAX_VERSIONS + MAX_STUCK
+         || originals.iter().any(|known| known.id == id)
+         || first_settled(originals).is_some()
+   })
+}
+
 /// Past [`MAX_VERSIONS`], shows the oldest messages as Discord holds them:
 /// once its versions are gone, nothing could switch one back. One that fails
-/// goes behind the rest, to be tried again when its turn comes.
+/// goes behind the rest, to be tried again when its turn comes, and one that
+/// needs nothing given back goes in its place.
 fn give_back_oldest() {
    loop {
       let oldest = ORIGINALS.with_borrow(|originals| {
@@ -1781,24 +1852,22 @@ fn give_back_oldest() {
          let held = versions.held();
          let given =
             shown == held || give_text(versions.id, versions.channel, versions.guild, held);
-         Some((versions.id, given, originals.len() > MAX_VERSIONS + MAX_STUCK))
+         Some((versions.id, given))
       });
-      let Some((id, given, full)) = oldest else {
+      let Some((id, given)) = oldest else {
          return;
       };
       if given {
          forget(id);
          continue;
       }
-      let then = if full { "given up" } else { "tried again later" };
       write(
          Level::Warn,
-         &format!("giving {id} back the text Discord holds failed, {then}"),
+         &format!("giving {id} back the text Discord holds failed, tried again later"),
       );
-      if full {
-         forget(id);
-      } else {
-         ORIGINALS.with_borrow_mut(|originals| originals.rotate_left(1));
+      ORIGINALS.with_borrow_mut(|originals| originals.rotate_left(1));
+      if let Some(settled) = ORIGINALS.with_borrow(|originals| first_settled(originals)) {
+         forget(settled);
       }
       return;
    }
@@ -1841,6 +1910,75 @@ fn is_version(id: u64, content: &str) -> bool {
       }
       true
    })
+}
+
+/// Keeps `text` for message `id` in `texts`, which start over once they are
+/// as many as the messages looked at.
+fn keep_text(
+   texts: &'static std::thread::LocalKey<RefCell<HashMap<u64, String>>>,
+   id: u64,
+   text: &str,
+) {
+   texts.with_borrow_mut(|texts| {
+      if texts.len() >= MAX_SEEN {
+         texts.clear();
+      }
+      texts.insert(id, text.to_owned());
+   });
+}
+
+/// Has the text Discord's history gives message `id`, which shows in no
+/// version, be the one that is translated. The client can have kept the
+/// translation given before it last closed, which was looked at as a message
+/// that needs none.
+fn look_at_fetched(id: u64, content: &str) {
+   if !translates_somewhere() || LEFT.with_borrow(|left| left.get(&id).is_some_and(|text| text == content)) {
+      return;
+   }
+   // One already running translates the new text.
+   if Fetching::start(id).edited(content) {
+      return;
+   }
+   keep_text(&FETCHED, id, content);
+   if LEFT.with_borrow_mut(|left| left.remove(&id)).is_some() {
+      look_at(id);
+   }
+}
+
+/// Has a page of history Discord fetched show each message in the version you
+/// last saw. The chat draws a message from the client's cache first, and the
+/// page that comes after would put its own text back over the translation.
+fn show_versions(body: &Body) {
+   for message in body.messages() {
+      let (Some(id), Some(content)) = (message.id(), message.content()) else {
+         continue;
+      };
+      let content = content.trim();
+      let wanted = ORIGINALS.with_borrow(|originals| {
+         let versions = originals.iter().find(|known| known.id == id)?;
+         let (shown, _) = versions.shown(shows_original(id));
+         Some((content == versions.held().trim()).then(|| shown.to_owned()))
+      });
+      match wanted {
+         None => look_at_fetched(id, content),
+         Some(Some(shown)) => {
+            if shown.trim() != content
+               && let Err(err) = message.set_content(&shown)
+            {
+               write(
+                  Level::Warn,
+                  &format!("showing the version of {id} in history: {}", err.name()),
+               );
+            }
+         },
+         // Edited while the client was away.
+         Some(None) => {
+            forget(id);
+            SEEN.with_borrow_mut(|seen| seen.remove(&id));
+            look_at_fetched(id, content);
+         },
+      }
+   }
 }
 
 fn translated_note(label: &str) -> String {
@@ -1929,6 +2067,8 @@ async fn translate_message(message: &Message, automatic: bool, to: Option<&str>)
       if !automatic {
          let name = language_name(&base_language(target)).await;
          show_under(id, format!("Already in {name}"));
+      } else {
+         keep_text(&LEFT, id, content.trim());
       }
       return true;
    }
@@ -2051,6 +2191,10 @@ impl Plugin for Translate {
             endpoint: Api::Message.into(),
          }),
       ]);
+      HISTORY.set(Some(intercept_responses(0, &Route {
+         method:   Some(ApiMethod::Get),
+         endpoint: Api::Messages.into(),
+      })));
       match add_message_click(CLICK) {
          Ok(mounted) => CLICKS.set(Some(mounted)),
          Err(err) => {
@@ -2144,6 +2288,9 @@ impl Plugin for Translate {
       };
       if show_sent(&message, true) || is_version(id, &content) {
          return;
+      }
+      for texts in [&LEFT, &FETCHED] {
+         texts.with_borrow_mut(|texts| texts.remove(&id));
       }
       // Held until it is translated, for the redraw below looks at it too.
       let fetching = Fetching::start(id);
@@ -2295,6 +2442,18 @@ impl Plugin for Translate {
       });
       defer(SEND, id);
       keep
+   }
+
+   async fn discord_rewrite_response(
+      _tag: u32,
+      _request: ApiRequest,
+      status: u16,
+      body: &Body,
+   ) -> Option<ApiResponse> {
+      if status == 200 {
+         show_versions(body);
+      }
+      None
    }
 
    async fn ui_event(tag: u32, event: ui_handler::Event, _place: Place) {

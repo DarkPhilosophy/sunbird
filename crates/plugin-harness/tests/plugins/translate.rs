@@ -10,10 +10,14 @@ use plugin_harness::{
    HeldKeys,
    Host,
    Message,
+   Read,
    Server,
    scenario,
 };
-use serde::Serialize;
+use serde::{
+   Deserialize,
+   Serialize,
+};
 
 const TRANSLATE: &str = "https://translate-pa.googleapis.com/v1/translate";
 const LANGUAGES: &str = "https://translate-pa.googleapis.com/v1/supportedLanguages";
@@ -982,6 +986,62 @@ scenario!(translates_a_message_the_chat_already_showed, |app| {
    // Drawn again, it is not translated a second time.
    assert_eq!(tellers(app, 900), 1);
    assert!(app.edited().is_none());
+});
+
+/// Message 900 as a page of history gives it.
+#[derive(Deserialize)]
+struct Fetched {
+   content: String,
+}
+
+/// Has the client load a page of history with `message`, and returns the text
+/// it then shows.
+fn load(app: &App, message: &Message) -> String {
+   let mut page: Vec<Fetched> = app.reads(Read::Messages { channel: 500 }, &[message]);
+   assert_eq!(page.len(), 1);
+   page.remove(0).content
+}
+
+scenario!(keeps_a_translation_when_the_history_comes_after_it, |app| {
+   google(app, "hello", "es");
+   app.setting("replace").switch(true);
+   app.setting("everywhere").switch(true);
+   let message = Message::new(900).in_channel(500).saying("hola");
+   show(app, &message);
+   assert_eq!(tellers(app, 900), 1);
+   assert_eq!(given(app), [(900, "hello".to_owned())]);
+
+   assert_eq!(load(app, &message), "hello");
+
+   // One edited since comes as it is, and is translated again.
+   google(app, "bye", "es");
+   let edited = Message::new(900).in_channel(500).saying("adios");
+   assert_eq!(load(app, &edited), "adios");
+   show(app, &edited);
+   assert_eq!(tellers(app, 900), 1);
+   assert_eq!(given(app), [(900, "bye".to_owned())]);
+});
+
+scenario!(translates_a_message_the_cache_kept_translated, |app| {
+   // The client kept the translation given before it last closed, and the
+   // plugin finds nothing to translate in it.
+   google(app, "hello", "en");
+   app.setting("replace").switch(true);
+   app.setting("everywhere").switch(true);
+   show(app, &Message::new(900).in_channel(500).saying("hello"));
+   assert_eq!(tellers(app, 900), 0);
+   assert_eq!(given(app), []);
+
+   // Discord's own text comes with the history, ahead of the cache.
+   google(app, "hello", "es");
+   let message = Message::new(900).in_channel(500).saying("hola");
+   assert_eq!(load(app, &message), "hola");
+   assert_eq!(given(app), [(900, "hello".to_owned())]);
+   assert_eq!(tellers(app, 900), 1);
+
+   // The next page finds it translated.
+   assert_eq!(load(app, &message), "hello");
+   assert_eq!(given(app), []);
 });
 
 scenario!(translates_a_drawn_message_asked_for_its_note_alone, |app| {
