@@ -436,7 +436,8 @@ struct ClipUpload;
 #[sunbird_sdk::plugin(
    platform: "desktop",
    grants: [discord_write, http],
-   description: "Sends an MP4 of up to 25 MiB as a Discord clip with /clip (Desktop)",
+   description: "Sends an MP4 of up to 25 MiB as a Discord clip with /clip, opening a file picker \
+                 when run (Desktop)",
    version: "0.1.0",
    // The first release whose commands take files.
    min_sunbird: "2026.12.10.1147",
@@ -447,7 +448,7 @@ impl Plugin for ClipUpload {
       let command = declare_command(
          0,
          "clip",
-         "Send an MP4 as a clip",
+         "Opens a file picker to send an MP4 as a clip",
          None,
          &CommandShape::Options(vec![
             CommandOption {
@@ -459,7 +460,8 @@ impl Plugin for ClipUpload {
             },
             CommandOption {
                name: "title".to_owned(),
-               description: "What to call the clip".to_owned(),
+               description: "Optional clip title (a file picker opens when you send /clip)"
+                  .to_owned(),
                max_length: Some(1024),
                ..Default::default()
             },
