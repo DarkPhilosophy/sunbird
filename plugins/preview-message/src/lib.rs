@@ -49,7 +49,7 @@ struct PreviewMessage;
    grants: [messages],
    description: "Adds a button that shows how the message you are typing will look, as your other plugins would send it",
    version: "1.1.0",
-   min_sunbird: "2026.12.23.1128",
+   min_sunbird: "2026.12.23.2114",
    author: "DarkPhilosophy",
 )]
 impl Plugin for PreviewMessage {

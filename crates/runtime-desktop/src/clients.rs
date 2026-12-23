@@ -245,6 +245,32 @@ fn read_by(kept: &[usize], pane: usize, user: Option<u64>) -> bool {
    running < 2 || user.is_some_and(|user| drawn_by(kept, pane, user))
 }
 
+/// Whether the text in the message box pane at `pane` may be taken for
+/// `user`'s, the account in front. Only while several clients run does the box
+/// have to be matched to it, so a build where they can't be matched still reads
+/// a lone one's.
+pub fn reads_as(pane: usize, user: Option<u64>) -> bool {
+   let kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner).clone();
+   let stores = STORES.lock().unwrap_or_else(PoisonError::into_inner).len();
+   read_by(&kept, stores, pane, user)
+}
+
+fn read_by(kept: &[usize], stores: usize, pane: usize, user: Option<u64>) -> bool {
+   let running = if kept.is_empty() {
+      // Without the hook on `Client::new` only the stores tell of a second
+      // account. One that signs in again may count twice, and is refused too.
+      stores
+   } else {
+      // [`keep`] took one count, so a client Discord dropped has that one
+      // left.
+      kept
+         .iter()
+         .filter(|&&arc| words(arc, 8).first().is_none_or(|&strong| strong > 1))
+         .count()
+   };
+   running < 2 || user.is_some_and(|user| drawn_by(kept, pane, user))
+}
+
 /// The client signed in as `user`, None when that isn't exactly one.
 fn signed_in(kept: &[usize], user: u64) -> Option<usize> {
    let mut clients = kept
@@ -421,21 +447,31 @@ mod tests {
       let mut pane = vec![0; PANE_SPAN / 8];
       let at = pane.as_ptr() as usize;
       // A pane no client can be matched to.
-      assert!(read_by(&[], at, None));
-      assert!(read_by(&kept[..1], at, Some(42)));
-      assert!(!read_by(&kept, at, Some(42)));
+      assert!(read_by(&kept[..1], 1, at, Some(42)));
+      assert!(!read_by(&kept, 2, at, Some(42)));
 
       pane[0x90 / 8] = kept[0];
-      assert!(read_by(&kept, at, Some(42)));
-      assert!(!read_by(&kept, at, None));
+      assert!(read_by(&kept, 2, at, Some(42)));
+      assert!(!read_by(&kept, 2, at, None));
       // 43's own window, while 42 stays in front.
       pane[0x90 / 8] = kept[1];
-      assert!(!read_by(&kept, at, Some(42)));
+      assert!(!read_by(&kept, 2, at, Some(42)));
 
       // 43 signed out, so 42's is the only client running.
       second[0] = 1;
       pane[0x90 / 8] = 0;
-      assert!(read_by(&kept, at, Some(42)));
+      assert!(read_by(&kept, 2, at, Some(42)));
+   }
+
+   #[test]
+   fn without_the_client_hook_a_box_is_read_for_a_lone_account_only() {
+      let pane = vec![0_usize; PANE_SPAN / 8];
+      let at = pane.as_ptr() as usize;
+      // No event has come yet, then one account's.
+      assert!(read_by(&[], 0, at, Some(42)));
+      assert!(read_by(&[], 1, at, None));
+      assert!(!read_by(&[], 2, at, Some(42)));
+      assert!(!read_by(&[], 2, at, None));
    }
 
    #[test]
