@@ -321,6 +321,9 @@ const OUTGOING_FROM: &str = "outgoingFrom";
 const DETECT: &str = "auto";
 const AUTO_OUT: &str = "autoOutgoing";
 const EVERYWHERE: &str = "everywhereChosen";
+/// Whether incoming messages are translated in no chat, the picked ones
+/// included. [`EVERYWHERE`] goes over it.
+const NOWHERE: &str = "nowhereChosen";
 const IN_PLACE: &str = "inPlace";
 
 /// UI tags.
@@ -331,9 +334,12 @@ const PICK_OUT: u32 = 13;
 const TICK_AUTO_OUT: u32 = 15;
 const TICK_IN_PLACE: u32 = 16;
 const DONE: u32 = 17;
-const TICK_EVERYWHERE: u32 = 18;
-/// The entry for every chat among the servers.
+const PICK_SCOPE: u32 = 18;
+/// Where incoming messages are translated: no chat, every one, or the picked
+/// ones.
+const NO_CHAT: &str = "none";
 const EVERY_CHAT: &str = "all";
+const PICKED_CHATS: &str = "picked";
 const PICK_IN_FROM: u32 = 19;
 const PICK_OUT_FROM: u32 = 20;
 const PICK_SERVER: u32 = 21;
@@ -635,8 +641,8 @@ fn row() -> Result<Node, UiError> {
 
 /// The picked servers and channels, each with a Remove button, and the
 /// dropdowns that add one: a server, then the whole server or one channel.
-/// The first dropdown also has every chat, which it shows while `everywhere`
-/// is on.
+/// Over them is the choice between no chat, every one and only these, and
+/// what adds one shows with the last alone.
 async fn places(root: &Node, everywhere: bool) -> Result<(), UiError> {
    let servers = server_names().await;
    let mut listed = Vec::new();
@@ -650,14 +656,37 @@ async fn places(root: &Node, everywhere: bool) -> Result<(), UiError> {
    for id in chosen(CHANNELS) {
       listed.push(Picked { key: CHANNELS, id, name: channel_label(id, &servers).await });
    }
-   root.insert(&label("Servers and channels whose new messages are translated")?, None);
-   if everywhere && !listed.is_empty() {
-      root.insert(
-         &muted("Every chat is. Your own messages go out translated only in these")?,
-         None,
-      );
-   } else if !everywhere && listed.is_empty() {
-      root.insert(&muted("None yet. Add one below, or right-click a server or channel")?, None);
+   let picks = if everywhere {
+      EVERY_CHAT
+   } else if stored_flag(NOWHERE).unwrap_or(listed.is_empty()) {
+      NO_CHAT
+   } else {
+      PICKED_CHATS
+   };
+   root.insert(&label("Translate incoming messages in")?, None);
+   let scope = Select {
+      entries:  [
+         (NO_CHAT, "None"),
+         (EVERY_CHAT, "Every channel"),
+         (PICKED_CHATS, "Select channels"),
+      ]
+      .map(|(value, label)| {
+         SelectEntry {
+            value: value.to_owned(),
+            label: label.to_owned(),
+         }
+      })
+      .to_vec(),
+      selected: Some(picks.to_owned()),
+   };
+   // A desktop build without Discord's radio group still has its dropdown.
+   let scope = Node::create_radio(PICK_SCOPE, &scope)
+      .or_else(|_| Node::create_select(PICK_SCOPE, &scope))?;
+   root.insert(&scope, None);
+   if picks != PICKED_CHATS && !listed.is_empty() {
+      root.insert(&muted("Your own messages go out translated only in these")?, None);
+   } else if picks == PICKED_CHATS && listed.is_empty() {
+      root.insert(&muted("None picked yet. Add one below, or from the menu of a server or channel")?, None);
    }
    for (at, place) in listed.iter().enumerate() {
       let line = row()?;
@@ -674,17 +703,14 @@ async fn places(root: &Node, everywhere: bool) -> Result<(), UiError> {
       root.insert(&line, None);
    }
    LISTED.set(listed);
+   if picks != PICKED_CHATS {
+      return Ok(());
+   }
    let picking = PICKING.get();
-   let mut entries = vec![
-      SelectEntry {
-         value: String::new(),
-         label: "Add a server or channel".to_owned(),
-      },
-      SelectEntry {
-         value: EVERY_CHAT.to_owned(),
-         label: "Every server and channel".to_owned(),
-      },
-   ];
+   let mut entries = vec![SelectEntry {
+      value: String::new(),
+      label: "Add a server or channel".to_owned(),
+   }];
    entries.extend(servers.iter().map(|(id, name)| SelectEntry {
       value: id.to_string(),
       label: name.clone(),
@@ -692,11 +718,7 @@ async fn places(root: &Node, everywhere: bool) -> Result<(), UiError> {
    root.insert(
       &Node::create_select(PICK_SERVER, &Select {
          entries,
-         selected: Some(match picking {
-            Some(id) => id.to_string(),
-            None if everywhere => EVERY_CHAT.to_owned(),
-            None => String::new(),
-         }),
+         selected: Some(picking.map(|id| id.to_string()).unwrap_or_default()),
       })?,
       None,
    );
@@ -762,13 +784,6 @@ async fn open_settings() -> Result<(), UiError> {
           servers and channels below once you list some. The translate button in the chat bar \
           toggles this too",
          prefs.auto_out,
-      ),
-      (
-         TICK_EVERYWHERE,
-         "Auto Translate Incoming",
-         "Automatically translate incoming messages from other users in every chat. Off, only the \
-          servers and channels below are",
-         prefs.everywhere,
       ),
       (
          TICK_IN_PLACE,
@@ -1006,6 +1021,8 @@ fn pick(key: &str, id: u64, on: bool) {
    list.retain(|known| *known != id);
    if on {
       list.push(id);
+      // One picked while no chat was is meant to be translated.
+      store_flag(NOWHERE, false);
    }
    keep_chosen(key, &list);
    look_again();
@@ -1109,20 +1126,30 @@ impl Drop for Fetching {
    }
 }
 
+/// Whether the picked chats are left alone too.
+fn picks_nothing() -> bool {
+   stored_flag(NOWHERE).unwrap_or_default()
+}
+
 /// Whether new messages are translated anywhere, which is when drawn ones
 /// are looked at too.
 fn translates_somewhere() -> bool {
    let options = Options::load();
    stored_flag(EVERYWHERE).unwrap_or(options.everywhere)
-      || !ids(&options.servers).is_empty()
-      || !ids(&options.channels).is_empty()
+      || !picks_nothing() && !(ids(&options.servers).is_empty() && ids(&options.channels).is_empty())
 }
 
 /// Whether the messages of `channel` are translated as they come in: every
 /// chat, a picked channel, or one of a picked server, which `guild` names
 /// when the message carries it.
 async fn translated_here(channel: u64, guild: Option<u64>) -> bool {
-   if Prefs::load().everywhere || chosen(CHANNELS).contains(&channel) {
+   if Prefs::load().everywhere {
+      return true;
+   }
+   if picks_nothing() {
+      return false;
+   }
+   if chosen(CHANNELS).contains(&channel) {
       return true;
    }
    let servers = chosen(SERVERS);
@@ -2112,6 +2139,9 @@ async fn translate_new(message: &Message, channel: u64, guild: Option<u64>) {
       return;
    }
    let everywhere = Prefs::load().everywhere;
+   if !everywhere && picks_nothing() {
+      return;
+   }
    let listed = chosen(CHANNELS).contains(&channel) || (everywhere && guild.is_none());
    if !listed && !everywhere && !guild.is_some_and(|guild| chosen(SERVERS).contains(&guild)) {
       return;
@@ -2277,7 +2307,11 @@ impl Plugin for Translate {
    /// whichever changed one last wins.
    async fn setting_changed(key: OptionsKey, options: Options) {
       match key {
-         OptionsKey::Everywhere => store_flag(EVERYWHERE, options.everywhere),
+         OptionsKey::Everywhere => {
+            store_flag(EVERYWHERE, options.everywhere);
+            store_flag(NOWHERE, false);
+         },
+         OptionsKey::Servers | OptionsKey::Channels => store_flag(NOWHERE, false),
          OptionsKey::Target => store_text(INCOMING, options.target.trim()),
          OptionsKey::SentTarget => store_text(OUTGOING, options.sent_target.trim()),
          OptionsKey::TranslateSent => store_flag(AUTO_OUT, options.translate_sent),
@@ -2490,8 +2524,10 @@ impl Plugin for Translate {
          (PICK_OUT, Event::Input(code)) => store_text(OUTGOING, &code),
          (TICK_AUTO_OUT, Event::Toggled(on)) => store_flag(AUTO_OUT, on),
          (TICK_IN_PLACE, Event::Toggled(on)) => store_flag(IN_PLACE, on),
-         (TICK_EVERYWHERE, Event::Toggled(on)) => {
-            store_flag(EVERYWHERE, on);
+         (PICK_SCOPE, Event::Input(scope)) => {
+            store_flag(EVERYWHERE, scope == EVERY_CHAT);
+            store_flag(NOWHERE, scope == NO_CHAT);
+            PICKING.set(None);
             look_again();
             reopen_settings().await;
          },
@@ -2502,10 +2538,6 @@ impl Plugin for Translate {
          (PICK_OUT_FROM, Event::Input(code)) => store_text(OUTGOING_FROM, &code),
          (PICK_SERVER, Event::Input(server)) => {
             PICKING.set(server.parse().ok());
-            if server == EVERY_CHAT {
-               store_flag(EVERYWHERE, true);
-               look_again();
-            }
             reopen_settings().await;
          },
          (PICK_PLACE, Event::Input(place)) => {
@@ -2519,8 +2551,6 @@ impl Plugin for Translate {
             } else {
                return;
             }
-            // A place of its own was picked over every chat.
-            store_flag(EVERYWHERE, false);
             look_again();
             PICKING.set(None);
             reopen_settings().await;

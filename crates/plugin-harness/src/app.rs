@@ -2800,6 +2800,37 @@ impl Page<'_> {
       self.app.settle();
    }
 
+   /// How many select dropdowns it has.
+   #[must_use]
+   pub fn selects(&self) -> usize {
+      self
+         .nodes()
+         .into_iter()
+         .filter(|node| matches!(node.kind, PageKind::Select { .. }))
+         .count()
+   }
+
+   /// Picks `value` in its radio group.
+   ///
+   /// # Panics
+   ///
+   /// When it has no radio group with `value`, or the plugin is still running
+   /// ten seconds later.
+   pub fn choose(&self, value: &str) {
+      let key = self
+         .nodes()
+         .into_iter()
+         .find_map(|node| match &node.kind {
+            PageKind::Radio { entries, .. } if entries.iter().any(|entry| entry.value == value) => {
+               Some(node.key)
+            },
+            _ => None,
+         })
+         .expect("a radio group has the value");
+      phoenix_runtime::wasm_page_event(self.id, PageEvent::Typed(key, value.to_owned()));
+      self.app.settle();
+   }
+
    /// Flips its toggle `toggle`, counted from 0 from the top, from how it
    /// shows by now, and returns whether it is on then.
    ///

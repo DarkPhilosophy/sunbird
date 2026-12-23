@@ -1123,8 +1123,7 @@ const ADD_SERVER: usize = 4;
 const ADD_PLACE: usize = 5;
 /// Its switches.
 const AUTO_TRANSLATE: usize = 0;
-const AUTO_TRANSLATE_INCOMING: usize = 1;
-const IMMERSIVE: usize = 2;
+const IMMERSIVE: usize = 1;
 
 fn open_dialog(app: &App) {
    app.button(MountSlot::ComposerActions).press();
@@ -1173,7 +1172,7 @@ scenario!(the_dialog_translates_every_chat_and_picks_where_it_shows, |app| {
    let say = |id| app.gateway(Event::MessageCreate, &Message::new(id).saying("hola"));
    open_dialog(app);
 
-   assert!(app.page().flip(AUTO_TRANSLATE_INCOMING));
+   app.page().choose("all");
    say(900);
    assert_eq!(given(app), [(900, "hello".to_owned())]);
    assert!(!app.page().flip(IMMERSIVE));
@@ -1181,13 +1180,13 @@ scenario!(the_dialog_translates_every_chat_and_picks_where_it_shows, |app| {
    assert_eq!(given(app), []);
    assert_eq!(under(app, 901), ["hello (Spanish)"]);
 
-   assert!(!app.page().flip(AUTO_TRANSLATE_INCOMING));
+   app.page().choose("picked");
    say(902);
    assert!(under(app, 902).is_empty());
 });
 
-scenario!(the_dialog_lists_every_chat_among_the_servers, |app| {
-   const NONE: &str = "None yet. Add one below, or right-click a server or channel";
+scenario!(the_dialog_picks_between_no_chat_every_one_and_some, |app| {
+   const NONE: &str = "None picked yet. Add one below, or from the menu of a server or channel";
    google(app, "hello", "es");
    let (server, other) = (app.server(), app.server());
    let translated = |id, server: Server| {
@@ -1200,23 +1199,28 @@ scenario!(the_dialog_lists_every_chat_among_the_servers, |app| {
       );
       !given(app).is_empty()
    };
+   // With no chat there is nothing to add one with: four languages are all.
    open_dialog(app);
-   assert!(app.page().texts().contains(&NONE));
+   assert_eq!(app.page().selects(), 4);
    assert!(!translated(900, other));
 
-   app.page().pick(ADD_SERVER, "all");
-   assert!(!app.page().texts().contains(&NONE));
+   app.page().choose("all");
+   assert_eq!(app.page().selects(), 4);
    assert!(translated(901, other));
 
-   // One picked after it is the only one.
+   app.page().choose("picked");
+   assert!(app.page().texts().contains(&NONE));
    app.page().pick(ADD_SERVER, &server.id().to_string());
    app.page().pick(ADD_PLACE, "server");
    assert!(translated(902, server));
    assert!(!translated(903, other));
 
-   // The switch is the same choice, and the list follows it.
-   assert!(app.page().flip(AUTO_TRANSLATE_INCOMING));
-   assert!(translated(904, other));
+   // The picked ones stay for when they are chosen again.
+   app.page().choose("none");
+   assert_eq!(app.page().selects(), 4);
+   assert!(!translated(904, server));
+   app.page().choose("picked");
+   assert!(translated(905, server));
 });
 
 scenario!(another_language_has_the_messages_on_screen_looked_at_again, |app| {
@@ -1253,6 +1257,7 @@ scenario!(the_dialog_adds_and_removes_a_server_and_a_channel, |app| {
    let one = format!("#channel{} in server{}", channel.id(), other.id());
 
    open_dialog(app);
+   app.page().choose("picked");
    app.page().pick(ADD_SERVER, &server.id().to_string());
    app.page().pick(ADD_PLACE, "server");
    app.page().pick(ADD_SERVER, &other.id().to_string());
