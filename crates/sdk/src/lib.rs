@@ -351,14 +351,15 @@ names! {
 names! {
    /// Places `ui.decorate` draws, by name.
    Decoration {
-      /// A line under a message's content. The id is the message's.
+      /// One line per piece under a message, with icons alongside text. The id is the message's.
       MessageContent = "message-content",
       /// A line under a message's content, its text taken as Discord markup (mentions,
       /// emojis, timestamps and markdown) in the message's server and channel. Desktop draws it
       /// like a message, and phones as plain text with names. Hosts from before it refuse it as
       /// `not-found-in-this-build`.
       MessageContentMarkup = "message-content-markup",
-      /// After a message's timestamp, on phones. Desktop draws it under the content.
+      /// After the timestamp on phones. Desktop draws it after the author or below a
+      /// headerless message.
       MessageHeader = "message-header",
       /// A small mark on a message, like an icon that tells its state. Desktop draws it after
       /// the author's name, and on a message that shows no name beside its text while the

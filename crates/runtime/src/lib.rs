@@ -85,6 +85,7 @@ pub use platform::{
    CommandRefusal,
    Completion,
    Decoration,
+   DecorationHit,
    DialogSize,
    DialogSpec,
    DiscordBuild,
@@ -789,10 +790,10 @@ pub use wasm::actions::wasm_decorator_clicks;
 /// message's JSON.
 ///
 /// Blocks on each plugin in turn, and each one hears it. A click on what
-/// `decorator` drew on the message reaches its plugin alone.
+/// a decorator drew on the message reaches its plugin alone.
 #[must_use]
-pub fn wasm_message_click(message: &str, decorator: Option<u64>) -> bool {
-   wasm::actions::clicked(message, decorator)
+pub fn wasm_message_click(message: &str, hit: Option<DecorationHit>) -> bool {
+   wasm::actions::clicked(message, hit)
 }
 
 /// Tells the wasm plugin behind image lens `id` what zoom and size a press

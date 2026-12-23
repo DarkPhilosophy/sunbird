@@ -80,7 +80,7 @@ pub enum Job {
    ConfirmDelete(i32, Place),
    Evaluate(ContributionId, Place),
    Evaluated(ContributionId, Place, Outcome),
-   Press(ContributionId, Place),
+   Press(ContributionId, Place, Option<u32>),
    Suggest,
    /// Fits the message box to what is typed in it.
    ArrangeComposer,
@@ -354,7 +354,7 @@ pub fn run(job: Job) -> Vec<Op> {
       Job::Evaluated(contribution, place, outcome) => {
          patches().evaluated(contribution, place, outcome)
       },
-      Job::Press(contribution, place) => press(contribution, &place),
+      Job::Press(contribution, place, piece) => press(contribution, &place, piece),
       Job::Suggest => patches().suggested(),
       Job::ArrangeComposer => patches().arrange_composer(),
       Job::Pick { input, name } => patches().pick(input, &name),
@@ -416,9 +416,9 @@ fn callback(call: impl FnOnce(&Engine)) -> Vec<Op> {
 }
 
 /// Runs `contribution`'s press in the engine that owns it.
-fn press(contribution: ContributionId, place: &Place) -> Vec<Op> {
+fn press(contribution: ContributionId, place: &Place, piece: Option<u32>) -> Vec<Op> {
    let context = press_context(place);
-   if wasm::press(contribution, subject(place, &context)) {
+   if wasm::press(contribution, piece, subject(place, &context)) {
       return Vec::new();
    }
    callback(|engine| {
