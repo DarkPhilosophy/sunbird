@@ -91,6 +91,7 @@ use rquickjs::{
 };
 
 use crate::{
+   RawRequest,
    app::Api,
    discord::Discord,
 };
@@ -145,6 +146,8 @@ struct State {
    parallel: bool,
    /// The URLs the plugins asked of them, oldest first.
    fetched:  Vec<String>,
+   /// Every request the plugins made, there and to Discord, oldest first.
+   raw:      Vec<RawRequest>,
    /// The panel drawn above the account's own, when one is.
    panel:    Option<PanelSpec>,
    /// The custom Home DM list layout when a plugin holds it.
@@ -318,6 +321,7 @@ impl Recorder {
             switch:   None,
             parallel: false,
             fetched:  Vec::new(),
+            raw:      Vec::new(),
             panel:    None,
             dm_list:  None,
             lens:     None,
@@ -470,6 +474,10 @@ impl Recorder {
       self.with(|state| state.fetched.clone())
    }
 
+   pub fn raw_requests(&self) -> Vec<RawRequest> {
+      self.with(|state| state.raw.clone())
+   }
+
    pub fn pick_sound(&self, result: Result<bool, UiRefusal>) {
       self.with(|state| state.file = Some(result));
    }
@@ -601,14 +609,22 @@ impl Recorder {
 impl Platform for Recorder {
    fn send(&self, request: &Request) -> Result<Response, FetchError> {
       record(format!("http {} {}", request.method, request.url));
+      self.with(|state| {
+         state.fetched.push(request.url.clone());
+         state.raw.push(RawRequest {
+            method:  request.method.clone(),
+            url:     request.url.clone(),
+            headers: request.headers.clone(),
+            body:    request.body.clone().unwrap_or_default(),
+         });
+         if let Some(user) = state.switch.take() {
+            state.front = user;
+         }
+      });
       if let Some(deliver) = self.with(|state| state.fetch.take()) {
          deliver();
       }
       self.with(|state| {
-         state.fetched.push(request.url.clone());
-         if let Some(user) = state.switch.take() {
-            state.front = user;
-         }
          state
             .web
             .iter()
@@ -666,7 +682,7 @@ impl Platform for Recorder {
       &self,
       method: &str,
       path: &str,
-      _headers: Vec<(String, String)>,
+      headers: Vec<(String, String)>,
       body: Vec<u8>,
    ) -> Result<Response, DiscordError> {
       record(format!(
@@ -674,6 +690,14 @@ impl Platform for Recorder {
          String::from_utf8_lossy(&body)
       ));
       let request = Api::parse(method, path, &body).ok_or(DiscordError::Unsupported)?;
+      self.with(|state| {
+         state.raw.push(RawRequest {
+            method: method.to_owned(),
+            url: path.to_owned(),
+            headers,
+            body,
+         });
+      });
       if let Some(deliver) = self.with(|state| state.answer.take()) {
          deliver();
       }
