@@ -64,15 +64,22 @@ pub use phoenix_runtime::{
    DmSectionOrder,
    DmSectionSpec,
 };
-pub use recorder::{
-   Host,
-   RawRequest,
-};
+pub use recorder::Host;
 pub use session::{
    Error,
    Paths,
    Session,
 };
+
+/// A request as it left a plugin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RawRequest {
+   pub method:  String,
+   /// A URL, or a path of Discord's API.
+   pub url:     String,
+   pub headers: Vec<(String, String)>,
+   pub body:    Vec<u8>,
+}
 
 /// A test of the plugin the enclosing module is named after.
 ///

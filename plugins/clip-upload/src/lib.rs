@@ -1,7 +1,10 @@
 //! `/clip` sends an MP4 as a Discord clip: it reserves an upload, puts the file
 //! there, then posts the message that uses it.
 
-use std::cell::RefCell;
+use std::{
+   cell::RefCell,
+   collections::VecDeque,
+};
 
 use sunbird::plugin::{
    commands::{
@@ -31,16 +34,24 @@ use sunbird::plugin::{
       Request,
       fetch,
    },
+   log::{
+      Level,
+      write as log_write,
+   },
    types::Place,
    ui::toast,
 };
 
 /// What the host's file picker stops at.
 const LARGEST_MIB: usize = 25;
-/// Discord only takes an MP4 as a clip when it ends in `uuid` and
-/// a1c85299-3346-4db8-88f0-83f57a75a5ef
-/// (<https://docs.discord.food/resources/message#clips>).
-const MARKER: &[u8; 20] = b"uuid\xA1\xC8\x52\x99\x33\x46\x4D\xB8\x88\xF0\x83\xF5\x7A\x75\xA5\xEF";
+/// Discord's clip `uuid` box: 24-byte big-endian size (`0x18`), `"uuid"`, and
+/// `a1c85299-3346-4db8-88f0-83f57a75a5ef`. Discord's own uploader strips any
+/// local metadata after the UUID and sends this 24-byte box at the end of the
+/// MP4.
+const MARKER: &[u8; 24] =
+   b"\x00\x00\x00\x18uuid\xA1\xC8\x52\x99\x33\x46\x4D\xB8\x88\xF0\x83\xF5\x7A\x75\xA5\xEF";
+/// The 16-byte clip UUID inside [`MARKER`].
+const CLIP_UUID: &[u8; 16] = b"\xA1\xC8\x52\x99\x33\x46\x4D\xB8\x88\xF0\x83\xF5\x7A\x75\xA5\xEF";
 /// What the upload is reserved as, which the PUT has to repeat.
 const MP4: &str = "video/mp4";
 
@@ -104,7 +115,7 @@ struct Picked {
 thread_local! {
    static COMMAND: RefCell<Option<Command>> = const { RefCell::new(None) };
    /// What `deferred` has yet to send.
-   static PICKED: RefCell<Vec<Picked>> = const { RefCell::new(Vec::new()) };
+   static PICKED: RefCell<VecDeque<Picked>> = const { RefCell::new(VecDeque::new()) };
    /// The accounts a clip is uploading for. An upload outlasts a switch to
    /// another account, which can send its own meanwhile.
    static UPLOADING: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
@@ -124,7 +135,13 @@ fn is_mp4(bytes: &[u8]) -> bool {
             .0
             .iter()
             .enumerate()
-            .any(|(at, brand)| at != 1 && (brand.starts_with(b"iso") || brand.starts_with(b"mp4")))
+            .any(|(at, brand)| {
+               at != 1
+                  && (brand.starts_with(b"iso")
+                     || brand.starts_with(b"mp4")
+                     || brand == b"avc1"
+                     || brand == b"M4V ")
+            })
       })
 }
 
@@ -134,19 +151,20 @@ fn timestamp(ms: u64) -> String {
    let seconds = ms / 1000;
    // Days to a civil date, after Howard Hinnant's `civil_from_days`.
    let days = seconds / 86_400 + 719_468;
-   let (era, day) = (days / 146_097, days % 146_097);
-   let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
-   let day = day - (365 * year + year / 4 - year / 100);
-   let shifted = (5 * day + 2) / 153;
-   let day = day - (153 * shifted + 2) / 5 + 1;
+   let (era, day_of_era) = (days / 146_097, days % 146_097);
+   let year_of_era =
+      (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+   let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+   let shifted = (5 * day_of_year + 2) / 153;
+   let day_of_month = day_of_year - (153 * shifted + 2) / 5 + 1;
    let month = if shifted < 10 {
       shifted + 3
    } else {
       shifted - 9
    };
-   let year = year + era * 400 + u64::from(month <= 2);
+   let year = year_of_era + era * 400 + u64::from(month <= 2);
    format!(
-      "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+      "{year:04}-{month:02}-{day_of_month:02}T{:02}:{:02}:{:02}.{:03}Z",
       seconds / 3600 % 24,
       seconds / 60 % 60,
       seconds % 60,
@@ -234,6 +252,70 @@ async fn reserve(file: &File, channel: u64) -> Result<Slot, String> {
       .ok_or_else(|| "Discord gave the clip no place to upload to".to_owned())
 }
 
+/// Ensures `bytes` contains Discord's top-level clip `uuid` box. Strips any
+/// trailing metadata payload from an existing trailing clip box so it matches
+/// Discord's own uploader.
+fn stamp_mp4(bytes: &mut Vec<u8>) {
+   let mut at = 0usize;
+   while let Some(header) = bytes.get(at..at + 8) {
+      let raw_size = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
+      let kind = &header[4..8];
+      let (box_len, header_len) = match raw_size {
+         0 => {
+            if kind == b"uuid" && bytes.get(at + 8..at + 24) == Some(CLIP_UUID.as_slice()) {
+               bytes.truncate(at);
+               break;
+            }
+            // A real top-level box extending to EOF would swallow an appended
+            // marker unless its length is fixed first.
+            if kind.iter().all(u8::is_ascii_graphic)
+               && let Ok(len) = u32::try_from(bytes.len() - at)
+            {
+               bytes[at..at + 4].copy_from_slice(&len.to_be_bytes());
+            }
+            break;
+         },
+         1 => {
+            let Some(ext) = bytes.get(at + 8..at + 16) else {
+               break;
+            };
+            let ext_len = u64::from_be_bytes([
+               ext[0], ext[1], ext[2], ext[3], ext[4], ext[5], ext[6], ext[7],
+            ]);
+            let Ok(len) = usize::try_from(ext_len) else {
+               break;
+            };
+            (len, 16usize)
+         },
+         size => (size as usize, 8usize),
+      };
+      let Some(end) = at.checked_add(box_len) else {
+         break;
+      };
+      if box_len < header_len || end > bytes.len() {
+         break;
+      }
+      if kind == b"uuid"
+         && bytes.get(at + header_len..at + header_len + 16) == Some(CLIP_UUID.as_slice())
+      {
+         if end == bytes.len() && box_len == MARKER.len() && header_len == 8 {
+            return;
+         }
+         if end == bytes.len() {
+            bytes.truncate(at);
+            break;
+         }
+         return;
+      }
+      at = end;
+   }
+   if !bytes.ends_with(MARKER) {
+      // Growing the usual way doubles it, and a plugin's memory never shrinks.
+      bytes.reserve_exact(MARKER.len());
+      bytes.extend_from_slice(MARKER);
+   }
+}
+
 /// Sends a clip [`start`] let through, telling the user when the upload starts
 /// and what went wrong.
 async fn send_clip(picked: Picked) {
@@ -243,11 +325,7 @@ async fn send_clip(picked: Picked) {
       channel,
       me,
    } = picked;
-   if !file.bytes.ends_with(MARKER) {
-      // Growing the usual way doubles it, and a plugin's memory never shrinks.
-      file.bytes.reserve_exact(MARKER.len());
-      file.bytes.extend_from_slice(MARKER);
-   }
+   stamp_mp4(&mut file.bytes);
    let (sent, slot) = match reserve(&file, channel).await {
       Ok(slot) => {
          toast(&format!("Uploading {}", file.filename));
@@ -262,15 +340,36 @@ async fn send_clip(picked: Picked) {
    };
    // Told before the cleanup, which a dead network can hold for 30 seconds.
    toast(&why);
-   if let Some(slot) = slot {
+   // Never send cleanup for account `me` through a different account's session.
+   if let Some(slot) = slot
+      && current_user() == Some(me)
+   {
       // An upload no message uses is the client's to delete
       // (<https://docs.discord.food/topics/cloud-uploads#delete-attachment>).
-      let _ = send(Write {
+      match send(Write {
          method: WriteMethod::Delete,
          path:   format!("/attachments/{}", segment(&slot.upload_filename)),
          body:   None,
       })
-      .await;
+      .await
+      {
+         Ok(response) if (200..300).contains(&response.status) || response.status == 404 => {},
+         Ok(response) => {
+            log_write(
+               Level::Warn,
+               &format!(
+                  "clip-upload: failed to delete unused upload (status {})",
+                  response.status
+               ),
+            );
+         },
+         Err(_) => {
+            log_write(
+               Level::Warn,
+               "clip-upload: failed to delete unused upload (request failed)",
+            );
+         },
+      }
    }
 }
 
@@ -300,10 +399,6 @@ async fn deliver(
       // The error quotes the upload URL, which lets anyone write to it.
       Err(_) => return Err("The upload failed, so nothing was sent".to_owned()),
    }
-   // Requests go out as whichever account is in front by now.
-   if current_user() != Some(me) {
-      return Err("You switched accounts during the upload, so nothing was sent".to_owned());
-   }
    let message = Message {
       content:     "",
       attachments: vec![Clip {
@@ -318,10 +413,15 @@ async fn deliver(
          clip_participant_ids: vec![me.to_string()],
       }],
    };
+   let body = message.to_json();
+   // Requests go out as whichever account is in front right before dispatch.
+   if current_user() != Some(me) {
+      return Err("You switched accounts during the upload, so nothing was sent".to_owned());
+   }
    send(Write {
       method: WriteMethod::Post,
       path:   format!("/channels/{channel}/messages"),
-      body:   Some(message.to_json()),
+      body:   Some(body),
    })
    .await
    .map_err(|_| {
@@ -351,7 +451,7 @@ impl Plugin for ClipUpload {
          None,
          &CommandShape::Options(vec![
             CommandOption {
-               name: "file".to_owned(),
+               name: "clip".to_owned(),
                description: format!("An MP4 of up to {LARGEST_MIB} MiB"),
                kind: OptionKind::Attachment,
                required: true,
@@ -375,12 +475,20 @@ impl Plugin for ClipUpload {
       for argument in invocation.arguments {
          match argument.value {
             OptionValue::Attachment(picked) => file = Some(picked),
-            OptionValue::Text(typed) => title = Some(typed),
+            OptionValue::Text(typed) => {
+               let trimmed = typed.trim();
+               if !trimmed.is_empty() {
+                  title = Some(trimmed.to_owned());
+               }
+            },
             _ => {},
          }
       }
-      let (Some(file), Some(channel)) = (file, place.channel) else {
+      let Some(channel) = place.channel else {
          return Outcome::Reply("Open a channel to send a clip in".to_owned());
+      };
+      let Some(file) = file else {
+         return Outcome::Reply("Pick an MP4 to send as a clip".to_owned());
       };
       // Checked before the command returns: by the time `deferred` runs, the
       // upload that should stop this one may have ended.
@@ -394,7 +502,7 @@ impl Plugin for ClipUpload {
          channel,
          me,
       };
-      PICKED.with_borrow_mut(|waiting| waiting.push(picked));
+      PICKED.with_borrow_mut(|waiting| waiting.push_back(picked));
       // JavaScript plugins stand still until a command returns, so the upload
       // starts after this one has.
       defer(0, 0);
@@ -402,7 +510,7 @@ impl Plugin for ClipUpload {
    }
 
    async fn deferred(_tag: u32, _id: u64) {
-      if let Some(picked) = PICKED.with_borrow_mut(Vec::pop) {
+      if let Some(picked) = PICKED.with_borrow_mut(VecDeque::pop_front) {
          send_clip(picked).await;
       }
    }

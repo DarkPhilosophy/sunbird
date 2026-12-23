@@ -51,6 +51,7 @@ use serde::{
 };
 
 use crate::{
+   RawRequest,
    discord::{
       Device,
       Discord,
@@ -61,7 +62,6 @@ use crate::{
       ACCOUNT,
       Host,
       RECORDER,
-      RawRequest,
    },
    session::{
       Paths,
@@ -1818,7 +1818,8 @@ impl App {
       let name = name.to_owned();
       RECORDER.on_fetch(Box::new(move || {
          let open = RECORDER.discord(|discord| discord.open());
-         drop(commands::run(&name, Input::Picked(picked), open));
+         commands::run(&name, Input::Picked(picked), open)
+            .unwrap_or_else(|| panic!("the plugin has no /{name}"));
       }));
    }
 

@@ -18,11 +18,11 @@ use serde_json::json;
 
 const UPLOAD: &str = "https://uploads.example/6a08e58a/clip.mp4?upload_id=secret";
 const UPLOADED: &str = "6a08e58a/clip.mp4";
-/// What Discord knows a clip's file by, from
-/// <https://docs.discord.food/resources/message#clips>.
-const MARKER: [u8; 20] = [
-   0x75, 0x75, 0x69, 0x64, 0xA1, 0xC8, 0x52, 0x99, 0x33, 0x46, 0x4D, 0xB8, 0x88, 0xF0, 0x83, 0xF5,
-   0x7A, 0x75, 0xA5, 0xEF,
+/// What Discord knows a clip's file by: a 24-byte ISO BMFF `uuid` box
+/// containing `a1c85299-3346-4db8-88f0-83f57a75a5ef`.
+const MARKER: [u8; 24] = [
+   0x00, 0x00, 0x00, 0x18, 0x75, 0x75, 0x69, 0x64, 0xA1, 0xC8, 0x52, 0x99, 0x33, 0x46, 0x4D, 0xB8,
+   0x88, 0xF0, 0x83, 0xF5, 0x7A, 0x75, 0xA5, 0xEF,
 ];
 const CAP: usize = 25 << 20;
 /// What the user reads as an upload starts.
@@ -37,7 +37,7 @@ fn video(brand: &str) -> Vec<u8> {
 /// one.
 fn picked(bytes: Vec<u8>, title: Option<&str>) -> Vec<Argument> {
    let mut picked = vec![Argument {
-      name:  "file".to_owned(),
+      name:  "clip".to_owned(),
       value: Value::Attachment(Attachment {
          filename: "clip.mp4".to_owned(),
          content_type: "video/mp4".to_owned(),
@@ -196,6 +196,44 @@ scenario!(leaves_a_file_with_the_marker_as_it_is, |app| {
    assert_eq!(body(message)["attachments"][0].get("title"), None);
 });
 
+scenario!(strips_metadata_from_existing_clip_uuid_box, |app| {
+   accepting(app, 200);
+   let base = video("mp42");
+   let meta = b"{\"id\":\"local-clip\"}";
+   let box_len = u32::try_from(24 + meta.len()).unwrap();
+   let mut with_meta = base.clone();
+   with_meta.extend_from_slice(&box_len.to_be_bytes());
+   with_meta.extend_from_slice(&MARKER[4..]);
+   with_meta.extend_from_slice(meta);
+
+   clip(app, with_meta, None);
+
+   let expected = [&base[..], &MARKER].concat();
+   let [reserve, put, _] = &app.raw_requests()[..] else {
+      panic!(
+         "not a reservation, an upload and a message: {:?}",
+         sent(app)
+      );
+   };
+   assert_eq!(body(reserve)["files"][0]["file_size"], expected.len());
+   assert_eq!(put.body, expected);
+});
+
+scenario!(
+   accepts_avc1_and_m4v_mp4_brands_and_omits_blank_title,
+   |app| {
+      accepting(app, 200);
+
+      clip(app, video("avc1"), Some("   "));
+      clip(app, video("M4V "), None);
+
+      let requests = app.raw_requests();
+      assert_eq!(requests.len(), 6);
+      assert_eq!(body(&requests[2])["attachments"][0].get("title"), None);
+      assert_eq!(body(&requests[5])["attachments"][0].get("title"), None);
+   }
+);
+
 scenario!(refuses_what_is_no_mp4, |app| {
    accepting(app, 200);
    // An iPhone's movies and photos open with the same box.
@@ -303,7 +341,8 @@ scenario!(sends_nothing_as_an_account_switched_to_meanwhile, |app| {
       UPLOADING,
       "You switched accounts during the upload, so nothing was sent"
    ]);
-   assert_eq!(sent(app), cleaned_up(channel));
+   // Neither the message nor cleanup DELETE goes out under the switched account.
+   assert_eq!(sent(app), cleaned_up(channel)[..2]);
 });
 
 scenario!(says_it_is_uploading_before_the_upload_ends, |app| {

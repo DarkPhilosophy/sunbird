@@ -91,6 +91,7 @@ use rquickjs::{
 };
 
 use crate::{
+   RawRequest,
    app::Api,
    discord::Discord,
 };
@@ -184,16 +185,6 @@ struct ScriptedReply {
    status:  u16,
    /// The body; `None` takes the one a 200 would hold.
    body:    Option<Vec<u8>>,
-}
-
-/// A request as it left a plugin.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RawRequest {
-   pub method:  String,
-   /// A URL, or a path of Discord's API.
-   pub url:     String,
-   pub headers: Vec<(String, String)>,
-   pub body:    Vec<u8>,
 }
 
 /// The client the plugins believe they run in.
