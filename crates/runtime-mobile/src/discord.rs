@@ -66,6 +66,10 @@ use phoenix_runtime::{
       watch_response,
    },
    fetch::Response,
+   spoof::{
+      Unpresentable,
+      rewrite_headers,
+   },
 };
 use phoenix_wire::{
    DispatchEvent,
@@ -200,9 +204,10 @@ pub fn wants(head: &[u8]) -> bool {
 /// Hands one of Phoenix's own API requests to the shared session and
 /// `phoenix.discord.onRequest` hooks.
 pub fn intercept_call(frame: &[u8]) -> Action {
-   let Some(keys) = Numbers::get() else {
-      return Action::Pass;
-   };
+   Numbers::get().map_or(Action::Pass, |keys| intercept(frame, keys))
+}
+
+fn intercept(frame: &[u8], keys: Numbers) -> Action {
    let Ok(mut call) = HostCall::decode(frame) else {
       return Action::Pass;
    };
@@ -214,7 +219,16 @@ pub fn intercept_call(frame: &[u8]) -> Action {
    };
    let (method, url) = (method.to_owned(), url.to_owned());
    let mut headers = headers(&call.args, keys.headers);
-   let presented = present_platform(&mut call, keys, &method, &url, &mut headers);
+   let presented = match present_platform(&mut call, keys, &method, &url, &mut headers) {
+      Ok(presented) => presented,
+      Err(err) => {
+         log::error!("platform: a request is kept from Discord: {err}");
+         if let Some(id) = call.args.field(keys.id).and_then(Value::as_i32) {
+            bridge::dispatch_deferred(refusal(keys, id, &err.to_string()));
+         }
+         return Action::Drop;
+      },
+   };
    // After it, since a sign-in's answer is watched for what that presented.
    observe_call(&call, keys, &method, &url);
    match observe_request(&method, &url, &headers, &call.body) {
@@ -237,6 +251,27 @@ pub fn intercept_call(frame: &[u8]) -> Action {
          })
       },
    }
+}
+
+/// The `@http` frame which tells the client that its request `id` got nowhere,
+/// as the host answers one it can't send: no status, and why.
+fn refusal(keys: Numbers, id: i32, why: &str) -> Vec<u8> {
+   let mut frame = HostCall {
+      module: 0,
+      method: keys.http,
+      args:   Value::Obj(vec![
+         (keys.id, Value::I32(id)),
+         (keys.status, Value::I32(0)),
+         (keys.error, Value::Str(why.to_owned())),
+      ]),
+      body:   Vec::new(),
+   }
+   .encode();
+   // A host event is laid out like a call, with kind 3.
+   if let Some(kind) = frame.first_mut() {
+      *kind = 3;
+   }
+   frame
 }
 
 /// What becomes of the frame `call` was read from for the hooks' `action`
@@ -412,18 +447,18 @@ fn settled(later: &Later, place: &Arc<Place>) -> RequestAction {
 /// Writes into the request's `X-Super-Properties` the platform its token
 /// signed in as, or the one asked for when it has no token: Discord ends a
 /// token which speaks as another platform than its sign-in did. Whether the
-/// request changed.
+/// request changed. When it can't, it must not go out.
 fn present_platform(
    call: &mut HostCall,
    keys: Numbers,
    method: &str,
    url: &str,
    headers: &mut [(String, String)],
-) -> bool {
+) -> Result<bool, Unpresentable> {
    const PROPERTIES: &str = "x-super-properties";
 
    if !crate::PRESENTS_PLATFORMS {
-      return false;
+      return Ok(false);
    }
    let values = |headers: &[(String, String)]| {
       headers
@@ -433,17 +468,14 @@ fn present_platform(
          .collect::<Vec<_>>()
    };
    let before = values(headers);
-   if let Err(err) = phoenix_runtime::spoof::rewrite_headers(method, url, headers) {
-      log::error!("platform: a request goes out as the client wrote it: {err}");
-      return false;
-   }
+   rewrite_headers(method, url, headers, &call.body)?;
    let after = values(headers);
    if before == after {
-      return false;
+      return Ok(false);
    }
    let mut presented = after.into_iter();
    let Value::Obj(ref mut fields) = call.args else {
-      return false;
+      return Ok(false);
    };
    let mut written = false;
    for (key, value) in fields.iter_mut() {
@@ -464,7 +496,7 @@ fn present_platform(
          }
       }
    }
-   written
+   Ok(written)
 }
 
 /// Puts `body` in place of the request's own.
@@ -619,7 +651,7 @@ pub fn send(
    // As the platform the account's token signed in as, like Phoenix's own
    // requests go.
    if crate::PRESENTS_PLATFORMS {
-      phoenix_runtime::spoof::rewrite_headers(method, &url, &mut merged).map_err(|err| {
+      rewrite_headers(method, &url, &mut merged, &body).map_err(|err| {
          DiscordError::Network {
             path:    path.to_owned(),
             message: err.to_string(),
@@ -756,10 +788,104 @@ mod tests {
       thread,
    };
 
-   use super::{
-      Place,
-      Unpark,
+   use base64::{
+      Engine as _,
+      engine::general_purpose::STANDARD,
    };
+   use phoenix_runtime::spoof;
+
+   use super::*;
+
+   /// As Discord 356.7 numbers them.
+   const KEYS: Numbers = Numbers {
+      module:  43,
+      request: 168,
+      http:    321,
+      error:   Key::new(403),
+      id:      Key::new(417),
+      method:  Key::new(421),
+      url:     Key::new(422),
+      headers: Key::new(423),
+      status:  Key::new(430),
+   };
+
+   /// What becomes of a request of the client's with these headers.
+   fn requests(token: &str, properties: &str) -> Action {
+      let header = |name: &str, value: &str| {
+         Value::Arr(vec![
+            Value::Str(name.to_owned()),
+            Value::Str(value.to_owned()),
+         ])
+      };
+      let call = HostCall {
+         module: KEYS.module,
+         method: KEYS.request,
+         args:   Value::Obj(vec![
+            (KEYS.id, Value::I32(7)),
+            (KEYS.method, Value::Str("GET".to_owned())),
+            (
+               KEYS.url,
+               Value::Str("https://discord.com/api/v9/users/@me".to_owned()),
+            ),
+            (
+               KEYS.headers,
+               Value::Arr(vec![
+                  header("authorization", token),
+                  header("x-super-properties", properties),
+               ]),
+            ),
+         ]),
+         body:   Vec::new(),
+      };
+      intercept(&call.encode(), KEYS)
+   }
+
+   #[test]
+   fn only_a_request_that_would_end_its_token_is_refused() {
+      if !crate::PRESENTS_PLATFORMS {
+         return;
+      }
+      let console = "MjAw.issued.fixture";
+      // Held since long before any sign-in here.
+      let held = "MjAx.AAAAAA.fixture";
+      let native = STANDARD.encode(r#"{"os":"Android","browser":"Discord Android"}"#);
+      spoof::ask(1, spoof::Platform {
+         os:      Some("Playstation".to_owned()),
+         browser: "Discord Embedded".to_owned(),
+      });
+      assert!(spoof::request("POST", "/auth/login", None, &native).is_some());
+      let login = watch_response("POST", "https://discord.com/api/v9/auth/login")
+         .expect("its answer is watched");
+      let _ = run_response_hooks(
+         login,
+         200,
+         format!(r#"{{"token":"{console}"}}"#).into_bytes(),
+      );
+      spoof::withdraw(1);
+
+      assert!(matches!(requests(console, &native), Action::Replace(_)));
+      let partial = STANDARD.encode(r#"{"browser":"Discord Android"}"#);
+      for unfit in [&*partial, "unreadable"] {
+         assert!(matches!(requests(console, unfit), Action::Drop));
+         assert!(matches!(requests(held, unfit), Action::Pass));
+      }
+   }
+
+   #[test]
+   fn a_refused_request_is_answered_like_one_the_host_can_not_send() {
+      let frame = refusal(KEYS, 7, "why");
+      let items = decode_dispatch(&frame).unwrap();
+      assert_eq!(items.len(), 1);
+      assert_eq!(items[0].event, DispatchEvent::Host {
+         event: KEYS.http,
+         args:  Value::Obj(vec![
+            (KEYS.id, Value::I32(7)),
+            (KEYS.status, Value::I32(0)),
+            (KEYS.error, Value::Str("why".to_owned())),
+         ]),
+         body:  &[],
+      });
+   }
 
    #[test]
    fn a_request_let_go_of_makes_room_before_it_is_sent() {
