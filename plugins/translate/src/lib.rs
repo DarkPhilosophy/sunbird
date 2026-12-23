@@ -332,6 +332,8 @@ const TICK_AUTO_OUT: u32 = 15;
 const TICK_IN_PLACE: u32 = 16;
 const DONE: u32 = 17;
 const TICK_EVERYWHERE: u32 = 18;
+/// The entry for every chat among the servers.
+const EVERY_CHAT: &str = "all";
 const PICK_IN_FROM: u32 = 19;
 const PICK_OUT_FROM: u32 = 20;
 const PICK_SERVER: u32 = 21;
@@ -633,7 +635,9 @@ fn row() -> Result<Node, UiError> {
 
 /// The picked servers and channels, each with a Remove button, and the
 /// dropdowns that add one: a server, then the whole server or one channel.
-async fn places(root: &Node) -> Result<(), UiError> {
+/// The first dropdown also has every chat, which it shows while `everywhere`
+/// is on.
+async fn places(root: &Node, everywhere: bool) -> Result<(), UiError> {
    let servers = server_names().await;
    let mut listed = Vec::new();
    for id in chosen(SERVERS) {
@@ -647,7 +651,12 @@ async fn places(root: &Node) -> Result<(), UiError> {
       listed.push(Picked { key: CHANNELS, id, name: channel_label(id, &servers).await });
    }
    root.insert(&label("Servers and channels whose new messages are translated")?, None);
-   if listed.is_empty() {
+   if everywhere && !listed.is_empty() {
+      root.insert(
+         &muted("Every chat is. Your own messages go out translated only in these")?,
+         None,
+      );
+   } else if !everywhere && listed.is_empty() {
       root.insert(&muted("None yet. Add one below, or right-click a server or channel")?, None);
    }
    for (at, place) in listed.iter().enumerate() {
@@ -666,10 +675,16 @@ async fn places(root: &Node) -> Result<(), UiError> {
    }
    LISTED.set(listed);
    let picking = PICKING.get();
-   let mut entries = vec![SelectEntry {
-      value: String::new(),
-      label: "Add a server or channel".to_owned(),
-   }];
+   let mut entries = vec![
+      SelectEntry {
+         value: String::new(),
+         label: "Add a server or channel".to_owned(),
+      },
+      SelectEntry {
+         value: EVERY_CHAT.to_owned(),
+         label: "Every server and channel".to_owned(),
+      },
+   ];
    entries.extend(servers.iter().map(|(id, name)| SelectEntry {
       value: id.to_string(),
       label: name.clone(),
@@ -677,7 +692,11 @@ async fn places(root: &Node) -> Result<(), UiError> {
    root.insert(
       &Node::create_select(PICK_SERVER, &Select {
          entries,
-         selected: Some(picking.map(|id| id.to_string()).unwrap_or_default()),
+         selected: Some(match picking {
+            Some(id) => id.to_string(),
+            None if everywhere => EVERY_CHAT.to_owned(),
+            None => String::new(),
+         }),
       })?,
       None,
    );
@@ -769,7 +788,7 @@ async fn open_settings() -> Result<(), UiError> {
       root.insert(&muted(about)?, None);
    }
    root.insert(&Node::create(DIALOG, &Component::Divider)?, None);
-   places(&root).await?;
+   places(&root, prefs.everywhere).await?;
    let footer = Node::create(
       DIALOG,
       &Component::Row(Stack {
@@ -2464,18 +2483,29 @@ impl Plugin for Translate {
                write(Level::Warn, &format!("no translate dialog: {}", err.name()));
             }
          },
-         (PICK_IN, Event::Input(code)) => store_text(INCOMING, &code),
+         (PICK_IN, Event::Input(code)) => {
+            store_text(INCOMING, &code);
+            look_again();
+         },
          (PICK_OUT, Event::Input(code)) => store_text(OUTGOING, &code),
          (TICK_AUTO_OUT, Event::Toggled(on)) => store_flag(AUTO_OUT, on),
          (TICK_IN_PLACE, Event::Toggled(on)) => store_flag(IN_PLACE, on),
          (TICK_EVERYWHERE, Event::Toggled(on)) => {
             store_flag(EVERYWHERE, on);
             look_again();
+            reopen_settings().await;
          },
-         (PICK_IN_FROM, Event::Input(code)) => store_text(INCOMING_FROM, &code),
+         (PICK_IN_FROM, Event::Input(code)) => {
+            store_text(INCOMING_FROM, &code);
+            look_again();
+         },
          (PICK_OUT_FROM, Event::Input(code)) => store_text(OUTGOING_FROM, &code),
          (PICK_SERVER, Event::Input(server)) => {
             PICKING.set(server.parse().ok());
+            if server == EVERY_CHAT {
+               store_flag(EVERYWHERE, true);
+               look_again();
+            }
             reopen_settings().await;
          },
          (PICK_PLACE, Event::Input(place)) => {
@@ -2489,6 +2519,9 @@ impl Plugin for Translate {
             } else {
                return;
             }
+            // A place of its own was picked over every chat.
+            store_flag(EVERYWHERE, false);
+            look_again();
             PICKING.set(None);
             reopen_settings().await;
          },

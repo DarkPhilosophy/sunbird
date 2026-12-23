@@ -1172,19 +1172,66 @@ scenario!(the_dialog_translates_every_chat_and_picks_where_it_shows, |app| {
    google(app, "hello", "es");
    let say = |id| app.gateway(Event::MessageCreate, &Message::new(id).saying("hola"));
    open_dialog(app);
-   let dialog = app.page();
 
-   assert!(dialog.flip(AUTO_TRANSLATE_INCOMING));
+   assert!(app.page().flip(AUTO_TRANSLATE_INCOMING));
    say(900);
    assert_eq!(given(app), [(900, "hello".to_owned())]);
-   assert!(!dialog.flip(IMMERSIVE));
+   assert!(!app.page().flip(IMMERSIVE));
    say(901);
    assert_eq!(given(app), []);
    assert_eq!(under(app, 901), ["hello (Spanish)"]);
 
-   assert!(!dialog.flip(AUTO_TRANSLATE_INCOMING));
+   assert!(!app.page().flip(AUTO_TRANSLATE_INCOMING));
    say(902);
    assert!(under(app, 902).is_empty());
+});
+
+scenario!(the_dialog_lists_every_chat_among_the_servers, |app| {
+   const NONE: &str = "None yet. Add one below, or right-click a server or channel";
+   google(app, "hello", "es");
+   let (server, other) = (app.server(), app.server());
+   let translated = |id, server: Server| {
+      app.gateway(
+         Event::MessageCreate,
+         &Message::new(id)
+            .in_server(server)
+            .in_channel(server.channel().id())
+            .saying("hola"),
+      );
+      !given(app).is_empty()
+   };
+   open_dialog(app);
+   assert!(app.page().texts().contains(&NONE));
+   assert!(!translated(900, other));
+
+   app.page().pick(ADD_SERVER, "all");
+   assert!(!app.page().texts().contains(&NONE));
+   assert!(translated(901, other));
+
+   // One picked after it is the only one.
+   app.page().pick(ADD_SERVER, &server.id().to_string());
+   app.page().pick(ADD_PLACE, "server");
+   assert!(translated(902, server));
+   assert!(!translated(903, other));
+
+   // The switch is the same choice, and the list follows it.
+   assert!(app.page().flip(AUTO_TRANSLATE_INCOMING));
+   assert!(translated(904, other));
+});
+
+scenario!(another_language_has_the_messages_on_screen_looked_at_again, |app| {
+   google(app, "hello", "en");
+   app.setting("replace").switch(true);
+   app.setting("everywhere").switch(true);
+   show(app, &Message::new(900).in_channel(500).saying("hello"));
+   assert_eq!(tellers(app, 900), 0);
+   assert_eq!(given(app), []);
+
+   open_dialog(app);
+   google(app, "salut", "en");
+   app.page().pick(INCOMING_TO, "ro");
+   assert_eq!(tellers(app, 900), 1);
+   assert_eq!(given(app), [(900, "salut".to_owned())]);
 });
 
 scenario!(the_dialog_adds_and_removes_a_server_and_a_channel, |app| {
