@@ -1311,6 +1311,12 @@ impl App {
       ACCOUNT
    }
 
+   /// The signed-in account, as the person a menu opens on.
+   #[must_use]
+   pub const fn me_as_user(&self) -> User {
+      User(ACCOUNT)
+   }
+
    /// Answers the plugin's `request` to Discord with `status` from here on.
    /// Without an answer a request fails as it does offline.
    pub fn reply(&self, request: Api, status: u16) {
