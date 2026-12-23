@@ -135,6 +135,7 @@ mod stream;
 #[cfg(all(windows, x86_desktop))]
 mod stream_source;
 mod super_reactions;
+mod theme_links;
 mod timestamps;
 #[cfg(target_os = "linux")]
 mod titlebar;
@@ -1850,6 +1851,9 @@ impl Platform for Desktop {
             phoenix_runtime::update::check_and_apply_plugins();
             recovery::refresh_launcher();
          });
+      }
+      if config.update_themes {
+         std::thread::spawn(theme_links::update_all);
       }
       if !health::snapshot().critical_failures().is_empty() {
          recovery::start();
