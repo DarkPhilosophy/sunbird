@@ -557,10 +557,6 @@ pub fn send(
          .iter()
          .find(|kept| kept.credential == credential)
          .ok_or(DiscordError::NoSession)?;
-      // As the platform the account's token signed in as, like Discord's
-      // own requests go.
-      let mut headers = headers;
-      phoenix_runtime::spoof::rewrite_headers(method, url, &mut headers);
       Outgoing::build(template, method, url, headers, body).map_err(|why| failed(&why))?
    };
    let _flying = IN_FLIGHT
@@ -616,6 +612,12 @@ impl Outgoing {
       headers: Vec<(String, String)>,
       body: Vec<u8>,
    ) -> Result<Self, String> {
+      // As the platform the account's token signed in as, like Discord's own
+      // requests go. Of headers with one name only the last goes out, so that
+      // is the one to present it.
+      let mut headers = discord_order(headers);
+      phoenix_runtime::spoof::rewrite_headers(method, url, &mut headers)
+         .map_err(|err| err.to_string())?;
       let method = STANDARD_METHODS
          .iter()
          .position(|known| known.eq_ignore_ascii_case(method))
@@ -625,7 +627,6 @@ impl Outgoing {
       if body.len() > LIMIT {
          return Err(format!("the body is larger than {LIMIT} bytes"));
       }
-      let headers = discord_order(headers);
       if headers.len() > MOST_HEADERS {
          return Err(format!("more than {MOST_HEADERS} headers"));
       }
@@ -1292,6 +1293,12 @@ fn finish(flight: &Flight, answer: Result<Response, Failure>) {
 
 #[cfg(test)]
 mod tests {
+   use base64::{
+      Engine as _,
+      engine::general_purpose::STANDARD,
+   };
+   use phoenix_runtime::spoof;
+
    use super::*;
 
    #[test]
@@ -1400,5 +1407,72 @@ mod tests {
       drop(ArcRef { inner: at, vtable: table });
       assert_eq!(DROPPED.load(Ordering::SeqCst), 1);
       assert_eq!(inner[1].load(Ordering::SeqCst), 0);
+   }
+
+   #[test]
+   fn the_properties_that_go_out_present_the_accounts_platform() {
+      let vtable: [usize; 3] = [0, 8, 8];
+      let inner = [
+         AtomicUsize::new(1),
+         AtomicUsize::new(1),
+         AtomicUsize::new(0),
+      ];
+      let token = "MTAw.issued.fixture";
+      let template = Template {
+         credential: token.to_owned(),
+         // SAFETY: a live `ArcInner` holding a value the vtable describes.
+         transport:  unsafe {
+            ArcRef::retain(
+               inner.as_ptr().expose_provenance(),
+               vtable.as_ptr().expose_provenance(),
+            )
+         }
+         .unwrap(),
+         policy:     None,
+         copied:     Copied {
+            redirect: [0; 3],
+            timeouts: [0; 6],
+            ids:      [0; 3],
+            flags:    0,
+         },
+         sensitive:  Vec::new(),
+      };
+      let build = |first: &str, last: &str| {
+         let headers = [
+            ("Authorization", token),
+            ("X-Super-Properties", first),
+            ("x-super-properties", last),
+         ]
+         .map(|(name, value)| (name.to_owned(), value.to_owned()))
+         .to_vec();
+         let url = "https://discord.com/api/v9/users/@me";
+         Outgoing::build(&template, "GET", url, headers, Vec::new())
+      };
+      let native = STANDARD.encode(r#"{"os":"Linux","browser":"Discord Client"}"#);
+      spoof::ask(1, spoof::Platform {
+         os:      Some("Playstation".to_owned()),
+         browser: "Discord Embedded".to_owned(),
+      });
+      assert!(spoof::request("POST", "/auth/login", None, &native).is_some());
+
+      // Whatever the header reads that stays behind.
+      let sent = build("unreadable", &native).unwrap().headers;
+      let sent = sent
+         .iter()
+         .filter(|(name, _)| name == "x-super-properties")
+         .map(|(_, value)| STANDARD.decode(value).unwrap())
+         .collect::<Vec<_>>();
+      assert_eq!(sent, [
+         br#"{"os":"Playstation","browser":"Discord Embedded"}"#
+      ]);
+      // One which can't present it is not sent, as it would end the token.
+      let partial = STANDARD.encode(r#"{"browser":"Discord Client"}"#);
+      for last in ["unreadable", &partial] {
+         assert_eq!(
+            build(&native, last).err(),
+            Some(spoof::Unpresentable.to_string())
+         );
+      }
+      spoof::withdraw(1);
    }
 }

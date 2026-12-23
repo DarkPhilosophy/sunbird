@@ -213,9 +213,10 @@ pub fn intercept_call(frame: &[u8]) -> Action {
       return Action::Pass;
    };
    let (method, url) = (method.to_owned(), url.to_owned());
-   observe_call(&call, keys, &method, &url);
    let mut headers = headers(&call.args, keys.headers);
    let presented = present_platform(&mut call, keys, &method, &url, &mut headers);
+   // After it, since a sign-in's answer is watched for what that presented.
+   observe_call(&call, keys, &method, &url);
    match observe_request(&method, &url, &headers, &call.body) {
       Observed::Now(RequestAction::Pass) if presented => {
          Action::Replace(bridge::reencoded(frame, &call))
@@ -432,7 +433,10 @@ fn present_platform(
          .collect::<Vec<_>>()
    };
    let before = values(headers);
-   phoenix_runtime::spoof::rewrite_headers(method, url, headers);
+   if let Err(err) = phoenix_runtime::spoof::rewrite_headers(method, url, headers) {
+      log::error!("platform: a request goes out as the client wrote it: {err}");
+      return false;
+   }
    let after = values(headers);
    if before == after {
       return false;
@@ -615,7 +619,12 @@ pub fn send(
    // As the platform the account's token signed in as, like Phoenix's own
    // requests go.
    if crate::PRESENTS_PLATFORMS {
-      phoenix_runtime::spoof::rewrite_headers(method, &url, &mut merged);
+      phoenix_runtime::spoof::rewrite_headers(method, &url, &mut merged).map_err(|err| {
+         DiscordError::Network {
+            path:    path.to_owned(),
+            message: err.to_string(),
+         }
+      })?;
    }
    let keys = Numbers::get().ok_or(DiscordError::NoHostNames)?;
    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
