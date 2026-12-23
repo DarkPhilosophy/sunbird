@@ -233,24 +233,6 @@ fn held_by(kept: &[usize], pane: usize) -> Option<usize> {
 /// a lone one's.
 pub fn reads_as(pane: usize, user: Option<u64>) -> bool {
    let kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner).clone();
-   read_by(&kept, pane, user)
-}
-
-fn read_by(kept: &[usize], pane: usize, user: Option<u64>) -> bool {
-   // [`keep`] took one count, so a client Discord dropped has that one left.
-   let running = kept
-      .iter()
-      .filter(|&&arc| words(arc, 8).first().is_none_or(|&strong| strong > 1))
-      .count();
-   running < 2 || user.is_some_and(|user| drawn_by(kept, pane, user))
-}
-
-/// Whether the text in the message box pane at `pane` may be taken for
-/// `user`'s, the account in front. Only while several clients run does the box
-/// have to be matched to it, so a build where they can't be matched still reads
-/// a lone one's.
-pub fn reads_as(pane: usize, user: Option<u64>) -> bool {
-   let kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner).clone();
    let stores = STORES.lock().unwrap_or_else(PoisonError::into_inner).len();
    read_by(&kept, stores, pane, user)
 }
