@@ -2713,7 +2713,7 @@ fn open_url(url: &str) -> Result<(), UiRefusal> {
          .map_err(|_| UiRefusal::Failed);
    }
    phoenix_ui_desktop::open_url(url).map_err(|err| {
-      log::warn!("open {url}: {err}");
+      log::warn!("open URL: {err}");
       UiRefusal::Failed
    })
 }

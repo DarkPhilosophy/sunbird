@@ -4064,7 +4064,10 @@ impl ui::Host for Guest {
    }
 
    fn open_url(&mut self, url: String) -> Result<(), ui::UiError> {
-      if !self.plugin.permissions.link(&url) {
+      let permissions = &self.plugin.permissions;
+      let allowed = permissions.link(&url)
+         || (matches!(self.clicked, ui::ClickSpot::Decoration) && permissions.magnet(&url));
+      if !allowed {
          return Err(ui::UiError::Refused);
       }
       crate::platform()

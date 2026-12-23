@@ -542,6 +542,15 @@ impl Permissions {
          || url_hosts(url).is_some_and(|found| self.refused(&found).is_none())
    }
 
+   /// A magnet hands off to another application. Only a decoration click can open it.
+   pub(crate) fn magnet(&self, url: &str) -> bool {
+      self.allows(Permission::Http)
+         && url.strip_prefix("magnet:?").is_some_and(|query| {
+            !query.chars().any(|c| c.is_control() || c.is_whitespace())
+               && query.split('&').any(|p| p.strip_prefix("xt=").is_some_and(|v| !v.is_empty()))
+         })
+   }
+
    /// The first host a URL in `after` reaches that the plugin may not point
    /// Discord at, unless `before` spelled the same URL or one it trims down to,
    /// or `seen` vouches for it.
@@ -604,6 +613,13 @@ mod tests {
       assert!(!none.link("file:///C:/Windows/notepad.exe"));
       let http = Permissions::Declared(BTreeSet::from([Permission::Http]));
       assert!(http.link("https://lens.google.com/uploadbyurl?url=x"));
+      let magnet = "magnet:?xt=urn:btih:0123456789012345678901234567890123456789";
+      assert!(!none.magnet(magnet));
+      assert!(!http.link(magnet));
+      assert!(http.magnet(magnet));
+      assert!(!http.magnet("magnet:?xt=&dn=x"));
+      assert!(!http.magnet("magnet:?xt=abc def"));
+      assert!(!http.magnet("magnet:?xt=abc\nfoo"));
    }
 
    #[test]

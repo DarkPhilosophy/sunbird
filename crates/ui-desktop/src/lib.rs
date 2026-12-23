@@ -530,7 +530,12 @@ pub fn pick_plugin_file() -> Option<(String, Vec<u8>)> {
 
 /// Opens `url` in the system's default browser / handler.
 pub fn open_url(url: &str) -> Result<(), Error> {
-   if !url.starts_with("https://") && !url.starts_with("http://") && !url.starts_with("discord://")
+   let magnet =
+      url.starts_with("magnet:?") && !url.chars().any(|c| c.is_control() || c.is_whitespace());
+   if !url.starts_with("https://")
+      && !url.starts_with("http://")
+      && !url.starts_with("discord://")
+      && !magnet
    {
       return Err(Error::Platform {
          message: format!("refusing to open non-web URL: {url}"),
