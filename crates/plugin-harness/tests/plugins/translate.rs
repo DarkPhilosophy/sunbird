@@ -1204,7 +1204,9 @@ scenario!(the_dialog_picks_between_no_chat_every_one_and_some, |app| {
    assert_eq!(app.page().selects(), 4);
    assert!(!translated(900, other));
 
-   app.page().choose("all");
+   // The same dialog stays open through all of it.
+   let dialog = app.page();
+   dialog.choose("all");
    assert_eq!(app.page().selects(), 4);
    assert!(translated(901, other));
 
@@ -1216,6 +1218,7 @@ scenario!(the_dialog_picks_between_no_chat_every_one_and_some, |app| {
    assert!(!translated(903, other));
 
    // The picked ones stay for when they are chosen again.
+   assert!(dialog.flip(AUTO_TRANSLATE), "it is still open");
    app.page().choose("none");
    assert_eq!(app.page().selects(), 4);
    assert!(!translated(904, server));

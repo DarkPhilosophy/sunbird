@@ -614,6 +614,9 @@ async fn channel_label(id: u64, servers: &[(u64, String)]) -> String {
 thread_local! {
    /// The rows the dialog lists, in order, so a Remove button finds its own.
    static LISTED: RefCell<Vec<Picked>> = const { RefCell::new(Vec::new()) };
+   /// The open dialog's column, and the part of it with the servers and
+   /// channels.
+   static PLACES: RefCell<Option<(Node, Node)>> = const { RefCell::new(None) };
    /// The server the dialog's second dropdown lists the channels of.
    static PICKING: Cell<Option<u64>> = const { Cell::new(None) };
 }
@@ -745,12 +748,33 @@ async fn places(root: &Node, everywhere: bool) -> Result<(), UiError> {
    Ok(())
 }
 
-/// Draws the dialog again, after the list or the dropdowns changed.
-async fn reopen_settings() {
-   SETTINGS_DIALOG.with_borrow_mut(|dialog| drop(dialog.take()));
-   if let Err(err) = open_settings().await {
-      write(Level::Warn, &format!("no translate dialog: {}", err.name()));
+/// Draws the servers and channels of the open dialog again, in their place:
+/// opened anew, the dialog would close and scroll back to its top.
+async fn redraw_places() {
+   if let Err(err) = swap_places().await {
+      write(Level::Warn, &format!("no list of servers and channels: {}", err.name()));
    }
+}
+
+async fn swap_places() -> Result<(), UiError> {
+   let section = Node::create(
+      DIALOG,
+      &Component::Column(Stack {
+         gap:   Space::Sm,
+         align: Align::Stretch,
+         wrap:  false,
+      }),
+   )?;
+   places(&section, Prefs::load().everywhere).await?;
+   PLACES.with_borrow_mut(|shown| {
+      // Closed while the names were read.
+      if let Some((root, old)) = shown {
+         root.insert(&section, Some(old));
+         root.remove(old);
+         *old = section;
+      }
+   });
+   Ok(())
 }
 
 /// The Translate dialog: the languages, the switches, and the servers
@@ -800,7 +824,9 @@ async fn open_settings() -> Result<(), UiError> {
       root.insert(&muted(about)?, None);
    }
    root.insert(&Node::create(DIALOG, &Component::Divider)?, None);
-   places(&root, prefs.everywhere).await?;
+   let section = Node::create(DIALOG, &Component::Column(column))?;
+   places(&section, prefs.everywhere).await?;
+   root.insert(&section, None);
    let footer = Node::create(
       DIALOG,
       &Component::Row(Stack {
@@ -832,6 +858,7 @@ async fn open_settings() -> Result<(), UiError> {
       Some(&footer),
    )?;
    SETTINGS_DIALOG.set(Some(dialog));
+   PLACES.set(Some((root, section)));
    Ok(())
 }
 
@@ -2526,7 +2553,7 @@ impl Plugin for Translate {
             store_flag(NOWHERE, scope == NO_CHAT);
             PICKING.set(None);
             look_again();
-            reopen_settings().await;
+            redraw_places().await;
          },
          (PICK_IN_FROM, Event::Input(code)) => {
             store_text(INCOMING_FROM, &code);
@@ -2535,7 +2562,7 @@ impl Plugin for Translate {
          (PICK_OUT_FROM, Event::Input(code)) => store_text(OUTGOING_FROM, &code),
          (PICK_SERVER, Event::Input(server)) => {
             PICKING.set(server.parse().ok());
-            reopen_settings().await;
+            redraw_places().await;
          },
          (PICK_PLACE, Event::Input(place)) => {
             let Some(server) = PICKING.get() else {
@@ -2550,7 +2577,7 @@ impl Plugin for Translate {
             }
             look_again();
             PICKING.set(None);
-            reopen_settings().await;
+            redraw_places().await;
          },
          (tag, Event::Press) if tag >= REMOVE => {
             let place = LISTED.with_borrow(|listed| {
@@ -2561,10 +2588,11 @@ impl Plugin for Translate {
             if let Some((key, id)) = place {
                pick(key, id, false);
             }
-            reopen_settings().await;
+            redraw_places().await;
          },
          (DONE, Event::Press) | (DIALOG, Event::Dismissed) => {
             SETTINGS_DIALOG.with_borrow_mut(|dialog| drop(dialog.take()));
+            PLACES.with_borrow_mut(|shown| drop(shown.take()));
          },
          _ => {},
       }
