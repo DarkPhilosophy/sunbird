@@ -1176,6 +1176,62 @@ pub enum Scale {
    },
 }
 
+/// Discord's zoom alone, as `read(setting: *const _) -> f32`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Zoom {
+   pub read:    usize,
+   pub setting: usize,
+}
+
+/// The first factor of `scale`. The one after it follows the chat font size,
+/// which the buttons Discord draws on media leave out.
+pub fn zoom(ix: &Index<'_>, scale: Scale) -> Found<Zoom> {
+   /// A getter is `arg0 = setting; jump read`.
+   const GETTER: usize = 32;
+   let scale = match scale {
+      Scale::Call(scale) => scale,
+      Scale::Inline { read, first, .. } => {
+         return Ok(Zoom {
+            read,
+            setting: first,
+         });
+      },
+   };
+   let arg0 = ix.isa.arg(0).ok_or("no first argument register")?;
+   let reads = |pair: &[Step]| {
+      match (pair[0].op, pair[1].op) {
+         (Op::Addr { reg, target }, Op::Call(read) | Op::Jump(read)) if reg == arg0 => {
+            Some(Zoom {
+               read,
+               setting: target,
+            })
+         },
+         _ => None,
+      }
+   };
+   let steps = ix.func(scale)?.steps();
+   let factors = steps
+      .iter()
+      .enumerate()
+      .filter_map(|(at, step)| {
+         let Op::Call(getter) = step.op else {
+            return None;
+         };
+         let inline = at.checked_sub(1).and_then(|before| reads(&steps[before..=at]));
+         Some(inline.or_else(|| {
+            let getter = ix.func(getter).ok().filter(|func| func.size() <= GETTER)?;
+            getter.steps().windows(2).find_map(reads)
+         }))
+      })
+      .collect::<Option<Vec<_>>>()
+      .ok_or("the scale calls more than settings")?;
+   let &first = factors.first().ok_or("the scale reads no setting")?;
+   if factors.iter().any(|factor| factor.read != first.read) {
+      return Err("the scale reads its settings in different ways".to_owned());
+   }
+   Ok(first)
+}
+
 /// Locates [`NameStyle`] in the header builders or the calls they make.
 ///
 /// The name builder picks its style as `reg += style; arg1 = reg; call
@@ -1439,7 +1495,10 @@ mod tests {
       Index,
       Isa,
       NodeText,
+      Scale,
+      Zoom,
       node_style,
+      zoom,
    };
    use crate::index::test_image::{
       BASE,
@@ -1475,5 +1534,49 @@ mod tests {
       };
       assert_eq!(locate(0x9400_0004), Ok(BASE + 36));
       assert!(locate(0x9400_0005).is_err());
+   }
+
+   #[test]
+   fn the_zoom_is_the_scales_first_setting() {
+      // The scale calls a getter for each setting, `lea rdi, setting; jmp read`.
+      let locate = |second_read: u8| {
+         let code = vec![
+            0xE8, 6, 0, 0, 0, // call 0x100B
+            0xE8, 13, 0, 0, 0, // call 0x1017
+            0xC3, //
+            0x48, 0x8D, 0x3D, 0xEE, 0, 0, 0, // lea rdi, [0x1100]
+            0xE9, 12, 0, 0, 0, // jmp 0x1023
+            0x48, 0x8D, 0x3D, 0xE2, 1, 0, 0, // lea rdi, [0x1200]
+            0xE9, second_read, 0, 0, 0, // jmp 0x1023
+            0xC3, 0xC3,
+         ];
+         let image = macho(code, &[1, 11, 12, 12, 1]);
+         zoom(
+            &Index::new(&image, Isa::X86_64 { win64: false }),
+            Scale::Call(BASE),
+         )
+      };
+      assert_eq!(
+         locate(0),
+         Ok(Zoom {
+            read:    BASE + 0x23,
+            setting: BASE + 0x100,
+         })
+      );
+      assert!(locate(1).is_err());
+      let inline = Scale::Inline {
+         skip_second: 1,
+         read:        2,
+         first:       3,
+         second:      4,
+      };
+      let image = macho(vec![0xC3], &[1]);
+      assert_eq!(
+         zoom(&Index::new(&image, Isa::X86_64 { win64: true }), inline),
+         Ok(Zoom {
+            read:    2,
+            setting: 3,
+         })
+      );
    }
 }
