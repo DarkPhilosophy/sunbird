@@ -275,11 +275,47 @@ pub mod buttons {
       imports,
    };
 
+   /// Only these UI actions may be dispatched from a composer press.
+   #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+   pub enum Picker {
+      Upload,
+      Emoji,
+      Gif,
+   }
+
+   impl Picker {
+      pub fn named(name: &str) -> Option<Self> {
+         match name {
+            "upload" => Some(Self::Upload),
+            "emoji" => Some(Self::Emoji),
+            "gif" => Some(Self::Gif),
+            _ => None,
+         }
+      }
+
+      pub const fn shortcut(self) -> (&'static [u8; 1], bool) {
+         match self {
+            Self::Upload => (b"u", true),
+            Self::Emoji => (b"e", false),
+            Self::Gif => (b"g", false),
+         }
+      }
+
+      pub(super) const fn route(self, button: u8) -> Option<(&'static str, Option<Self>)> {
+         match button {
+            crate::double_click::LEFT => Some(("left", Some(self))),
+            crate::double_click::RIGHT => Some(("right", None)),
+            _ => None,
+         }
+      }
+   }
+
    /// A plugin button as the render draws it: its icon, else its label, in
    /// its `tint` while it has one.
    pub struct Button {
-      pub id:    u64,
-      pub label: String,
+      pub picker:     Option<Picker>,
+      pub id:         u64,
+      pub label:      String,
       /// The plugin's ARGB tint.
       pub tint:       Option<u32>,
       /// An ARGB box behind the icon, like the account row's muted mic.
@@ -1098,7 +1134,7 @@ pub mod buttons {
    /// Rust ABI like the `Fn::call` slot it fills, see `modal::scrim_press`.
    unsafe fn mouse_press(
       data: *const u8,
-      _event: *mut u8,
+      event: *mut u8,
       phase: u8,
       hitbox: *const c_void,
       window: *const c_void,
@@ -1113,7 +1149,34 @@ pub mod buttons {
             if crate::gif_picker::holds(id) {
                crate::gpui_shortcuts::press_after_input(&[b"g"]);
             }
-            let _ = worker().send(id);
+            let picker = BUTTONS
+               .lock()
+               .unwrap_or_else(PoisonError::into_inner)
+               .iter()
+               .find(|button| button.id == id)
+               .and_then(|button| button.picker);
+            let side = if let Some(picker) = picker {
+               if event.is_null() {
+                  return;
+               }
+               // SAFETY: GPUI passes the live MouseDownEvent here, as in
+               // double_click::right_press.
+               let byte = unsafe { event.add(crate::double_click::BUTTON).read() };
+               let Some((side, action)) = picker.route(byte) else {
+                  return;
+               };
+               if let Some(action) = action {
+                  let (key, shift) = action.shortcut();
+                  #[cfg(all(windows, x86_desktop))]
+                  crate::gpui_shortcuts::picker_after_input(key, shift);
+                  #[cfg(not(all(windows, x86_desktop)))]
+                  let _ = (key, shift);
+               }
+               Some(side)
+            } else {
+               None
+            };
+            let _ = worker().send((id, side));
          }
       });
    }
@@ -1256,25 +1319,55 @@ pub mod buttons {
       // SAFETY: GPUI passes a pointer to the `u64` payload of the `Rc` that
       // `build_raw_button` allocated.
       let id = unsafe { *id };
-      let _ = worker().send(id);
+      let _ = worker().send((id, None));
    }
 
-   fn worker() -> &'static mpsc::Sender<u64> {
-      static WORKER: OnceLock<mpsc::Sender<u64>> = OnceLock::new();
+   type Press = (u64, Option<&'static str>);
+
+   fn worker() -> &'static mpsc::Sender<Press> {
+      static WORKER: OnceLock<mpsc::Sender<Press>> = OnceLock::new();
       WORKER.get_or_init(|| {
-         let (tx, rx) = mpsc::channel::<u64>();
+         let (tx, rx) = mpsc::channel::<Press>();
          let _ = std::thread::Builder::new()
             .name("sunbird-composer".to_owned())
             .spawn(move || {
-               while let Ok(id) = rx.recv() {
+               while let Ok((id, side)) = rx.recv() {
                   if id & OWNED != 0 {
                      imports::pressed(id);
                   } else if let Some(engine) = phoenix_runtime::engine() {
-                     js::ui::press_composer_button(&engine, id);
+                     js::ui::press_composer_button(&engine, id, side);
                   }
                }
             });
          tx
       })
+   }
+}
+
+#[cfg(test)]
+mod picker_tests {
+   use super::buttons::Picker;
+   use crate::double_click::{
+      LEFT,
+      RIGHT,
+   };
+
+   #[test]
+   fn composer_picker_only_dispatches_on_left_press() {
+      for picker in [Picker::Upload, Picker::Gif, Picker::Emoji] {
+         assert_eq!(picker.route(LEFT), Some(("left", Some(picker))));
+         assert_eq!(picker.route(RIGHT), Some(("right", None)));
+         assert_eq!(picker.route(4), None);
+         assert_eq!(picker.route(0), None);
+      }
+   }
+
+   #[test]
+   fn composer_picker_has_a_closed_shortcut_list() {
+      assert_eq!(Picker::named("upload").unwrap().shortcut(), (b"u", true));
+      assert_eq!(Picker::named("gif").unwrap().shortcut(), (b"g", false));
+      assert_eq!(Picker::named("emoji").unwrap().shortcut(), (b"e", false));
+      assert_eq!(Picker::named("enter"), None);
+      assert_eq!(Picker::named(""), None);
    }
 }
