@@ -707,40 +707,37 @@ async fn places(root: &Node, everywhere: bool) -> Result<(), UiError> {
       return Ok(());
    }
    let picking = PICKING.get();
-   let mut entries = vec![SelectEntry {
-      value: String::new(),
-      label: "Add a server or channel".to_owned(),
-   }];
-   entries.extend(servers.iter().map(|(id, name)| SelectEntry {
-      value: id.to_string(),
-      label: name.clone(),
-   }));
+   let entries = servers
+      .iter()
+      .map(|(id, name)| {
+         SelectEntry {
+            value: id.to_string(),
+            label: name.clone(),
+         }
+      })
+      .collect();
+   root.insert(&label("Add a server, or a channel of it")?, None);
    root.insert(
       &Node::create_select(PICK_SERVER, &Select {
          entries,
-         selected: Some(picking.map(|id| id.to_string()).unwrap_or_default()),
+         selected: picking.map(|id| id.to_string()),
       })?,
       None,
    );
    if let Some(server) = picking {
-      let mut entries = vec![
-         SelectEntry {
-            value: String::new(),
-            label: "Pick what to translate".to_owned(),
-         },
-         SelectEntry {
-            value: "server".to_owned(),
-            label: "Every channel of this server".to_owned(),
-         },
-      ];
+      let mut entries = vec![SelectEntry {
+         value: "server".to_owned(),
+         label: "Every channel of this server".to_owned(),
+      }];
       entries.extend(channel_names(server).await.into_iter().map(|(id, name)| SelectEntry {
          value: id.to_string(),
          label: format!("#{name}"),
       }));
+      root.insert(&label("What to translate in it")?, None);
       root.insert(
          &Node::create_select(PICK_PLACE, &Select {
             entries,
-            selected: Some(String::new()),
+            selected: None,
          })?,
          None,
       );
