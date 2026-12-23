@@ -616,7 +616,7 @@ impl Outgoing {
       // requests go. Of headers with one name only the last goes out, so that
       // is the one to present it.
       let mut headers = discord_order(headers);
-      phoenix_runtime::spoof::rewrite_headers(method, url, &mut headers)
+      phoenix_runtime::spoof::rewrite_headers(method, url, &mut headers, &body)
          .map_err(|err| err.to_string())?;
       let method = STANDARD_METHODS
          .iter()
@@ -1300,6 +1300,7 @@ mod tests {
    use phoenix_runtime::spoof;
 
    use super::*;
+   use crate::discord::tests::sign_in_on_a_console;
 
    #[test]
    fn hashes_match_discords_own_maps() {
@@ -1449,11 +1450,7 @@ mod tests {
          Outgoing::build(&template, "GET", url, headers, Vec::new())
       };
       let native = STANDARD.encode(r#"{"os":"Linux","browser":"Discord Client"}"#);
-      spoof::ask(1, spoof::Platform {
-         os:      Some("Playstation".to_owned()),
-         browser: "Discord Embedded".to_owned(),
-      });
-      assert!(spoof::request("POST", "/auth/login", None, &native).is_some());
+      sign_in_on_a_console(token);
 
       // Whatever the header reads that stays behind.
       let sent = build("unreadable", &native).unwrap().headers;
@@ -1473,6 +1470,5 @@ mod tests {
             Some(spoof::Unpresentable.to_string())
          );
       }
-      spoof::withdraw(1);
    }
 }

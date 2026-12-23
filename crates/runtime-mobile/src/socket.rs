@@ -56,11 +56,10 @@ const RESUMED_TAG: &[u8] = br#""t":"RESUMED""#;
 /// The frame of any other holds no such text ahead of its message.
 const ENDS: [&[u8]; 2] = [b"\x06\x05\0\0\0close", b"\x06\x05\0\0\0error"];
 
-/// Each open gateway socket which started or resumed a session: its id with
-/// the host, and the start of an `@ws` frame of it, up to the message. The
-/// start alone tells no socket, as it holds when its message came. Without
-/// the host's names the id is not known.
-type Sockets = Vec<(Option<i32>, Vec<u8>)>;
+/// Each open gateway socket which started or resumed a session: the start of
+/// an `@ws` frame of it, up to the message, which [`socket_of`] reads its id
+/// from. The start alone tells no socket, as it holds when its message came.
+type Sockets = Vec<Vec<u8>>;
 
 static SOCKETS: Mutex<Sockets> = Mutex::new(Vec::new());
 
@@ -96,14 +95,29 @@ pub fn deliver(event: &str, data: &str) {
    }) else {
       return;
    };
-   for (_, mut frame) in sockets {
+   for mut frame in sockets {
       frame.extend_from_slice(&message);
       bridge::dispatch_deferred(frame);
    }
 }
 
-fn socket_id(args: &phoenix_wire::Value, id: Option<Key>) -> Option<i32> {
-   args.field(id?)?.as_i32()
+/// The host's id of the socket whose `@ws` frame starts with `head`, read
+/// when it is asked for: the host's names may load after the frame came.
+/// Until they do it is the first number, which the host writes ahead of all
+/// others.
+fn socket_of(head: &[u8], id: Option<Key>) -> Option<i32> {
+   let items = decode_dispatch(head).ok()?;
+   let DispatchEvent::Host {
+      args: phoenix_wire::Value::Obj(fields),
+      ..
+   } = &items.first()?.event
+   else {
+      return None;
+   };
+   fields
+      .iter()
+      .filter(|(key, _)| id.is_none_or(|id| *key == id))
+      .find_map(|(_, value)| value.as_i32())
 }
 
 /// Keeps `sockets` to the ones open now: one whose message among `items`
@@ -116,7 +130,7 @@ fn note_sockets(
    id: Option<Key>,
 ) {
    for item in items {
-      let DispatchEvent::Host { event, args, body } = &item.event else {
+      let DispatchEvent::Host { event, body, .. } = &item.event else {
          continue;
       };
       if ws.is_some_and(|number| *event != number) {
@@ -125,14 +139,13 @@ fn note_sockets(
       let head = &frame[item.offset..item.offset + item.len - body.len()];
       let opens = memmem::find(body, READY_PREFIX).is_some()
          || memmem::find(body, RESUMED_TAG).is_some();
-      let ends = ws.is_some() && ENDS.iter().any(|end| memmem::find(head, end).is_some());
-      if !opens && !ends {
+      if !opens && !ENDS.iter().any(|end| memmem::find(head, end).is_some()) {
          continue;
       }
-      let socket = socket_id(args, id);
-      sockets.retain(|(known, _)| *known != socket);
+      let socket = socket_of(head, id);
+      sockets.retain(|known| socket_of(known, id) != socket);
       if opens {
-         sockets.push((socket, head.to_vec()));
+         sockets.push(head.to_vec());
       }
    }
 }
@@ -142,7 +155,10 @@ fn note_sockets(
 /// no socket that the client closed on a dead connection.
 fn ended(frame: &[u8], id: Option<Key>) -> Option<i32> {
    let call = HostCall::decode(frame).ok()?;
-   call.body.is_empty().then(|| socket_id(&call.args, id))?
+   call
+      .body
+      .is_empty()
+      .then(|| call.args.field(id?)?.as_i32())?
 }
 
 #[derive(Deserialize)]
@@ -200,11 +216,12 @@ pub fn wants(head: &[u8]) -> bool {
 pub fn sending(frame: &[u8]) -> Action {
    let host = crate::host::table();
    if HostCall::target(frame) != host.and_then(|host| host.call(Method::WebSocketSendText)) {
-      if let Some(socket) = ended(frame, host.and_then(|host| host.key(Field::Id))) {
+      let id = host.and_then(|host| host.key(Field::Id));
+      if let Some(socket) = ended(frame, id) {
          SOCKETS
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .retain(|(known, _)| *known != Some(socket));
+            .retain(|known| socket_of(known, id) != Some(socket));
       }
       return Action::Pass;
    }
@@ -362,7 +379,10 @@ mod tests {
    }
 
    fn ids(sockets: &Sockets) -> Vec<Option<i32>> {
-      sockets.iter().map(|(id, _)| *id).collect()
+      sockets
+         .iter()
+         .map(|head| socket_of(head, Some(ID)))
+         .collect()
    }
 
    #[test]
@@ -386,6 +406,27 @@ mod tests {
          hear(&mut sockets, &event(socket, end, 5, ""));
          assert_eq!(ids(&sockets), [Some(1)], "{end}");
       }
+   }
+
+   #[test]
+   fn a_socket_heard_before_the_names_load_is_known_after() {
+      let ready = r#"{"t":"READY","s":1,"op":0,"d":{}}"#;
+      let mut sockets = Sockets::new();
+      let hear_unnamed = |sockets: &mut Sockets, frame: &[u8]| {
+         note_sockets(sockets, frame, &decode_dispatch(frame).unwrap(), None, None);
+      };
+      for socket in 1..=3 {
+         hear_unnamed(&mut sockets, &event(socket, "binary", 1, ready));
+      }
+      hear_unnamed(&mut sockets, &event(2, "close", 2, ""));
+      assert_eq!(ids(&sockets), [Some(1), Some(3)]);
+
+      let supplemental = r#"{"t":"READY_SUPPLEMENTAL","s":2,"op":0,"d":{}}"#;
+      hear(&mut sockets, &event(1, "binary", 3, supplemental));
+      assert_eq!(ids(&sockets), [Some(3), Some(1)], "still one place each");
+      hear(&mut sockets, &event(3, "error", 4, ""));
+      hear(&mut sockets, &event(1, "close", 5, ""));
+      assert_eq!(ids(&sockets), []);
    }
 
    #[test]
