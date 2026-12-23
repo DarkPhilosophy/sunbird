@@ -2325,6 +2325,8 @@ pub struct Line {
    pub text:   String,
    pub color:  Option<u32>,
    pub markup: Option<Arc<crate::markup::Prepared>>,
+   /// Drawn side by side in place of `text` when there are any.
+   pub pieces: Vec<Piece>,
    /// The decorator that drew it, told of a click on it.
    pub owner:  Option<u64>,
 }
@@ -2407,9 +2409,14 @@ pub fn wrap_with_accessories(
          text,
          color,
          markup,
+         pieces,
          owner,
       } in lines
       {
+         if !pieces.is_empty() {
+            acc_box = b.push_decoration(acc_box, inline_row(&b, pieces, 12.0), *owner);
+            continue;
+         }
          if let Some(markup) = markup {
             let drawn = markup::draw(&b, markup, message, color.map(argb_to_hsla));
             acc_box = b.push_decoration(acc_box, drawn, *owner);
@@ -2554,7 +2561,7 @@ fn accessory_muted() -> [f32; 4] {
 
 /// One piece of an inline accessory: SVG icons when it has them and the build
 /// can draw them, else its text.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Piece {
    pub text:  String,
    pub color: Option<u32>,

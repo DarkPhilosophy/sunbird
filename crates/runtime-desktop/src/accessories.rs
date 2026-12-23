@@ -124,6 +124,9 @@ pub struct RenderedAccessory {
    /// Discord's own SVG icons with their colors, drawn in place of `text`
    /// where icons can be drawn.
    pub icons:      Vec<gpui::Icon>,
+   /// `text` in pieces, drawn in its place under a message when any piece has
+   /// icons.
+   pub pieces:     Vec<gpui::Piece>,
    /// Where in a channel row it draws.
    pub side:       Side,
    /// Whether it draws in the message's header, and as what.
@@ -167,6 +170,7 @@ impl RenderedAccessory {
          tint: rendered.tint,
          text_color: None,
          icons: rendered.icons().take(8).filter_map(icon_of).collect(),
+         pieces: Vec::new(),
          side,
          header: Header::No,
          markup: None,
@@ -239,6 +243,13 @@ impl RenderedAccessory {
                markup: (decoration == Decoration::MessageContentMarkup)
                   .then(|| crate::markup::prepare(&rendered.text(), message_id))
                   .flatten(),
+               pieces: if decoration == Decoration::MessageContent
+                  && rendered.icons().next().is_some()
+               {
+                  rendered.pieces.iter().map(Self::piece_of).collect()
+               } else {
+                  Vec::new()
+               },
                owner: Some(rendered.decorator),
                ..Self::from_wasm(rendered, Side::Start)
             }
@@ -1107,12 +1118,13 @@ fn add_accessories(sret: *mut RawAnyElement, message_id: u64, render: RenderCont
    let (header, marks) = (pieces(&header), pieces(&marks));
    let lines = rest
       .into_iter()
-      .filter(|item| !item.text.is_empty())
+      .filter(|item| !item.text.is_empty() || !item.pieces.is_empty())
       .map(|item| {
          gpui::Line {
             text:   item.text,
             color:  item.color,
             markup: item.markup,
+            pieces: item.pieces,
             owner:  item.owner,
          }
       })

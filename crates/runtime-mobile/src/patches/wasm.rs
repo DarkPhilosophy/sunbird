@@ -442,7 +442,13 @@ pub fn render(contribution: ContributionId, id: &str) -> Option<Outcome> {
          text:  if is_markup {
             plain_markup(&rendered.text(), id)
          } else {
-            rendered.text()
+            // A piece whose icon is drawn leaves its text out.
+            rendered
+               .pieces
+               .iter()
+               .filter(|piece| piece.icons.iter().all(|icon| icon.uri.is_none()))
+               .map(|piece| piece.text.as_str())
+               .collect()
          },
          color: rendered.color().map(i64::from),
          tint:  rendered.tint.map(i64::from),
