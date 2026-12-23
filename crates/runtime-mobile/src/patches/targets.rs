@@ -718,7 +718,7 @@ impl Templates {
                      return None;
                   };
                   // A tint alone draws no line.
-                  if rendered.text.is_empty() {
+                  if rendered.text.is_empty() && rendered.icons.is_empty() {
                      return None;
                   }
                   let mut node = with_icons(text(&self.accessory_props(), &rendered), &rendered);
@@ -1111,9 +1111,11 @@ fn with_icons(mut line: Draft, rendered: &Rendered) -> Draft {
          icon.set(Prop::TINT, Some(color.clone()));
       }
    }
-   line.set(prop!("shrink"), Some(Value::Bool(true)));
-   row.set(prop!("gap"), Some(Value::F64(4.0)));
-   row.kids.push(line);
+   if !rendered.text.is_empty() {
+      line.set(prop!("shrink"), Some(Value::Bool(true)));
+      row.set(prop!("gap"), Some(Value::F64(4.0)));
+      row.kids.push(line);
+   }
    row
 }
 

@@ -45,6 +45,7 @@ use crate::patches::{
       MenuItem,
       show,
    },
+   patches,
    remove,
    retarget,
    targets::Target,
@@ -431,6 +432,10 @@ pub fn render(contribution: ContributionId, id: &str) -> Option<Outcome> {
       return None;
    };
    let is_markup = markup().contains(&decorator);
+   // Lines on a message draw icons and text. A profile section only draws text.
+   let icons_drawn = patches().contributions.iter().any(|known| {
+      known.id == contribution && matches!(known.target, Target::Content | Target::Timestamp)
+   });
    let Ok(id) = id.parse() else {
       return Some(Outcome::Text(None));
    };
@@ -446,7 +451,7 @@ pub fn render(contribution: ContributionId, id: &str) -> Option<Outcome> {
             rendered
                .pieces
                .iter()
-               .filter(|piece| piece.icons.iter().all(|icon| icon.uri.is_none()))
+               .filter(|piece| !icons_drawn || piece.icons.iter().all(|icon| icon.uri.is_none()))
                .map(|piece| piece.text.as_str())
                .collect()
          },
