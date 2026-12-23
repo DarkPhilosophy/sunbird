@@ -221,8 +221,8 @@ fn host_call(head: &[u8], frame: impl FnOnce() -> Vec<u8>) -> Action {
    }
    if discord::wants(head) {
       discord::intercept_call(&frame())
-   } else if crate::PRESENTS_PLATFORMS && socket::wants(head) {
-      socket::sending(&frame())
+   } else if socket::wants(head) {
+      socket::called(head, frame)
    } else {
       Action::Pass
    }

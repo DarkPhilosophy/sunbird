@@ -207,24 +207,39 @@ pub fn wants(head: &[u8]) -> bool {
       .is_some_and(|((sockets, _), (module, _))| module == sockets)
 }
 
+/// A call to the host's sockets starting with `head`, which goes on: the ones
+/// that end a socket drop it here, and a message may present a platform.
+pub fn called(head: &[u8], frame: impl FnOnce() -> Vec<u8>) -> Action {
+   let host = crate::host::table();
+   if HostCall::target(head) == host.and_then(|host| host.call(Method::WebSocketSendText)) {
+      return if crate::PRESENTS_PLATFORMS {
+         sending(&frame())
+      } else {
+         Action::Pass
+      };
+   }
+   let id = host.and_then(|host| host.key(Field::Id));
+   if let Some(socket) = ended(&frame(), id) {
+      forget(
+         &mut SOCKETS.lock().unwrap_or_else(PoisonError::into_inner),
+         socket,
+         id,
+      );
+   }
+   Action::Pass
+}
+
+/// Takes the socket with the host's id `socket` off `sockets`.
+fn forget(sockets: &mut Sockets, socket: i32, id: Option<Key>) {
+   sockets.retain(|known| socket_of(known, id) != Some(socket));
+}
+
 /// Has the Identify in `frame`, a `WebSocket.sendText` call, present the
 /// platform its token signed in as: Discord ends a token which speaks as
 /// another platform than its sign-in did. Every other message goes out as
 /// it is, and so does an Identify of the real platform. The Identify holds
-/// the token, so nothing of it is ever logged. Every other call to the
-/// sockets goes on too, and may end one.
-pub fn sending(frame: &[u8]) -> Action {
-   let host = crate::host::table();
-   if HostCall::target(frame) != host.and_then(|host| host.call(Method::WebSocketSendText)) {
-      let id = host.and_then(|host| host.key(Field::Id));
-      if let Some(socket) = ended(frame, id) {
-         SOCKETS
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .retain(|known| socket_of(known, id) != Some(socket));
-      }
-      return Action::Pass;
-   }
+/// the token, so nothing of it is ever logged.
+fn sending(frame: &[u8]) -> Action {
    // Every gateway message passes here, and only an Identify has these.
    if memmem::find(frame, br#""properties""#).is_none() {
       return Action::Pass;
