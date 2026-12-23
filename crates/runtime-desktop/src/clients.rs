@@ -174,9 +174,10 @@ pub fn runs(user: u64) -> bool {
 /// that client's own memory points at.
 ///
 /// None unless exactly one client is signed in as `user`, holds exactly one
-/// store seen so far and shares it with no other. Nothing is remembered: an
-/// account that signs out and in again can get its client and store back, get
-/// new ones, or leave them to another account.
+/// store seen so far and shares it with no other, which takes reading every
+/// client. Nothing is remembered: an account that signs out and in again can
+/// get its client and store back, get new ones, or leave them to another
+/// account.
 pub fn store_of(user: u64) -> Option<usize> {
    let stores = STORES
       .lock()
@@ -188,12 +189,13 @@ pub fn store_of(user: u64) -> Option<usize> {
 
 fn store_among(kept: &[usize], stores: &[usize], user: u64) -> Option<usize> {
    let client = signed_in(kept, user)?;
-   let [store] = stores_in(client, stores)[..] else {
+   let [store] = stores_in(client, stores)?[..] else {
       return None;
    };
    kept
       .iter()
-      .all(|&arc| arc == client || !stores_in(arc, stores).contains(&store))
+      .filter(|&&arc| arc != client)
+      .all(|&arc| stores_in(arc, stores).is_some_and(|held| !held.contains(&store)))
       .then_some(store)
 }
 
@@ -205,13 +207,33 @@ pub fn draws(pane: usize, user: u64) -> bool {
 }
 
 fn drawn_by(kept: &[usize], pane: usize, user: u64) -> bool {
-   let words = words(pane, PANE_SPAN);
+   let Some(words) = all_words(pane, PANE_SPAN) else {
+      return false;
+   };
    let held = kept
       .iter()
       .copied()
       .filter(|&arc| words.contains(&(arc as u64)))
       .collect::<Vec<_>>();
    matches!(held[..], [client] if signed_in(kept, user) == Some(client))
+}
+
+/// Whether the text in the message box pane at `pane` may be taken for
+/// `user`'s, the account in front. Only while several clients run does the box
+/// have to be matched to it, so a build where they can't be matched still reads
+/// a lone one's.
+pub fn reads_as(pane: usize, user: Option<u64>) -> bool {
+   let kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner).clone();
+   read_by(&kept, pane, user)
+}
+
+fn read_by(kept: &[usize], pane: usize, user: Option<u64>) -> bool {
+   // [`keep`] took one count, so a client Discord dropped has that one left.
+   let running = kept
+      .iter()
+      .filter(|&&arc| words(arc, 8).first().is_none_or(|&strong| strong > 1))
+      .count();
+   running < 2 || user.is_some_and(|user| drawn_by(kept, pane, user))
 }
 
 /// The client signed in as `user`, None when that isn't exactly one.
@@ -224,10 +246,11 @@ fn signed_in(kept: &[usize], user: u64) -> Option<usize> {
    clients.next().is_none().then_some(client)
 }
 
-/// The ones of `stores` the client `arc` holds an `Arc` of.
-fn stores_in(arc: usize, stores: &[usize]) -> Vec<usize> {
-   let words = words(arc, STORE_SPAN);
-   stores
+/// The ones of `stores` the client `arc` holds an `Arc` of, None when it
+/// can't be read.
+fn stores_in(arc: usize, stores: &[usize]) -> Option<Vec<usize>> {
+   let words = all_words(arc, STORE_SPAN)?;
+   let held = stores
       .iter()
       .copied()
       .filter(|&store| {
@@ -235,12 +258,19 @@ fn stores_in(arc: usize, stores: &[usize]) -> Vec<usize> {
             .iter()
             .any(|&word| STATE.contains(&(store as u64).wrapping_sub(word)))
       })
-      .collect()
+      .collect();
+   Some(held)
 }
 
-/// The words in the `span` bytes at `at`. Reads go through `read_memory`, so a
-/// field Discord swaps or frees meanwhile fails the comparison instead of
-/// faulting.
+/// [`words`], None when some can't be read: what they hold is unknown, not
+/// absent.
+fn all_words(at: usize, span: usize) -> Option<Vec<u64>> {
+   Some(words(at, span)).filter(|words| words.len() == span / 8)
+}
+
+/// The words in the `span` bytes at `at`, as far as they can be read. Reads go
+/// through `read_memory`, so a field Discord swaps or frees meanwhile fails the
+/// comparison instead of faulting.
 fn words(at: usize, span: usize) -> Vec<u64> {
    phoenix_hook::x86::read_memory(at, span)
       .unwrap_or_default()
@@ -307,6 +337,8 @@ mod tests {
    /// sits at `state`.
    fn client(credential: &std::sync::Arc<String>, user: usize, state: usize) -> Vec<usize> {
       let mut words = vec![0; STORE_SPAN / 8];
+      // Discord's count and the one `keep` took.
+      words[0] = 2;
       words[0x338 / 8] = std::sync::Arc::as_ptr(credential) as usize - 0x10;
       words[0x340 / 8] = user;
       words[0x7A0 / 8] = state - 0x20;
@@ -345,6 +377,9 @@ mod tests {
       let twice = client(&credential, 42, 0x9000);
       let kept = [first.as_ptr() as usize, twice.as_ptr() as usize];
       assert_eq!(store_among(&kept, &seen, 42), None);
+      // Nothing is mapped this low, so the other client could hold the store.
+      let kept = [first.as_ptr() as usize, 8];
+      assert_eq!(store_among(&kept, &seen, 42), None);
    }
 
    #[test]
@@ -364,6 +399,34 @@ mod tests {
       pane[0x98 / 8] = kept[0];
       assert!(!drawn_by(&kept, pane.as_ptr() as usize, 43));
       assert!(!drawn_by(&kept, 0, 42));
+   }
+
+   #[test]
+   fn a_box_is_read_unless_another_running_client_may_own_it() {
+      let credential = std::sync::Arc::new("a-1".to_owned());
+      let (first, mut second) = (
+         client(&credential, 42, 0x5000),
+         client(&credential, 43, 0x9000),
+      );
+      let kept = [first.as_ptr() as usize, second.as_ptr() as usize];
+      let mut pane = vec![0; PANE_SPAN / 8];
+      let at = pane.as_ptr() as usize;
+      // A pane no client can be matched to.
+      assert!(read_by(&[], at, None));
+      assert!(read_by(&kept[..1], at, Some(42)));
+      assert!(!read_by(&kept, at, Some(42)));
+
+      pane[0x90 / 8] = kept[0];
+      assert!(read_by(&kept, at, Some(42)));
+      assert!(!read_by(&kept, at, None));
+      // 43's own window, while 42 stays in front.
+      pane[0x90 / 8] = kept[1];
+      assert!(!read_by(&kept, at, Some(42)));
+
+      // 43 signed out, so 42's is the only client running.
+      second[0] = 1;
+      pane[0x90 / 8] = 0;
+      assert!(read_by(&kept, at, Some(42)));
    }
 
    #[test]

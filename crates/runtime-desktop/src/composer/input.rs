@@ -71,7 +71,11 @@ struct Request {
 }
 
 enum Action {
-   Read(mpsc::Sender<String>),
+   /// Answered only when the box may be taken for the account in front's.
+   Read {
+      front: Option<u64>,
+      done:  mpsc::Sender<String>,
+   },
    Insert {
       text:  String,
       focus: bool,
@@ -154,7 +158,8 @@ pub fn insert(desktop: &Desktop, text: &str) -> Result<(), UiRefusal> {
 }
 
 pub fn text(desktop: &Desktop) -> Option<String> {
-   request(desktop, Action::Read).ok()
+   let front = phoenix_runtime::account::current_user();
+   request(desktop, |done| Action::Read { front, done }).ok()
 }
 
 pub fn located() -> bool {
@@ -361,7 +366,7 @@ pub(super) unsafe fn apply(pane: usize, channel: usize, window: usize, cx: usize
    // Read once before any edits scheduled for the same draw.
    let text = requests
       .iter()
-      .any(|op| matches!(op, Action::Read(_)))
+      .any(|op| matches!(op, Action::Read { .. }))
       .then(|| {
          // SAFETY: the pane still owns this unleased editor on GPUI's thread.
          unsafe { crate::modal::editor_text(app, editor) }
@@ -370,8 +375,11 @@ pub(super) unsafe fn apply(pane: usize, channel: usize, window: usize, cx: usize
    let mut focus = false;
    for action in requests {
       match action {
-         Action::Read(done) => {
-            if let Some(text) = &text {
+         Action::Read { front, done } => {
+            // The active window can be another account's.
+            if let Some(text) = &text
+               && crate::clients::reads_as(pane.addr(), front)
+            {
                let _ = done.send(text.clone());
             }
          },
