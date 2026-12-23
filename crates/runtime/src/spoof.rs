@@ -60,9 +60,8 @@ pub struct Platform {
    pub browser: String,
 }
 
-/// How many sign-ins of the real platform are remembered, and how many wait
-/// for a second factor, the newest ones.
-const MOST_SIGN_INS: usize = 32;
+/// How many tickets for a second factor are remembered, the newest ones.
+const MOST_TICKETS: usize = 32;
 /// How long requests are held back, once, while the remembered sign-ins are
 /// there but can't be read, as when another program has the file open: a
 /// token that signed in as another platform would go out as the real one and
@@ -214,22 +213,14 @@ impl State {
       Some((platform, learnt))
    }
 
-   /// Remembers that the token `number` signed in as `platform`. Only ones of
-   /// the real platform are forgotten, the oldest first: their tokens speak
-   /// as that without being known, while a token of another platform may be
-   /// held for as long as it lives.
+   /// Keep even the real platform. A forgotten token can look like a
+   /// replacement for another token of the same account.
    fn keep(&mut self, number: u64, platform: Option<Platform>) {
-      let real = |sign_in: &SignIn| sign_in.platform.is_none();
       self.sign_ins.retain(|sign_in| sign_in.token != number);
       self.sign_ins.push(SignIn {
          token: number,
          platform,
       });
-      while self.sign_ins.iter().filter(|own| real(own)).count() > MOST_SIGN_INS
-         && let Some(oldest) = self.sign_ins.iter().position(real)
-      {
-         self.sign_ins.remove(oldest);
-      }
       self.unsaved = true;
    }
 
@@ -745,7 +736,7 @@ pub(crate) fn answered(sign_in: SigningIn, status: i32, body: &[u8]) {
    } else if let Some(ticket) = answer.ticket {
       // Nothing tells of a sign-in given up on the way, so the oldest gives
       // way.
-      if state.tickets_given.len() == MOST_SIGN_INS {
+      if state.tickets_given.len() == MOST_TICKETS {
          state.tickets_given.remove(0);
       }
       state
@@ -1650,28 +1641,22 @@ mod tests {
    }
 
    #[test]
-   fn a_token_of_another_platform_is_never_the_one_forgotten() {
+   fn two_tokens_of_one_account_keep_their_platforms_after_many_sign_ins() {
       let console = platform("Xbox", "Discord Embedded");
       let mut state = State::new();
+      let (native, other) = (token(1, "a"), token(1, "b"));
+      assert_eq!(state.platform_of(&native), Some((None, true)));
       state.signing_in = Some(signing_in(Some(&console)));
-      let held = token(1, "a");
-      state.platform_of(&held);
-      // Its account sends nothing while more sign in than are remembered.
-      let others = 2..2 + 3 * MOST_SIGN_INS as u64;
-      for user in others.clone() {
+      state.platform_of(&other);
+      for user in 2..100 {
          state.platform_of(&token(user, "a"));
       }
+
       let mut next = State::new();
       next.sign_ins = decode_sign_ins(&encode_sign_ins(&state.sign_ins)).unwrap();
-      assert_eq!(next.sign_ins.len(), 1 + MOST_SIGN_INS);
-      assert_eq!(next.platform_of(&held), Some((Some(console), false)));
-      let (oldest, newest) = (token(others.start, "a"), token(others.end - 1, "a"));
-      assert_eq!(next.platform_of(&newest), Some((None, false)));
-      assert_eq!(
-         next.platform_of(&oldest),
-         Some((None, true)),
-         "forgotten, and the same"
-      );
+      // A forgotten native token would look like a replacement for the other.
+      assert_eq!(next.platform_of(&other), Some((Some(console), false)));
+      assert_eq!(next.platform_of(&native), Some((None, false)));
    }
 
    /// An empty folder of its own for the test `name`.
