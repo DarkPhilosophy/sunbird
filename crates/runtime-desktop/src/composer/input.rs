@@ -11,6 +11,7 @@ use std::{
       PoisonError,
       atomic::{
          AtomicU64,
+         AtomicUsize,
          Ordering,
       },
       mpsc,
@@ -60,6 +61,8 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 /// is drawn. Linux and macOS read the store without its WAL, where the
 /// `selected` row lags until Phoenix checkpoints.
 static DRAWN: AtomicU64 = AtomicU64::new(0);
+/// The pane that message box is in, by address.
+static PANE: AtomicUsize = AtomicUsize::new(0);
 
 struct Request {
    id:      u64,
@@ -177,6 +180,12 @@ pub fn tracks_channel() -> bool {
 /// [`DRAWN`], once a message box was drawn.
 pub fn drawn_channel() -> Option<u64> {
    Some(DRAWN.load(Ordering::Relaxed)).filter(|&channel| channel != 0)
+}
+
+/// [`PANE`], 0 before one was drawn. It may have closed since, so only
+/// `read_memory` may follow it.
+pub fn drawn_pane() -> usize {
+   PANE.load(Ordering::Relaxed)
 }
 
 fn enqueue(channel: u64, action: Action) -> u64 {
@@ -328,6 +337,7 @@ pub(super) unsafe fn apply(pane: usize, channel: usize, window: usize, cx: usize
       return;
    }
    DRAWN.store(channel as u64, Ordering::Relaxed);
+   PANE.store(pane, Ordering::Relaxed);
    let pane = ptr::with_exposed_provenance::<u8>(pane);
    #[cfg(any(x86_desktop, target_os = "macos"))]
    crate::ctrl_enter::message_box_drawn(

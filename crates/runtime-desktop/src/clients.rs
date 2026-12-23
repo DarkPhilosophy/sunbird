@@ -4,6 +4,7 @@
 
 use std::{
    ffi::c_void,
+   ops::RangeInclusive,
    sync::{
       Mutex,
       OnceLock,
@@ -35,6 +36,8 @@ const CLIENT_OK: usize = 0;
 static ORIG_CLIENT_POLL: OnceLock<ClientPollFn> = OnceLock::new();
 /// Every client seen, each holding one strong count.
 static KEPT: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+/// Every store a gateway handler got, by address.
+static STORES: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    match crate::located::get("http::client_new", || http::client_new(ix)) {
@@ -82,6 +85,14 @@ fn keep(arc: usize) {
    }
 }
 
+/// Notes the store a gateway handler got, for [`store_of`].
+pub fn note_store(store: usize) {
+   let mut stores = STORES.lock().unwrap_or_else(PoisonError::into_inner);
+   if !stores.contains(&store) {
+      stores.push(store);
+   }
+}
+
 /// Whether Discord's clients are kept as they come up, so their own memory
 /// can say which credential each account signs in with.
 pub fn kept() -> bool {
@@ -115,6 +126,15 @@ const SESSION_SPAN: usize = 0x800;
 /// A longer string is no credential, which keeps a stray match from reading
 /// far.
 const MAX_CREDENTIAL: usize = 0x400;
+/// How far into a client's `ArcInner` its store's `Arc` is looked for. The
+/// build of 2026-12-09 keeps it at 0x7a0 on Linux.
+const STORE_SPAN: usize = 0x1000;
+/// How far into a store's `ArcInner` the state handlers get can sit: past the
+/// two counts and a lock of up to three words. It is 0x20 in that build.
+const STATE: RangeInclusive<u64> = 0x10..=0x28;
+/// How far into a message box's pane its client's `Arc` is looked for. That
+/// build keeps it at 0x90.
+const PANE_SPAN: usize = 0x1000;
 
 /// The credentials Discord's clients signed in as `user` hold right now, read
 /// from each client's own memory to be compared and dropped, never logged or
@@ -150,20 +170,90 @@ pub fn runs(user: u64) -> bool {
       .any(|arc| !credentials_in(arc, user).is_empty())
 }
 
-/// The `Arc<String>` beside `user` in the client `arc`, which [`keep`] holds
-/// alive. Reads go through `read_memory`, so a field Discord swaps meanwhile
-/// fails the comparison instead of faulting.
-fn credentials_in(arc: usize, user: u64) -> Vec<Vec<u8>> {
-   let Some(client) = phoenix_hook::x86::read_memory(arc, SESSION_SPAN) else {
-      return Vec::new();
+/// The store gateway handlers get for the client signed in as `user`, which
+/// that client's own memory points at.
+///
+/// None unless exactly one client is signed in as `user`, holds exactly one
+/// store seen so far and shares it with no other. Nothing is remembered: an
+/// account that signs out and in again can get its client and store back, get
+/// new ones, or leave them to another account.
+pub fn store_of(user: u64) -> Option<usize> {
+   let stores = STORES
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .clone();
+   let kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner).clone();
+   store_among(&kept, &stores, user)
+}
+
+fn store_among(kept: &[usize], stores: &[usize], user: u64) -> Option<usize> {
+   let client = signed_in(kept, user)?;
+   let [store] = stores_in(client, stores)[..] else {
+      return None;
    };
-   let words = client
+   kept
+      .iter()
+      .all(|&arc| arc == client || !stores_in(arc, stores).contains(&store))
+      .then_some(store)
+}
+
+/// Whether the message box pane at `pane` is `user`'s: the one kept client it
+/// holds is the one signed in as `user`.
+pub fn draws(pane: usize, user: u64) -> bool {
+   let kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner).clone();
+   drawn_by(&kept, pane, user)
+}
+
+fn drawn_by(kept: &[usize], pane: usize, user: u64) -> bool {
+   let words = words(pane, PANE_SPAN);
+   let held = kept
+      .iter()
+      .copied()
+      .filter(|&arc| words.contains(&(arc as u64)))
+      .collect::<Vec<_>>();
+   matches!(held[..], [client] if signed_in(kept, user) == Some(client))
+}
+
+/// The client signed in as `user`, None when that isn't exactly one.
+fn signed_in(kept: &[usize], user: u64) -> Option<usize> {
+   let mut clients = kept
+      .iter()
+      .copied()
+      .filter(|&arc| !credentials_in(arc, user).is_empty());
+   let client = clients.next()?;
+   clients.next().is_none().then_some(client)
+}
+
+/// The ones of `stores` the client `arc` holds an `Arc` of.
+fn stores_in(arc: usize, stores: &[usize]) -> Vec<usize> {
+   let words = words(arc, STORE_SPAN);
+   stores
+      .iter()
+      .copied()
+      .filter(|&store| {
+         words
+            .iter()
+            .any(|&word| STATE.contains(&(store as u64).wrapping_sub(word)))
+      })
+      .collect()
+}
+
+/// The words in the `span` bytes at `at`. Reads go through `read_memory`, so a
+/// field Discord swaps or frees meanwhile fails the comparison instead of
+/// faulting.
+fn words(at: usize, span: usize) -> Vec<u64> {
+   phoenix_hook::x86::read_memory(at, span)
+      .unwrap_or_default()
       .as_chunks::<8>()
       .0
       .iter()
       .map(|word| u64::from_le_bytes(*word))
-      .collect::<Vec<_>>();
-   words
+      .collect()
+}
+
+/// The `Arc<String>` beside `user` in the client `arc`.
+fn credentials_in(arc: usize, user: u64) -> Vec<Vec<u8>> {
+   words(arc, SESSION_SPAN)
       .windows(2)
       .filter(|pair| pair[1] == user)
       .filter_map(|pair| usize::try_from(pair[0]).ok())
@@ -211,5 +301,94 @@ mod tests {
       assert_eq!(credentials_in(arc, 43), vec![b"a-1".to_vec()]);
       assert_eq!(credentials_in(arc, 7), Vec::<Vec<u8>>::new());
       assert_eq!(credentials_in(arc, 1), Vec::<Vec<u8>>::new());
+   }
+
+   /// A client's words, signed in as `user` and holding the store whose state
+   /// sits at `state`.
+   fn client(credential: &std::sync::Arc<String>, user: usize, state: usize) -> Vec<usize> {
+      let mut words = vec![0; STORE_SPAN / 8];
+      words[0x338 / 8] = std::sync::Arc::as_ptr(credential) as usize - 0x10;
+      words[0x340 / 8] = user;
+      words[0x7A0 / 8] = state - 0x20;
+      words
+   }
+
+   #[test]
+   fn an_account_runs_on_the_store_its_own_client_holds() {
+      let credential = std::sync::Arc::new("a-1".to_owned());
+      let (first, second) = (
+         client(&credential, 42, 0x5000),
+         client(&credential, 43, 0x9000),
+      );
+      let kept = [first.as_ptr() as usize, second.as_ptr() as usize];
+      let seen = [0x5000, 0x9000];
+      assert_eq!(store_among(&kept, &seen, 42), Some(0x5000));
+      assert_eq!(store_among(&kept, &seen, 43), Some(0x9000));
+      assert_eq!(store_among(&kept, &seen, 44), None);
+      // The account's own store has had no event yet, and the other's has.
+      assert_eq!(store_among(&kept, &[0x9000], 42), None);
+   }
+
+   #[test]
+   fn an_unclear_store_is_no_accounts() {
+      let credential = std::sync::Arc::new("a-1".to_owned());
+      let seen = [0x5000, 0x9000];
+      let mut both = client(&credential, 42, 0x5000);
+      both[0x7B0 / 8] = 0x9000 - 0x20;
+      assert_eq!(store_among(&[both.as_ptr() as usize], &seen, 42), None);
+      let (first, shared) = (
+         client(&credential, 42, 0x5000),
+         client(&credential, 43, 0x5000),
+      );
+      let kept = [first.as_ptr() as usize, shared.as_ptr() as usize];
+      assert_eq!(store_among(&kept, &seen, 42), None);
+      let twice = client(&credential, 42, 0x9000);
+      let kept = [first.as_ptr() as usize, twice.as_ptr() as usize];
+      assert_eq!(store_among(&kept, &seen, 42), None);
+   }
+
+   #[test]
+   fn a_message_box_belongs_to_the_client_its_pane_holds() {
+      let credential = std::sync::Arc::new("a-1".to_owned());
+      let (first, second) = (
+         client(&credential, 42, 0x5000),
+         client(&credential, 43, 0x9000),
+      );
+      let kept = [first.as_ptr() as usize, second.as_ptr() as usize];
+      let mut pane = vec![0; PANE_SPAN / 8];
+      assert!(!drawn_by(&kept, pane.as_ptr() as usize, 42));
+      // Another account's own window, while 42 stays in front.
+      pane[0x90 / 8] = kept[1];
+      assert!(!drawn_by(&kept, pane.as_ptr() as usize, 42));
+      assert!(drawn_by(&kept, pane.as_ptr() as usize, 43));
+      pane[0x98 / 8] = kept[0];
+      assert!(!drawn_by(&kept, pane.as_ptr() as usize, 43));
+      assert!(!drawn_by(&kept, 0, 42));
+   }
+
+   #[test]
+   fn signing_out_and_in_again_matches_the_store_anew() {
+      let credential = std::sync::Arc::new("a-1".to_owned());
+      let mut old = client(&credential, 42, 0x5000);
+      let arc = old.as_ptr() as usize;
+      assert_eq!(store_among(&[arc], &[0x5000], 42), Some(0x5000));
+
+      // Signed out, the client drops its credential and is still kept.
+      old[0x338 / 8] = 0;
+      assert_eq!(store_among(&[arc], &[0x5000], 42), None);
+
+      // Added again, the account gets a new client, then its store's first
+      // event.
+      let new = client(&credential, 42, 0x9000);
+      let kept = [arc, new.as_ptr() as usize];
+      assert_eq!(store_among(&kept, &[0x5000], 42), None);
+      assert_eq!(store_among(&kept, &[0x5000, 0x9000], 42), Some(0x9000));
+
+      // Another account signs in on the old client and takes over its store.
+      old[0x338 / 8] = std::sync::Arc::as_ptr(&credential) as usize - 0x10;
+      old[0x340 / 8] = 43;
+      let kept = [old.as_ptr() as usize, kept[1]];
+      assert_eq!(store_among(&kept, &[0x5000, 0x9000], 43), Some(0x5000));
+      assert_eq!(store_among(&kept, &[0x5000, 0x9000], 42), Some(0x9000));
    }
 }
