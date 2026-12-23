@@ -445,6 +445,19 @@ mod tests {
    }
 
    #[test]
+   fn a_socket_the_client_closes_leaves_the_others() {
+      let ready = r#"{"t":"READY","s":1,"op":0,"d":{}}"#;
+      let mut sockets = Sockets::new();
+      hear(&mut sockets, &event(1, "binary", 1, ready));
+      for socket in 2..50 {
+         hear(&mut sockets, &event(socket, "binary", 2, ready));
+         let closed = ended(&call(289, socket, Vec::new(), ""), Some(ID)).unwrap();
+         forget(&mut sockets, closed, Some(ID));
+         assert_eq!(ids(&sockets), [Some(1)]);
+      }
+   }
+
+   #[test]
    fn a_call_without_a_message_ends_a_session() {
       assert_eq!(ended(&call(289, 7, Vec::new(), ""), Some(ID)), Some(7));
       assert_eq!(ended(&call(292, 7, Vec::new(), "message"), Some(ID)), None);
