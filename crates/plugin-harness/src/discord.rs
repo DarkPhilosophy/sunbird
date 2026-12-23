@@ -112,6 +112,11 @@ pub struct Discord {
    pub(crate) cached: BTreeMap<String, Vec<u8>>,
    last_said: u64,
    go_live:   GoLive,
+   /// What the user typed into the open channel's message box and has not sent,
+   /// which Phoenix has saved.
+   pub(crate) draft:  String,
+   /// The reply there.
+   pub(crate) reply:  Option<cache::DraftReply>,
 
    /// Server folders in the account's settings, in sidebar order.
    pub folders: Vec<u64>,
@@ -561,6 +566,16 @@ impl Discord {
                guild_folders: self.folders.iter().map(|&id| Folder { id }).collect(),
             },
          )?);
+      }
+      if let Some(channel) = self.open {
+         if !self.draft.is_empty() {
+            rows.push(Row::new(Table::Drafts, format!("{channel}:0"), &cache::Draft {
+               draft: self.draft.clone(),
+            })?);
+         }
+         if let Some(reply) = &self.reply {
+            rows.push(Row::new(Table::Drafts, format!("{channel}:reply"), reply)?);
+         }
       }
       rows.push(Row(
          Table::Settings,

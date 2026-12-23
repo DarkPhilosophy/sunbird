@@ -180,6 +180,7 @@ use phoenix_runtime::{
    ButtonSpec,
    ButtonStyle,
    ChoiceSpec,
+   ComposerDraft,
    Decoration,
    DiscordBuild,
    Error,
@@ -598,6 +599,22 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("completions", || completions::install(&image, &ix));
    feature("double_click", || double_click::pane::install(&ix));
    feature("clients", || clients::install(&image, &ix));
+   // Before anything else hooks the store's code: sunhook reads on past the end
+   // of a function, and refuses it over half an instruction another hook left.
+   feature("channel_marks", || {
+      match located::CHANNEL_MARKS.get(&ix) {
+         Ok(found) => {
+            // SAFETY: `found` is of this client, whose threads have not
+            // started, and `hook` returns the trampoline.
+            unsafe {
+               phoenix_runtime::marks::install(found, |target, detour| {
+                  hook::<usize>(&image, target, detour, "channel mark hook failed")
+               });
+            }
+         },
+         Err(err) => log::warn!("channel marks: {err}, messages can't be previewed"),
+      }
+   });
    feature("user_settings", || user_settings::install(&ix));
    #[cfg(any(x86_desktop, target_os = "macos"))]
    feature("voice", || voice::install(&ix));
@@ -698,9 +715,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
       }
    });
    let walked = located::get("registry::gateway", || {
-      GatewayRegistry::locate(&image)
-         .map(|walked| walked.entries().to_vec())
-         .map_err(|err| err.to_string())
+      ix.registry().map(|walked| walked.entries().to_vec())
    });
    let registry = walked.map_or_else(
       // Walked again for the runtime's own error.
@@ -1505,7 +1520,16 @@ impl Platform for Desktop {
 
    #[cfg(any(x86_desktop, arm64_desktop))]
    fn composer_text(&self) -> Option<String> {
-      composer::input::text(self)
+      Some(composer::input::draft(self)?.text)
+   }
+
+   #[cfg(any(x86_desktop, arm64_desktop))]
+   fn composer_draft(&self) -> Option<ComposerDraft> {
+      composer::input::draft(self)
+   }
+
+   fn hides_local(&self) -> bool {
+      discord::hooked() && phoenix_runtime::marks::kept()
    }
 
    #[cfg(any(x86_desktop, target_os = "macos"))]

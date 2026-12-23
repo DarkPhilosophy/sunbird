@@ -77,6 +77,8 @@ pub enum DiscordError {
    NotStarted,
    #[error("not on this platform")]
    NotOnThisPlatform,
+   #[error("{path}: it names a message only this device has")]
+   OnlyHere { path: String },
    #[error("{what} is not found in this Discord build")]
    NotInBuild { what: &'static str },
    #[error("Discord refused the {setting} setting")]
@@ -760,6 +762,26 @@ pub fn signed_in() -> bool {
       .is_some()
 }
 
+/// What Discord answers a request about a message it doesn't have. The client
+/// then gives up on an edit or a delete, which it saves and repeats after any
+/// request that failed on its way.
+pub const UNKNOWN_MESSAGE: (u16, &[u8]) = (
+   404,
+   br#"{"message": "Unknown Message", "code": 10008}"#,
+);
+
+/// Whether a `method` request to `url` with `body` is about a message shown
+/// only on this device. Discord never hears of one, whatever the client does
+/// with it, and [`UNKNOWN_MESSAGE`] is the client's answer.
+#[must_use]
+pub fn only_here(method: &str, url: &str, body: &[u8]) -> bool {
+   let only_here = api_path(url).is_some_and(|path| crate::local::named_in(path, body));
+   if only_here {
+      log::info!("discord: kept back a {method} for a message only this device has");
+   }
+   only_here
+}
+
 /// Keeps the session of one of Discord's own API requests and runs matching
 /// `phoenix.discord.onRequest` hooks on it, filtered here so other requests
 /// never enter `QuickJS`. Session headers never reach JS.
@@ -774,6 +796,13 @@ pub fn observe_request(
    let Some(path) = api_path(url) else {
       return Observed::Now(RequestAction::Pass);
    };
+   if only_here(method, url, body) {
+      let (status, body) = UNKNOWN_MESSAGE;
+      return Observed::Now(RequestAction::Respond {
+         status,
+         body: body.to_vec(),
+      });
+   }
    // The query can hold search terms, so the trace keeps the path only.
    crate::remote::record(&crate::remote::Trace::Http {
       method,
@@ -925,7 +954,8 @@ pub fn watch_response(method: &str, url: &str) -> Option<InFlight> {
       .into_iter()
       .map(|awaited| awaited.status)
       .collect::<Vec<_>>();
-   (!hooks.is_empty() || !awaited.is_empty()).then(|| {
+   let says = crate::local::may_say(method, bare);
+   (!hooks.is_empty() || !awaited.is_empty() || says).then(|| {
       InFlight {
          method: method.to_owned(),
          path: path.to_owned(),
@@ -1015,6 +1045,10 @@ pub fn run_response_hooks(in_flight: InFlight, status: i32, body: Vec<u8>) -> (i
    }
    for awaited in &in_flight.awaited {
       let _ = awaited.send(status);
+   }
+   let bare = in_flight.path.split('?').next().unwrap_or_default();
+   if (200..300).contains(&status) && crate::local::may_say(&in_flight.method, bare) {
+      crate::local::said(&body);
    }
    match in_flight.spotify {
       SpotifyAnswer::Premium => return (status, premium_profile(&body).unwrap_or(body)),
@@ -1210,6 +1244,11 @@ pub fn send(
    headers: Vec<(String, String)>,
    body: Vec<u8>,
 ) -> Result<Response, DiscordError> {
+   if crate::local::named_in(path, &body) {
+      return Err(DiscordError::OnlyHere {
+         path: path.to_owned(),
+      });
+   }
    crate::platform()
       .ok_or(DiscordError::NotStarted)?
       .discord(method, path, headers, body)
@@ -1226,6 +1265,51 @@ pub fn authorize(request: &Authorization) -> Result<String, DiscordError> {
 #[cfg(test)]
 mod tests {
    use super::*;
+
+   #[test]
+   fn nothing_about_a_message_shown_here_goes_to_discord() {
+      let id = crate::local::next_id(0);
+      let url = |id| format!("https://discord.com/api/v9/channels/1/messages/{id}");
+      let unknown = |method, url: &str, body: &[u8]| {
+         matches!(
+            observe_request(method, url, &[], body),
+            Observed::Now(RequestAction::Respond { status: 404, .. })
+         )
+      };
+      assert!(unknown("PATCH", &url(id), br#"{"content":"edited"}"#));
+      assert!(unknown("DELETE", &url(id), b""));
+      assert!(unknown("POST", &format!("{}/ack", url(id)), b"{}"));
+      assert!(!unknown("PATCH", &url(id + 2), br#"{"content":"edited"}"#));
+      assert!(matches!(
+         send(
+            "DELETE",
+            &format!("/channels/1/messages/{id}"),
+            Vec::new(),
+            Vec::new()
+         ),
+         Err(DiscordError::OnlyHere { .. })
+      ));
+   }
+
+   #[test]
+   fn a_text_shown_here_stays_a_secret_until_discord_took_it() {
+      const SEND: &str = "https://discord.com/api/v9/channels/1/messages";
+      let titled = || {
+         let body = br#"{"content":"a draft"}"#;
+         only_here("POST", "https://discord.com/api/v9/ai/title", body)
+      };
+      let answered = |status, body: &[u8]| {
+         let in_flight = watch_response("POST", SEND).expect("the answer is waited for");
+         let _ = run_response_hooks(in_flight, status, body.to_vec());
+      };
+      crate::local::keep("a draft");
+      assert!(titled());
+      answered(0, b"");
+      answered(400, br#"{"message":"no","code":50035,"content":"a draft"}"#);
+      assert!(titled());
+      answered(200, br#"{"id":"5","content":"a draft"}"#);
+      assert!(!titled());
+   }
 
    #[test]
    fn a_preview_keeps_the_first_rewrite_if_a_later_hook_times_out() {

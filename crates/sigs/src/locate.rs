@@ -86,6 +86,8 @@ pub mod message_toolbar;
 #[cfg(desktop_locators)]
 pub mod modal;
 pub mod menu;
+pub mod outgoing;
+pub mod marks;
 pub mod pending;
 #[cfg(x86_desktop)]
 pub mod picture_draw;
@@ -701,6 +703,12 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "pending reply",
+      families: DESKTOP,
+      run:      |ix| chat::pending_reply(ix).map(|found| format!("{found:#x}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "rich text focus",
       families: DESKTOP,
       run:      |ix| gpui::composer_input::focus(ix).map(|found| format!("{found:x?}")),
@@ -1273,6 +1281,33 @@ pub const LOCATORS: &[Locator] = &[
          match (ix.isa, ix.image.format) {
             (crate::index::Isa::Aarch64, phoenix_hook::image::Format::Elf) => {
                pending::pending_delete(ix, Family::Mobile).map(|found| found.to_string())
+            },
+            _ => Ok("arm64 Android only".to_owned()),
+         }
+      },
+   },
+   Locator {
+      name:     "channel marks",
+      families: ALL,
+      run:      |ix| {
+         let found = marks::marks_of(ix)?;
+         #[cfg(desktop_locators)]
+         for func in [found.last, found.read] {
+            hookable(ix, func)?;
+         }
+         Ok(format!(
+            "last {:#x} (message id +{:#x}), read {:#x}",
+            found.last, found.id, found.read
+         ))
+      },
+   },
+   Locator {
+      name:     "outgoing message",
+      families: MOBILE,
+      run:      |ix| {
+         match (ix.isa, ix.image.format) {
+            (crate::index::Isa::Aarch64, phoenix_hook::image::Format::Elf) => {
+               outgoing::outgoing(ix).map(|found| format!("{found:#x?}"))
             },
             _ => Ok("arm64 Android only".to_owned()),
          }

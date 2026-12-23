@@ -318,6 +318,10 @@ pub enum ObserverAction {
    Pass,
    Drop,
    Replace(Rc<str>),
+   /// [`Self::Replace`] for all but the observer that saves what it hears. The
+   /// client names the newest message it saved to Discord as it connects, which
+   /// must not be one only this device has.
+   Unsaved(Rc<str>),
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -354,6 +358,13 @@ fn record_rewrite(name: &str, event: &GatewayEvent, action: ObserverAction) {
       data: event.data.ptr as usize,
       action,
    }));
+}
+
+/// What the observers get of queued `data` about a message only this device
+/// has.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn unsaved(data: &str) -> Option<ObserverAction> {
+   crate::local::named_in("", data.as_bytes()).then(|| ObserverAction::Unsaved(data.into()))
 }
 
 /// Who runs a send hook.
@@ -783,6 +794,14 @@ fn queue(
    id
 }
 
+/// Has a handler call run soon, for [`crate::Platform::gateway`] to get the
+/// store. The event itself does nothing: no queued one has its id.
+pub fn wake() {
+   if let Some((platform, nothing)) = crate::platform().zip(mark(0, "{}")) {
+      platform.deliver("MESSAGE_CREATE", &nothing, Instant::now() + DELIVER_WINDOW);
+   }
+}
+
 /// A queued preview must not survive a switch away and back on an idle gateway.
 /// Its removal does, to its own account's store.
 pub(crate) fn account_switched(user: u64) {
@@ -1137,6 +1156,10 @@ unsafe fn run_detour(
    match arrival {
       Arrival::Queued(delivery, scoped) => {
          let result = replace(&delivery.data, scoped);
+         #[cfg(not(any(target_os = "android", target_os = "ios")))]
+         if let Some(action) = unsaved(&delivery.data) {
+            record_rewrite(name, event, action);
+         }
          delivery.finish(result.is(gateway.ok));
          return result;
       },
@@ -1286,6 +1309,18 @@ mod tests {
          mirrored: Vec::new(),
          watcher: None,
       }
+   }
+
+   #[test]
+   #[cfg(not(any(target_os = "android", target_os = "ios")))]
+   fn a_message_only_this_device_has_is_not_for_the_observer_that_saves() {
+      let about = |id: u64| format!(r#"{{"id":"{id}","content":"hi"}}"#);
+      let here = about(crate::local::next_id(0));
+      assert_eq!(
+         unsaved(&here),
+         Some(ObserverAction::Unsaved(here.as_str().into()))
+      );
+      assert_eq!(unsaved(&about(1_585_254_734_418_149_376)), None);
    }
 
    #[test]

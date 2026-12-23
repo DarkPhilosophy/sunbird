@@ -25,6 +25,7 @@ use std::{
 
 use phoenix_hook::image::Image;
 use phoenix_runtime::{
+   ComposerDraft,
    Platform,
    UiRefusal,
 };
@@ -41,6 +42,8 @@ use crate::{
 
 thread_local! {
    pub(super) static FIELD_DRAWN: Cell<bool> = const { Cell::new(false) };
+   /// Whether the box drew the files waiting in it.
+   pub(super) static FILES_DRAWN: Cell<bool> = const { Cell::new(false) };
    /// Whether this thread is inside the message box's own render.
    static IN_FIELD: Cell<bool> = const { Cell::new(false) };
    /// Whether the bar drew its suggestion list, which takes Enter.
@@ -71,7 +74,11 @@ struct Request {
 }
 
 enum Action {
-   Read(mpsc::Sender<String>),
+   /// Answered only when the box may be taken for the account in front's.
+   Read {
+      front: Option<u64>,
+      done:  mpsc::Sender<ComposerDraft>,
+   },
    Insert {
       text:  String,
       focus: bool,
@@ -103,6 +110,7 @@ pub(super) fn install(image: &Image<'static>, ix: &located::LazyIndex<'_>) {
       let _ = ORIG_FIELD.set(orig);
    }
    let _ = INPUT.set(input);
+   super::reply::install(ix);
 }
 
 /// Whether the message box is drawn inside its own render, which the button
@@ -128,6 +136,7 @@ unsafe extern "C" fn field_detour(
       .expect("the detour only runs once ORIG_FIELD is set");
    let in_field = IN_FIELD.replace(true);
    let previous_field = FIELD_DRAWN.replace(false);
+   let previous_files = FILES_DRAWN.replace(false);
    #[cfg(any(x86_desktop, target_os = "macos"))]
    let previous_list = LIST_DRAWN.replace(false);
    // SAFETY: forwards every argument to the render.
@@ -138,6 +147,7 @@ unsafe extern "C" fn field_detour(
       // Window and Context stay live until this detour returns.
       unsafe { apply(a0, a1, a3, a4) };
    }
+   FILES_DRAWN.set(previous_files);
    #[cfg(any(x86_desktop, target_os = "macos"))]
    LIST_DRAWN.set(previous_list);
    out
@@ -153,8 +163,9 @@ pub fn insert(desktop: &Desktop, text: &str) -> Result<(), UiRefusal> {
    })
 }
 
-pub fn text(desktop: &Desktop) -> Option<String> {
-   request(desktop, Action::Read).ok()
+pub fn draft(desktop: &Desktop) -> Option<ComposerDraft> {
+   let front = phoenix_runtime::account::current_user();
+   request(desktop, |done| Action::Read { front, done }).ok()
 }
 
 pub fn located() -> bool {
@@ -361,7 +372,7 @@ pub(super) unsafe fn apply(pane: usize, channel: usize, window: usize, cx: usize
    // Read once before any edits scheduled for the same draw.
    let text = requests
       .iter()
-      .any(|op| matches!(op, Action::Read(_)))
+      .any(|op| matches!(op, Action::Read { .. }))
       .then(|| {
          // SAFETY: the pane still owns this unleased editor on GPUI's thread.
          unsafe { crate::modal::editor_text(app, editor) }
@@ -370,9 +381,20 @@ pub(super) unsafe fn apply(pane: usize, channel: usize, window: usize, cx: usize
    let mut focus = false;
    for action in requests {
       match action {
-         Action::Read(done) => {
-            if let Some(text) = &text {
-               let _ = done.send(text.clone());
+         Action::Read { front, done } => {
+            // The active window can be another account's.
+            if let Some(text) = &text
+               && crate::clients::reads_as(pane.addr(), front)
+            {
+               let (pane, channel, files) = (pane.addr(), channel as u64, FILES_DRAWN.get());
+               let _ = done.send(ComposerDraft {
+                  account: front,
+                  channel,
+                  text: text.clone(),
+                  reply: super::reply::waiting(pane, channel),
+                  files: Some(files),
+                  sent: Some(super::outgoing::of(pane, channel, text)),
+               });
             }
          },
          Action::Insert {

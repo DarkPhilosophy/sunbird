@@ -28,6 +28,10 @@ use phoenix_sigs::locate::{
 
 #[cfg(any(x86_desktop, arm64_desktop))]
 pub mod input;
+#[cfg(any(x86_desktop, arm64_desktop))]
+mod outgoing;
+#[cfg(any(x86_desktop, arm64_desktop))]
+mod reply;
 
 type RetainFn = unsafe extern "C" fn(*mut u8, usize);
 
@@ -784,6 +788,10 @@ pub mod buttons {
       if in_box && id == b"composer-field" {
          super::input::FIELD_DRAWN.set(true);
       }
+      #[cfg(any(x86_desktop, arm64_desktop))]
+      if in_box && id == b"attachment-area" {
+         super::input::FILES_DRAWN.set(true);
+      }
       #[cfg(any(x86_desktop, target_os = "macos"))]
       if in_box && id == b"autocomplete-listbox" {
          super::input::LIST_DRAWN.set(true);
@@ -1109,6 +1117,8 @@ pub mod buttons {
       let in_bar = IN_BAR.replace(true);
       #[cfg(any(x86_desktop, arm64_desktop))]
       let previous_field = super::input::FIELD_DRAWN.replace(false);
+      #[cfg(any(x86_desktop, arm64_desktop))]
+      let previous_files = super::input::FILES_DRAWN.replace(false);
       #[cfg(any(x86_desktop, target_os = "macos"))]
       let previous_list = super::input::LIST_DRAWN.replace(false);
       #[cfg(any(x86_desktop, target_os = "macos"))]
@@ -1125,6 +1135,8 @@ pub mod buttons {
          // Window and Context stay live until this detour returns.
          unsafe { super::input::apply(a0, a1, a3, a4) };
       }
+      #[cfg(any(x86_desktop, arm64_desktop))]
+      super::input::FILES_DRAWN.set(previous_files);
       #[cfg(any(x86_desktop, target_os = "macos"))]
       super::input::LIST_DRAWN.set(previous_list);
       let _ = panic::catch_unwind(AssertUnwindSafe(|| decorate(&raw mut out)));

@@ -56,7 +56,9 @@ use phoenix_runtime::{
       Observed,
       RequestAction,
       TIMEOUT,
+      UNKNOWN_MESSAGE,
       observe_request,
+      only_here,
       responses_pending,
       rewritten_url,
       run_response_hooks,
@@ -74,6 +76,7 @@ use phoenix_wire::{
    Value,
    decode_dispatch,
    edit_frames,
+   encode_host_event,
 };
 use serde::Deserialize;
 
@@ -197,6 +200,11 @@ pub fn wants(head: &[u8]) -> bool {
    Numbers::get().is_some_and(|keys| HostCall::target(head) == Some((keys.module, keys.request)))
 }
 
+/// Whether Phoenix's own requests pass [`intercept_call`] in this build.
+pub fn hooked() -> bool {
+   Numbers::get().is_some()
+}
+
 /// Hands one of Phoenix's own API requests to the shared session and
 /// `phoenix.discord.onRequest` hooks.
 pub fn intercept_call(frame: &[u8]) -> Action {
@@ -213,6 +221,12 @@ pub fn intercept_call(frame: &[u8]) -> Action {
       return Action::Pass;
    };
    let (method, url) = (method.to_owned(), url.to_owned());
+   if only_here(&method, &url, &call.body) {
+      if let Some(answer) = unknown_message(&call, keys) {
+         bridge::dispatch_deferred(answer);
+      }
+      return Action::Drop;
+   }
    observe_call(&call, keys, &method, &url);
    let headers = headers(&call.args, keys.headers);
    match observe_request(&method, &url, &headers, &call.body) {
@@ -227,6 +241,23 @@ pub fn intercept_call(frame: &[u8]) -> Action {
          })
       },
    }
+}
+
+/// The host's frame with [`UNKNOWN_MESSAGE`] as the answer to `call`, which
+/// never reaches it.
+fn unknown_message(call: &HostCall, keys: Numbers) -> Option<Vec<u8>> {
+   let id = call.args.field(keys.id).and_then(Value::as_i32)?;
+   let (status, body) = UNKNOWN_MESSAGE;
+   let json = Value::Str("application/json".to_owned());
+   let args = Value::Obj(vec![
+      (keys.id, Value::I32(id)),
+      (keys.status, Value::I32(i32::from(status))),
+      (
+         keys.headers,
+         Value::Map(vec![("content-type".to_owned(), json)]),
+      ),
+   ]);
+   Some(encode_host_event(keys.http, &args, body))
 }
 
 /// What becomes of the frame `call` was read from for the hooks' `action`
@@ -668,9 +699,104 @@ mod tests {
    };
 
    use super::{
+      Action,
+      Numbers,
       Place,
       Unpark,
+      Value,
+      intercept_call,
+      wants,
    };
+   use phoenix_wire::{
+      DispatchEvent,
+      HostCall,
+      decode_dispatch,
+   };
+
+   /// One of Phoenix's own requests, as its guest hands it to the host.
+   fn request(id: i32, method: &str, path: &str, body: &str) -> Vec<u8> {
+      crate::host::number_for_tests();
+      let keys = Numbers::get().expect("every name has a number");
+      let url = format!("https://discord.com/api/v9{path}");
+      HostCall {
+         module: keys.module,
+         method: keys.request,
+         args:   Value::Obj(vec![
+            (keys.id, Value::I32(id)),
+            (keys.method, Value::Str(method.to_owned())),
+            (keys.url, Value::Str(url)),
+            (keys.headers, Value::Arr(Vec::new())),
+         ]),
+         body:   body.as_bytes().to_vec(),
+      }
+      .encode()
+   }
+
+   /// Discord's answer to a request it refuses.
+   #[derive(serde::Deserialize)]
+   struct Refusal {
+      code: u32,
+   }
+
+   #[test]
+   fn nothing_about_a_message_shown_here_reaches_the_host() {
+      let id = phoenix_runtime::local::next_id(0);
+      phoenix_runtime::local::keep("1+1=2");
+      let message = format!("/channels/1/messages/{id}");
+      let reply = format!(r#"{{"content":"x","message_reference":{{"message_id":"{id}"}}}}"#);
+      let bulk = format!(r#"{{"messages":["{id}","5"]}}"#);
+      let kept = [
+         ("PATCH", message.clone(), r#"{"content":"edited"}"#),
+         ("DELETE", message.clone(), ""),
+         ("PUT", format!("/channels/1/messages/pins/{id}"), ""),
+         ("PUT", format!("/channels/1/pins/{id}"), ""),
+         ("PUT", format!("{message}/reactions/%F0%9F%91%8D/@me"), ""),
+         ("POST", format!("{message}/ack"), "{}"),
+         ("POST", format!("{message}/threads"), r#"{"name":"x"}"#),
+         ("POST", "/channels/1/messages".to_owned(), &reply),
+         ("POST", "/channels/1/messages/bulk-delete".to_owned(), &bulk),
+         ("POST", "/ai/title".to_owned(), r#"{"content":"1+1=2"}"#),
+      ];
+      for (method, path, body) in &kept {
+         let frame = request(41, method, path, body);
+         assert!(wants(&frame), "the guard sees every request");
+         assert!(
+            matches!(intercept_call(&frame), Action::Drop),
+            "{method} {path}"
+         );
+      }
+
+      // Phoenix hears at once that Discord has no such message.
+      let keys = Numbers::get().unwrap();
+      let answers = crate::bridge::take_deferred_for_tests()
+         .iter()
+         .filter(|frame| {
+            let items = decode_dispatch(frame).expect("a frame the guest can read");
+            matches!(&items[0].event, DispatchEvent::Host { event, args, body }
+               if *event == keys.http
+                  && args.field(keys.id).and_then(Value::as_i32) == Some(41)
+                  && args.field(keys.status).and_then(Value::as_i32) == Some(404)
+                  && args.field(keys.error).is_none()
+                  && serde_json::from_slice::<Refusal>(body).is_ok_and(|told| told.code == 10008))
+         })
+         .count();
+      assert_eq!(answers, kept.len());
+
+      let other = id + 1;
+      for (method, path, body) in [
+         ("PATCH", format!("/channels/1/messages/{other}"), r#"{"content":"edited"}"#),
+         ("DELETE", format!("/channels/1/messages/{other}"), ""),
+         ("POST", format!("/channels/1/messages/{other}/ack"), "{}"),
+         ("POST", "/channels/1/messages".to_owned(), r#"{"content":"hello"}"#),
+         ("POST", "/ai/title".to_owned(), r#"{"content":"hello"}"#),
+      ] {
+         let frame = request(42, method, &path, body);
+         assert!(
+            matches!(intercept_call(&frame), Action::Pass),
+            "{method} {path}"
+         );
+      }
+   }
 
    #[test]
    fn a_request_let_go_of_makes_room_before_it_is_sent() {

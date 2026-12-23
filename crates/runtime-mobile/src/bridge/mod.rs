@@ -241,6 +241,11 @@ fn take_deferred() -> Vec<Vec<u8>> {
    std::mem::take(&mut *DEFERRED.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
+#[cfg(test)]
+pub fn take_deferred_for_tests() -> Vec<Vec<u8>> {
+   take_deferred()
+}
+
 /// Whether the guest has called the host yet, which [`invoke`] needs.
 pub fn ready() -> bool {
    backend::ready()
