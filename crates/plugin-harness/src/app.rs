@@ -1574,6 +1574,12 @@ impl App {
       }
    }
 
+   /// The slots the plugin has a button in now, oldest first.
+   #[must_use]
+   pub fn slots(&self) -> Vec<MountSlot> {
+      phoenix_runtime::wasm_slots(self.session.name())
+   }
+
    /// A new server the account is in, with no channels.
    #[must_use]
    pub fn server(&self) -> Server {

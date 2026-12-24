@@ -15,6 +15,12 @@ const fn on_a_phone(app: &App) -> bool {
    matches!(app.host(), Host::Android | Host::Ios)
 }
 
+/// Where the plugin shows its preview from once `show_with` is `choice`.
+fn slots_with(app: &App, choice: &str) -> Vec<MountSlot> {
+   app.setting("show_with").pick(choice);
+   app.slots()
+}
+
 scenario!(shows_what_the_message_box_holds, |app| {
    let _channel = app.dm().open();
    app.type_message("**bold** and <@42>");
@@ -139,6 +145,44 @@ scenario!(adds_nothing_while_the_message_box_is_empty, |app| {
    };
    assert_eq!(app.toasts(), [said]);
    assert!(app.added().is_none());
+});
+
+scenario!(shows_with_the_button_or_a_hold_on_send, |app| {
+   let button = MountSlot::ComposerActions;
+   assert_eq!(app.slots(), [button]);
+
+   // iPhones take no holds, so they keep the button whatever is asked.
+   let (hold, both) = if matches!(app.host(), Host::Ios) {
+      (vec![button], vec![button])
+   } else {
+      (vec![MountSlot::SendHold], vec![MountSlot::SendHold, button])
+   };
+   assert_eq!(slots_with(&app, "hold"), hold);
+   app.restart();
+   assert_eq!(app.slots(), hold);
+   assert_eq!(slots_with(&app, "both"), both);
+   assert_eq!(slots_with(&app, "button"), [button]);
+});
+
+scenario!(previews_a_hold_on_send_like_a_press_of_the_button, |app| {
+   let slot = slots_with(&app, "hold")[0];
+   let _channel = app.dm().open();
+   app.type_message("1+1=2");
+   app.button(slot).press();
+   assert_eq!(
+      app.added().expect("the preview is in the chat").content(),
+      "1+1=2"
+   );
+
+   // What can't be previewed says so, and is not sent either.
+   app.type_message("/shrug 1+1=2");
+   app.button(slot).press();
+   assert_eq!(
+      app.toasts().last().map(String::as_str),
+      Some("Commands can't be previewed")
+   );
+   assert!(app.composed().is_empty());
+   assert!(app.requests().is_empty());
 });
 
 scenario!(says_so_without_a_message_box, |app| {

@@ -31,6 +31,7 @@ pub mod pages;
 mod pending_delete;
 mod profile;
 pub mod props;
+mod send_hold;
 mod sink;
 mod slots;
 mod tabs;
@@ -504,6 +505,11 @@ struct Patches {
    /// `"Record Voice Message"` -> `"send"` inside the same wrapper) restore
    /// visibility automatically.
    hidden_nodes:   HashSet<i32>,
+   /// Wasm buttons in the `send-hold` slot, oldest first. The first one has
+   /// the hold.
+   send_holds:     Vec<u64>,
+   /// The Sends made to report long presses for them.
+   send_held:      HashSet<i32>,
    /// Banners waiting for the root view / cold-start settle delay.
    banner_queue:   BannerQueue,
    /// Tap actions for currently visible in-app notification banners, by id.

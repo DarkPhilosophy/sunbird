@@ -751,6 +751,12 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "send button",
+      families: DESKTOP,
+      run:      |ix| composer::send_button(ix).map(|func| format!("{func:#x}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "dm rows",
       families: DESKTOP,
       run:      |ix| {

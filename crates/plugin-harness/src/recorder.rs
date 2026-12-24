@@ -1044,7 +1044,10 @@ impl Platform for Recorder {
          format!("mount_button {plugin:?} {slot:?} {id:?} {button:?}"),
          |host| {
             if !host.desktop() {
-               MobileSlot::try_from(slot)?;
+               let slot = MobileSlot::try_from(slot)?;
+               if matches!((host, slot), (Host::Ios, MobileSlot::SendHold)) {
+                  return Err(UiRefusal::NotOnThisPlatform);
+               }
             }
 
             Ok(())

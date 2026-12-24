@@ -119,6 +119,7 @@ mod rows;
 mod safe_mode;
 mod scrolling;
 mod selectable;
+#[cfg(x86_desktop)] mod send_hold;
 mod server_icon;
 mod server_list;
 mod server_tooltip;
@@ -658,6 +659,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("icons", || icons::install(&image, &ix));
    feature("composer", || composer::install(&image, &ix));
    feature("composer_buttons", || composer::buttons::install(&image, &ix));
+   #[cfg(x86_desktop)]
+   feature("send_hold", || send_hold::install(&ix));
    feature("gif_picker", || gif_picker::install(&image, &ix));
    feature("user_panel", || user_panel::install(&image, &ix));
    if X86_CODE {
@@ -1090,6 +1093,10 @@ impl Platform for Desktop {
          MountSlot::HeaderActions => toolbar::ready(),
          MountSlot::ServerList => server_list::ready(),
          MountSlot::GifPicker => gif_picker::buttons_ready(),
+         #[cfg(x86_desktop)]
+         MountSlot::SendHold => send_hold::ready(),
+         #[cfg(not(x86_desktop))]
+         MountSlot::SendHold => return Err(UiRefusal::NotOnThisPlatform),
       };
       if !drawn {
          return Err(UiRefusal::NotFoundInThisBuild);
@@ -1170,6 +1177,10 @@ impl Platform for Desktop {
             },
             button.menu.clone(),
          ),
+         Some(MountSlot::SendHold) => {
+            #[cfg(x86_desktop)]
+            send_hold::set(id);
+         },
          None => {},
       }
    }
@@ -1184,6 +1195,10 @@ impl Platform for Desktop {
          Some(MountSlot::HeaderActions) => toolbar::remove(id),
          Some(MountSlot::ServerList) => server_list::remove(&[id]),
          Some(MountSlot::GifPicker) => gif_picker::remove(id),
+         Some(MountSlot::SendHold) => {
+            #[cfg(x86_desktop)]
+            send_hold::remove(id);
+         },
          None => folder_icons::remove(id),
       }
    }

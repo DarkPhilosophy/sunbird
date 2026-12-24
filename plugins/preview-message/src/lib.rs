@@ -5,6 +5,10 @@ use std::cell::{
 
 use exports::sunbird::plugin::ui_handler::Event;
 use sunbird::plugin::{
+   log::{
+      Level,
+      write,
+   },
    messages::{
       LocalMessage,
       PreviewError,
@@ -37,37 +41,83 @@ const GLYPH: &str = concat!(
    r##""/></svg>"##,
 );
 
+#[derive(sunbird_sdk::Settings)]
+struct Options {
+   #[setting(
+      key = "show_with",
+      title = "Show preview with",
+      description = "Holding Send for half a second shows the preview, and letting go sends nothing. Desktop has a Send once Show send message button is on in Discord's settings. iPhones have the button only.",
+      default = ShowWith::Button
+   )]
+   show_with: ShowWith,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Choice)]
+enum ShowWith {
+   #[choice(value = "button", label = "Button")]
+   Button,
+   #[choice(value = "hold", label = "Holding Send")]
+   Hold,
+   #[choice(value = "both", label = "Both")]
+   Both,
+}
+
 thread_local! {
-   static BUTTON: RefCell<Option<(Node, Mounted)>> = const { RefCell::new(None) };
+   static PLACED: RefCell<Vec<(Node, Mounted)>> = const { RefCell::new(Vec::new()) };
    static PRESS: Cell<u64> = const { Cell::new(0) };
    static PREVIEW: RefCell<Option<LocalMessage>> = const { RefCell::new(None) };
+}
+
+fn place_in(slot: Slot) -> Result<(), String> {
+   let button = Node::create(
+      0,
+      &Component::Button(Button {
+         label:    "Preview message".to_owned(),
+         icon:     Some(Icon::Svg(GLYPH.to_owned())),
+         style:    ButtonStyle::Icon,
+         active:   false,
+         disabled: false,
+      }),
+   )?;
+   let mounted =
+      mount(slot.name(), &button).map_err(|err| format!("{}: {}", slot.name(), err.name()))?;
+   PLACED.with_borrow_mut(|placed| placed.push((button, mounted)));
+   Ok(())
+}
+
+/// Puts the preview where `wanted` has it. The button stands in where Send
+/// takes no holds.
+fn place(wanted: ShowWith) -> Result<(), String> {
+   drop(PLACED.take());
+   let held = wanted != ShowWith::Button
+      && place_in(Slot::SendHold)
+         .inspect_err(|err| write(Level::Info, err))
+         .is_ok();
+   if held && wanted == ShowWith::Hold {
+      return Ok(());
+   }
+   place_in(Slot::ComposerActions)
 }
 
 struct PreviewMessage;
 
 #[sunbird_sdk::plugin(
+   settings: Options,
    grants: [messages],
-   description: "Adds a button that shows how the message you are typing will look, as your other plugins would send it",
-   version: "1.1.0",
+   description: "Shows how the message you are typing will look, as your other plugins would send it, from a button or by holding Send",
+   version: "1.2.0",
    min_sunbird: "2026.12.23.2114",
    author: "DarkPhilosophy",
 )]
 impl Plugin for PreviewMessage {
    async fn init() -> Result<(), String> {
-      let button = Node::create(
-         0,
-         &Component::Button(Button {
-            label:    "Preview message".to_owned(),
-            icon:     Some(Icon::Svg(GLYPH.to_owned())),
-            style:    ButtonStyle::Icon,
-            active:   false,
-            disabled: false,
-         }),
-      )?;
-      let mounted = mount(Slot::ComposerActions.name(), &button)
-         .map_err(|err| format!("no composer button: {}", err.name()))?;
-      BUTTON.set(Some((button, mounted)));
-      Ok(())
+      place(Options::load().show_with)
+   }
+
+   async fn setting_changed(_key: OptionsKey, options: Options) {
+      if let Err(err) = place(options.show_with) {
+         write(Level::Error, &err);
+      }
    }
 
    async fn ui_event(_tag: u32, event: Event, _place: Place) {

@@ -103,6 +103,10 @@ pub enum MountSlot {
    ServerList,
    /// Beside the search bar in the GIF picker.
    GifPicker,
+   /// Not drawn: holding Discord's Send for half a second presses it, and
+   /// letting go then sends nothing. The button mounted first has the hold.
+   /// Not on iOS.
+   SendHold,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

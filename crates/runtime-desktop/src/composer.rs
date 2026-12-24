@@ -796,6 +796,11 @@ pub mod buttons {
       if in_box && id == b"autocomplete-listbox" {
          super::input::LIST_DRAWN.set(true);
       }
+      #[cfg(x86_desktop)]
+      if id == b"send" {
+         // SAFETY: `out` holds the div `Div::id` just returned.
+         crate::send_hold::listen(unsafe { &mut *out });
+      }
       if in_bar && id == ANCHOR {
          let _ = panic::catch_unwind(AssertUnwindSafe(|| join(out)));
       } else if in_panel && crate::user_panel::is_anchor(id) {
