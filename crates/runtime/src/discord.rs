@@ -773,6 +773,10 @@ pub const UNKNOWN_MESSAGE: (u16, &[u8]) = (
 /// Whether a `method` request to `url` with `body` is about a message shown
 /// only on this device. Discord never hears of one, whatever the client does
 /// with it, and [`UNKNOWN_MESSAGE`] is the client's answer.
+///
+/// [`observe_request`] asks before the hooks, and each platform again as the
+/// request leaves: a hook can name such a message in any request, and one can
+/// be shown while a request about its text is held.
 #[must_use]
 pub fn only_here(method: &str, url: &str, body: &[u8]) -> bool {
    let only_here = api_path(url).is_some_and(|path| crate::local::named_in(path, body));
