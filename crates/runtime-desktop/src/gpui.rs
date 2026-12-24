@@ -2353,6 +2353,7 @@ fn message_progress(b: &Builder, message: u64, done: f32) -> RawDiv {
 /// Wraps a rendered message row `RawAnyElement` in place with native GPUI
 /// accessory lines underneath, a bar `progress` of the way filled, its `marks`
 /// beside its text and an optional tinted left accent bar.
+#[expect(clippy::too_many_arguments, reason = "one per part of the row")]
 pub fn wrap_with_accessories(
    sret: *mut RawAnyElement,
    header: &[Piece],
