@@ -131,8 +131,6 @@ pub struct Chosen {
    handle:   String,
    /// Empty when the provider names no file, so each caller picks its own.
    pub name: String,
-   /// The provider's MIME type for it.
-   pub mime: String,
    /// How many bytes the provider says it has.
    pub size: Option<u64>,
 }
@@ -170,7 +168,6 @@ pub fn chosen(picked: &Value) -> Result<Option<Chosen>, PickError> {
    Ok(Some(Chosen {
       handle,
       name: text(file, Field::Name).unwrap_or_default(),
-      mime: text(file, Field::Mime).unwrap_or_default(),
       size: host::field(file, Field::Size).and_then(|size| {
          match *size {
             Value::I32(size) => u64::try_from(size).ok(),

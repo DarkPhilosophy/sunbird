@@ -229,6 +229,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "file-upload"
+version = "1.0.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "fix-embeds"
 version = "1.4.3"
 dependencies = [
