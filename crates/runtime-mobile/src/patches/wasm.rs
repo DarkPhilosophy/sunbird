@@ -72,8 +72,8 @@ enum Owned {
    Attach(u64),
    Button(u64),
    Tab(u64),
-   /// The bars under messages only this device has.
-   Progress,
+   /// The bars and links under messages only this device has.
+   Extras,
 }
 
 static CONTRIBUTIONS: LazyLock<Mutex<HashMap<Owned, ContributionId>>> =
@@ -266,14 +266,14 @@ pub fn redecorate(decorator: &WasmDecorator, item: Option<u64>) {
    }
 }
 
-/// Draws the bar under message `message` as far as it is now.
-pub fn progress_changed(message: u64) {
-   let known = contributions().get(&Owned::Progress).copied();
+/// Draws the bar and the link under message `message` as they are now.
+pub fn extras_changed(message: u64) {
+   let known = contributions().get(&Owned::Extras).copied();
    match known {
-      Some(_) if !phoenix_runtime::local::any_progress() => take_down(Owned::Progress),
+      Some(_) if !phoenix_runtime::local::any_extras() => take_down(Owned::Extras),
       Some(id) => update(id, Some(Place::Message(message.to_string()))),
-      None if phoenix_runtime::local::any_progress() => {
-         stand_in(Owned::Progress, Contribution {
+      None if phoenix_runtime::local::any_extras() => {
+         stand_in(Owned::Extras, Contribution {
             id:          ContributionId::next(),
             plugin:      String::new(),
             target:      Target::Content,
@@ -466,9 +466,12 @@ pub fn choose(
 pub fn render(contribution: ContributionId, id: &str) -> Option<Outcome> {
    let decorator = match owner(contribution)? {
       Owned::Decorator(decorator) => decorator,
-      Owned::Progress => {
-         let done = id.parse().ok().and_then(phoenix_runtime::local::progress);
-         return Some(done.map_or(Outcome::Text(None), Outcome::Progress));
+      Owned::Extras => {
+         let id = id.parse().unwrap_or_default();
+         return Some(Outcome::Extras(
+            phoenix_runtime::local::progress(id),
+            phoenix_runtime::local::action(id),
+         ));
       },
       _ => return None,
    };
@@ -510,10 +513,23 @@ pub fn visible(contribution: ContributionId, on: Option<Subject>) -> Option<Outc
       Owned::Action(action) => (action, on),
       Owned::Status(action) => (action, Subject::status()),
       Owned::Attach(action) => (action, Subject::attach()),
-      Owned::Decorator(_) | Owned::Button(_) | Owned::Tab(_) | Owned::Progress => return None,
+      Owned::Decorator(_) | Owned::Button(_) | Owned::Tab(_) | Owned::Extras => return None,
    };
    let shown = on.map_or(Some(false), |on| on.asked(action));
    Some(shown.map_or(Outcome::Busy, Outcome::Shown))
+}
+
+/// Sends a press of `contribution` to the plugin that showed `message`, when it
+/// is the link under it.
+pub fn press_link(contribution: ContributionId, message: &str) -> bool {
+   if !matches!(owner(contribution), Some(Owned::Extras)) {
+      return false;
+   }
+   if let Ok(id) = message.parse::<u64>() {
+      // Phoenix keeps no copy of a message shown here, whose id is enough.
+      let _ = phoenix_runtime::wasm_message_click(&format!("{{\"id\":\"{id}\"}}"), Some(id));
+   }
+   true
 }
 
 /// Sends a press of `contribution` to its wasm owner. `false` when it has
@@ -531,7 +547,7 @@ pub fn press(contribution: ContributionId, on: Option<Subject>) -> bool {
          // The tap was on the mark, so Discord has no use for one nobody took.
          let _ = phoenix_runtime::wasm_message_click(&message, Some(decorator));
       },
-      Some(Owned::Tab(_) | Owned::Progress) | None => return false,
+      Some(Owned::Tab(_) | Owned::Extras) | None => return false,
    }
    true
 }

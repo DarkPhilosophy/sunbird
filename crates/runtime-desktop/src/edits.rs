@@ -4,7 +4,9 @@
 //! with a header of its own has that in the same column, as the next child
 //! after the author's name is built, and then they go behind it instead.
 //!
-//! The bar of a message only this device has goes into the same column, last.
+//! The bar of a message only this device has goes into the same column, last,
+//! and its link into the row with Discord's "Dismiss message", which the
+//! builder adds last.
 
 use std::{
    cell::Cell,
@@ -37,6 +39,9 @@ type NodeNewFn = unsafe extern "C" fn() -> *mut c_void;
 type ChildNodeFn = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void;
 type TextColorFn = unsafe extern "C" fn(*mut c_void, u32) -> *mut c_void;
 type PushTextFn = unsafe extern "C" fn(*mut c_void, *const SmolStr) -> *mut c_void;
+
+/// GPUI's `Display::Flex`.
+const FLEX: u8 = 1;
 
 struct Fns {
    new:        NodeNewFn,
@@ -108,13 +113,15 @@ thread_local! {
    /// The first node made since this was cleared, which in the body builder is
    /// the body's column.
    static FIRST: Cell<Option<*mut c_void>> = const { Cell::new(None) };
-   /// The message whose body last got its bar.
-   static BARRED: Cell<u64> = const { Cell::new(0) };
+   /// The last child the builder gave that column.
+   static LAST: Cell<Option<*mut c_void>> = const { Cell::new(None) };
+   /// The message whose body last got its bar and its link.
+   static EXTENDED: Cell<u64> = const { Cell::new(0) };
 }
 
-/// Whether the body just built for `message` has its bar in it.
-pub fn barred(message: u64) -> bool {
-   BARRED.replace(0) == message
+/// Whether the body just built for `message` has its bar and link in it.
+pub fn extended(message: u64) -> bool {
+   EXTENDED.replace(0) == message
 }
 
 #[derive(Clone, Copy)]
@@ -206,7 +213,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
 }
 
 /// Runs the body builder `build` for `message_id`, with its earlier versions
-/// and its bar going into the body's column.
+/// its bar and its link going into the body's column.
 ///
 /// # Safety
 ///
@@ -219,23 +226,70 @@ pub unsafe fn building(
    if message_id == 0 || config.is_null() || !installed() {
       return build();
    }
-   let Some(done) = phoenix_runtime::local::progress(message_id) else {
+   let done = phoenix_runtime::local::progress(message_id);
+   let action = phoenix_runtime::local::action(message_id);
+   if done.is_none() && action.is_none() {
       // SAFETY: forwarded from the caller.
       return unsafe { with_versions(message_id, config, build) };
-   };
+   }
    FIRST.set(None);
+   LAST.set(None);
    // SAFETY: forwarded from the caller.
    let body = unsafe { with_versions(message_id, config, build) };
    // Only a builder that hands back the column takes another child.
    let (Some(fns), Some(column)) = (FNS.get(), FIRST.take().filter(|first| *first == body)) else {
       return body;
    };
-   let Some(bar) = bar(fns, done) else {
-      return body;
+   EXTENDED.set(message_id);
+   if let (Some(label), Some(row)) = (action, LAST.take())
+      && let Some(link) = link(fns, message_id, &label)
+   {
+      // SAFETY: two live handles, the second with no parent yet. The column
+      // holds the row, which is changed in place.
+      let _ = unsafe { (fns.child_node)(row, link) };
+   }
+   let Some(bar) = done.and_then(|done| bar(fns, done)) else {
+      return column;
    };
-   BARRED.set(message_id);
    // SAFETY: two live handles, the second with no parent yet.
    unsafe { (fns.child_node)(column, bar) }
+}
+
+/// ` • label` as Discord writes "Dismiss message", with presses on the label
+/// going to the plugin that showed `message`.
+fn link(fns: &Fns, message: u64, label: &str) -> Option<*mut c_void> {
+   use crate::gpui::zoomed;
+   let colors = crate::markup::palette();
+   // SAFETY: Discord's own `node_new`, which takes nothing.
+   let new = || Some(unsafe { (fns.new)() }).filter(|node| !node.is_null());
+   let part = |text: &str, color: [f32; 4]| {
+      let node = new()?;
+      style(fns, node, |s| {
+         s.length(s.at.font_size, zoomed(12.0));
+         s.length(s.at.line_height, zoomed(16.0));
+         s.hsla(s.at.text_color, color);
+      });
+      let text = SmolStr::borrowed(kept(text));
+      // SAFETY: a live handle, and a `SmolStr` that owns nothing.
+      Some(unsafe { (fns.push)(node, &raw const text) }).filter(|node| !node.is_null())
+   };
+   let row = new()?;
+   style(fns, row, |s| {
+      s.set(s.at.display, FLEX);
+      s.length(s.at.margin[3], zoomed(4.0));
+   });
+   let dot = part("•", colors.muted)?;
+   let name = part(label, colors.link)?;
+   style(fns, name, |s| {
+      s.length(s.at.margin[3], zoomed(4.0));
+      s.set(s.at.mouse_cursor, crate::gpui::CURSOR_POINTING_HAND);
+      if let Some(fill) = crate::double_click::action_fill(message) {
+         s.solid_background(fill);
+      }
+   });
+   // SAFETY: live handles, each child with no parent yet.
+   Some(unsafe { (fns.child_node)((fns.child_node)(row, dot), name) })
+      .filter(|row| !row.is_null())
 }
 
 /// A bar filled `done` of the way, 0 to 1.
@@ -331,6 +385,9 @@ unsafe extern "C" fn child_node_detour(node: *mut c_void, child: *mut c_void) ->
    let Some(fns) = FNS.get() else {
       return node;
    };
+   if FIRST.get() == Some(node) {
+      LAST.set(Some(child));
+   }
    // SAFETY: forwards `child_node`'s own arguments.
    let node = unsafe { (fns.child_node)(node, child) };
    let Some(placed) = PLACED
@@ -369,8 +426,7 @@ fn versions(fns: &Fns, edits: &[String], color: u32) -> Option<*mut c_void> {
 }
 
 fn lines(fns: &Fns, edits: &[String], color: u32) -> *mut c_void {
-   // GPUI's `Display::Flex` and `AlignItems::Baseline`.
-   const FLEX: u8 = 1;
+   // GPUI's `AlignItems::Baseline`.
    const BASELINE: u8 = 5;
    let edited = crate::settings::translated(
       "MESSAGE_EDITED",

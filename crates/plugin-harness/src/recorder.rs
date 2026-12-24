@@ -985,10 +985,15 @@ impl Platform for Recorder {
       ));
    }
 
-   fn progress_changed(&self, id: u64) {
+   fn extras_changed(&self, id: u64) {
       let done = phoenix_runtime::local::progress(id);
-      record(format!("progress {done:?}"));
-      self.with(|state| state.bars.push(done));
+      let action = phoenix_runtime::local::action(id);
+      record(format!("extras {done:?} {action:?}"));
+      self.with(|state| {
+         if state.bars.last() != Some(&done) {
+            state.bars.push(done);
+         }
+      });
    }
 
    fn update_button(&self, id: u64, button: &ButtonSpec) {

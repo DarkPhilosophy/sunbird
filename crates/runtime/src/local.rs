@@ -3,6 +3,7 @@
 use std::{
    collections::BTreeMap,
    sync::{
+      Arc,
       Mutex,
       MutexGuard,
       PoisonError,
@@ -31,8 +32,15 @@ static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 /// How far the bars under messages shown here are, 0 to 1, by message id.
 static PROGRESS: Mutex<BTreeMap<u64, f32>> = Mutex::new(BTreeMap::new());
 
+/// The links under messages shown here, by message id.
+static ACTIONS: Mutex<BTreeMap<u64, Arc<str>>> = Mutex::new(BTreeMap::new());
+
 fn bars() -> MutexGuard<'static, BTreeMap<u64, f32>> {
    PROGRESS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn actions() -> MutexGuard<'static, BTreeMap<u64, Arc<str>>> {
+   ACTIONS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// How far the bar under message `id` is, 0 to 1, when it has one.
@@ -41,10 +49,34 @@ pub fn progress(id: u64) -> Option<f32> {
    bars().get(&id).copied()
 }
 
-/// Whether any message shown here has a bar.
+/// The label of the link under message `id`, when it has one. A press on it is
+/// a click on what decorator `id` drew.
 #[must_use]
-pub fn any_progress() -> bool {
-   !bars().is_empty()
+pub fn action(id: u64) -> Option<Arc<str>> {
+   made_up(id).then(|| actions().get(&id).cloned())?
+}
+
+/// Whether any message shown here has a bar or a link.
+#[must_use]
+pub fn any_extras() -> bool {
+   !bars().is_empty() || !actions().is_empty()
+}
+
+/// Puts the link `label` under message `id`, or takes it off.
+pub(crate) fn set_action(id: u64, label: Option<&str>) {
+   let label = label
+      .map(str::trim)
+      .filter(|label| !label.is_empty())
+      .map(Arc::<str>::from);
+   let before = label.clone().map_or_else(
+      || actions().remove(&id),
+      |label| actions().insert(id, label),
+   );
+   if before != label
+      && let Some(platform) = crate::platform()
+   {
+      platform.extras_changed(id);
+   }
 }
 
 /// Puts a bar filled `done` of the way under message `id`, or takes it off.
@@ -56,7 +88,7 @@ pub(crate) fn set_progress(id: u64, done: Option<f32>) {
    if before != done
       && let Some(platform) = crate::platform()
    {
-      platform.progress_changed(id);
+      platform.extras_changed(id);
    }
 }
 

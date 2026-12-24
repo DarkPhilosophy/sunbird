@@ -607,6 +607,9 @@ pub fn edited_clicked(message: u64) {
 #[must_use]
 pub fn clicked(message: &str, decorator: Option<u64>) -> bool {
    let (owner, spot) = match decorator {
+      // The link under a message shown here, which the check below keeps for
+      // the plugin that showed it.
+      Some(id) if crate::local::action(id).is_some() => (None, ui::ClickSpot::Decoration),
       Some(id) => {
          let Some(owner) = crate::wasm::decorations::owner(id) else {
             return false;

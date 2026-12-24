@@ -726,7 +726,9 @@ impl Templates {
                .filter_map(|contribution| {
                   let rendered = match outcome(contribution)? {
                      Outcome::Text(Some(rendered)) => rendered,
-                     Outcome::Progress(done) => return Some(bar(done)),
+                     Outcome::Extras(done, label) => {
+                        return self.extras(contribution, place, done, label.as_deref());
+                     },
                      _ => return None,
                   };
                   // A tint alone draws no line.
@@ -975,6 +977,43 @@ impl Templates {
          Some(icon) => icon,
          None => DEFAULT_ICON,
       }
+   }
+
+   /// The bar and the link of a message only this device has, one under the
+   /// other.
+   fn extras(
+      &self,
+      contribution: &Contribution,
+      place: &Place,
+      done: Option<f32>,
+      label: Option<&str>,
+   ) -> Option<Draft> {
+      let link = label.map(|label| {
+         let mut link = text(&self.accessory_props(), &Rendered {
+            text:      label.to_owned(),
+            color:     Some(super::wasm::ACTIVE),
+            tint:      None,
+            icons:     Vec::new(),
+            icon_tint: None,
+         });
+         link.set(prop!("hitSlop"), Some(Value::F64(12.0)));
+         link.set(Prop::MARGIN, Some(Value::Rect([0.0, 6.0, 0.0, 2.0])));
+         tabs::pressable(link, Handler::Press {
+            contribution: contribution.id,
+            place:        place.clone(),
+            dismiss:      false,
+         })
+      });
+      let kids = done.map(bar).into_iter().chain(link).collect::<Vec<_>>();
+      (!kids.is_empty()).then(|| {
+         Draft {
+            kind: ViewKind::View,
+            props: vec![(prop!("direction"), Value::Str("column".to_owned()))],
+            kids,
+            press: None,
+            src: None,
+         }
+      })
    }
 
    /// The colors of Phoenix's first profile page.

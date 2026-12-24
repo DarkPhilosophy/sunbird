@@ -176,17 +176,18 @@ scenario!(tells_in_the_chat_what_failed_and_tries_again, |app| {
    assert!(
       told
          .content()
-         .contains("**Upload failed, nothing was sent.**")
+         .contains("failed, nothing was sent.**")
    );
    assert!(told.content().contains("Blocked file type."));
    assert_eq!(app.bars().last(), Some(&None));
    assert!(app.requests().is_empty());
 
-   // Another message's click stays Discord's.
-   assert!(!app.click(&Message::new(900).saying("hi"), HeldKeys::default()));
-   taking(app, LINK);
+   // Clicks stay Discord's, but for the "Retry" beside its "Dismiss message".
    let id = told.id();
-   assert!(app.click(&Message::new(id), HeldKeys::default()));
+   assert!(!app.click(&Message::new(900).saying("hi"), HeldKeys::default()));
+   assert!(!app.click(&Message::new(id), HeldKeys::default()));
+   taking(app, LINK);
+   assert!(app.click_on(&Message::new(id), HeldKeys::default(), Some(id)));
 
    assert_eq!(app.toasts(), [SENT]);
    assert_eq!(app.requests().len(), 1);

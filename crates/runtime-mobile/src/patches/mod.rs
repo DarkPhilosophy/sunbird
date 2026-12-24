@@ -185,8 +185,8 @@ pub struct Rendered {
 #[derive(Clone)]
 pub enum Outcome {
    Text(Option<Rendered>),
-   /// A bar filled this much of the way, 0 to 1.
-   Progress(f32),
+   /// A bar filled this much of the way, 0 to 1, and a link's label.
+   Extras(Option<f32>, Option<Arc<str>>),
    Shown(bool),
    /// A profile tab's page.
    Page(Vec<Block>),

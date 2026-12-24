@@ -122,6 +122,7 @@ impl Job {
       }
       if let Some(message) = message.as_ref() {
          message.show_progress(self.done());
+         message.show_action(self.has_failed().then_some("Retry"));
       }
       self.told.replace(text);
    }
@@ -153,8 +154,7 @@ impl Job {
       let host = host.name();
       if let Some(why) = self.failed.borrow().as_ref() {
          return format!(
-            "\u{26A0}\u{FE0F} **Upload failed, nothing was sent.** {why}\nClick this message to \
-             try `{name}` again"
+            "\u{26A0}\u{FE0F} **Upload of `{name}` failed, nothing was sent.**\n{why}"
          );
       }
       let sent = self.sent();

@@ -58,6 +58,7 @@ use sunbird::plugin::{
       Button,
       ButtonStyle,
       Choice as Row,
+      ClickSpot,
       Component,
       MenuAction,
       MenuTarget,
@@ -65,6 +66,7 @@ use sunbird::plugin::{
       Node,
       add_attach_action,
       add_message_click,
+      clicked_on,
       copy,
       current_place,
       insert_composer,
@@ -248,7 +250,7 @@ thread_local! {
    static COMMAND: RefCell<Option<Command>> = const { RefCell::new(None) };
    static BUTTON: RefCell<Option<(Node, Mounted)>> = const { RefCell::new(None) };
    static ROW: RefCell<Option<Action>> = const { RefCell::new(None) };
-   /// Hears clicks on messages while one of them tells of a failed upload.
+   /// Hears presses on "Retry" while there are uploads.
    static CLICKS: RefCell<Option<Mounted>> = const { RefCell::new(None) };
    static ASKED: RefCell<VecDeque<Asked>> = const { RefCell::new(VecDeque::new()) };
    /// Uploads under way and those that failed, oldest first.
@@ -334,9 +336,10 @@ async fn pick(place: Place, host: Option<Host>) {
    run(job).await;
 }
 
-/// Uploads `job`'s file and delivers its link. One that fails stays, for a
-/// click on its message.
+/// Uploads `job`'s file and delivers its link. One that fails stays, for the
+/// "Retry" under its message.
 async fn run(job: Rc<Job>) {
+   hear_clicks();
    job.begins();
    if !TICKING.replace(true) {
       defer(Task::Tick.into(), 0);
@@ -361,17 +364,16 @@ async fn run(job: Rc<Job>) {
                jobs.remove(oldest);
             }
          });
-         // A message takes clicks only when they are asked for as it is drawn.
-         hear_clicks();
          job.tell();
       },
    }
    hear_clicks();
 }
 
-/// Asks for clicks on messages only while one can try an upload again.
+/// Asks for clicks on messages only while one has or may get a "Retry", which
+/// takes them only when they are asked for as it is drawn.
 fn hear_clicks() {
-   let wanted = JOBS.with_borrow(|jobs| jobs.iter().any(|job| job.has_failed()));
+   let wanted = JOBS.with_borrow(|jobs| !jobs.is_empty());
    CLICKS.with_borrow_mut(|clicks| {
       if !wanted {
          *clicks = None;
@@ -576,7 +578,8 @@ impl Plugin for FileUpload {
    }
 
    fn message_clicked(_tag: Task, message: &ClickedMessage) -> bool {
-      let Some(id) = message.id() else {
+      // The rest of the message is Discord's, with its "Dismiss message".
+      let Some(id) = message.id().filter(|_| clicked_on() == ClickSpot::Decoration) else {
          return false;
       };
       let failed = JOBS.with_borrow(|jobs| {

@@ -2266,7 +2266,7 @@ impl Platform for Desktop {
       redecorate(decorator.decoration, id);
    }
 
-   fn progress_changed(&self, _id: u64) {
+   fn extras_changed(&self, _id: u64) {
       accessories::redraw();
    }
 }

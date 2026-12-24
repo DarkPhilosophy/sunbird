@@ -14,6 +14,10 @@ interface messages {
       /// Draws a progress bar under it, filled `done` of the way from 0 to 1, or takes the bar off
       /// with none. Say how far it is in the text too, for where a client can't draw one.
       show-progress: func(done: option<f32>);
+      /// Shows `label` as a link after Discord's own "Dismiss message" under it, or takes it off
+      /// with none. A press asks `click-handler.message-clicked`, where `clicked-on` tells
+      /// `decoration`, so ask for those with `add-message-click` first.
+      show-action: func(label: option<string>);
    }
 
    /// Dropping it gives the picker back to Discord.

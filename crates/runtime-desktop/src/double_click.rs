@@ -200,6 +200,14 @@ pub fn wasm_clicks() -> bool {
    WASM_CLICKS.load(Ordering::Acquire)
 }
 
+/// The fill that has a press on the link under `message`, one only this device
+/// has, reach its plugin. It finds nothing until the quad hook is in.
+pub fn action_fill(message: u64) -> Option<[f32; 4]> {
+   HEADER_DRAWN
+      .try_with(|icons| icons.borrow_mut().fill(message, message))
+      .ok()
+}
+
 /// The fill that has a press on the icon wasm decorator `owner` drew in the
 /// header of `message` reach its plugin, while one listens.
 pub fn header_icon_fill(message: u64, owner: Option<u64>) -> Option<[f32; 4]> {

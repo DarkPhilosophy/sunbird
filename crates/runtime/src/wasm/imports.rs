@@ -1312,6 +1312,7 @@ impl Drop for LocalMessage {
    fn drop(&mut self) {
       if let Ok(id) = self.id.parse() {
          crate::local::set_progress(id, None);
+         crate::local::set_action(id, None);
       }
       let _ = crate::local::delete_for(&self.channel, &self.id, Some(self.target));
    }
@@ -1459,14 +1460,13 @@ impl messages::HostLocalMessage for Guest {
    }
 
    fn show_progress(&mut self, message: Resource<LocalMessage>, done: Option<f32>) {
-      let id = self
-         .table
-         .get(&message)
-         .ok()
-         .and_then(|message| message.id.parse().ok());
-      if let Some(id) = id {
-         crate::local::set_progress(id, done);
-      }
+      let id = self.id(Resource::new_borrow(message.rep()));
+      crate::local::set_progress(id, done);
+   }
+
+   fn show_action(&mut self, message: Resource<LocalMessage>, label: Option<String>) {
+      let id = self.id(Resource::new_borrow(message.rep()));
+      crate::local::set_action(id, label.as_deref());
    }
 
    fn drop(&mut self, message: Resource<LocalMessage>) -> wasmtime::Result<()> {

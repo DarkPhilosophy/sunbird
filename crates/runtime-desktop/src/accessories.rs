@@ -1083,13 +1083,20 @@ fn decorate(sret: *mut RawAnyElement, message_id: u64, render: RenderContext) {
 }
 
 fn add_accessories(sret: *mut RawAnyElement, message_id: u64, render: RenderContext) {
-   let progress = phoenix_runtime::local::progress(message_id)
-      .filter(|_| !crate::edits::barred(message_id));
+   // Where the body has them in it, they are drawn already.
+   let (progress, action) = if crate::edits::extended(message_id) {
+      (None, None)
+   } else {
+      (
+         phoenix_runtime::local::progress(message_id),
+         phoenix_runtime::local::action(message_id),
+      )
+   };
    let items = active()
       .then(|| lookup_cached(message_id, render))
       .flatten()
       .unwrap_or_default();
-   if items.is_empty() && progress.is_none() {
+   if items.is_empty() && progress.is_none() && action.is_none() {
       return;
    }
 
@@ -1118,6 +1125,16 @@ fn add_accessories(sret: *mut RawAnyElement, message_id: u64, render: RenderCont
             owner:  item.owner,
          }
       })
+      .chain(action.map(|label| {
+         let accent = crate::mana_theme::sunbird_palette().accent;
+         gpui::Line {
+            text:   label.to_string(),
+            color:  Some(accent.to_rgba_u32() >> 8 | 0xFF00_0000),
+            markup: None,
+            pieces: Vec::new(),
+            owner:  Some(message_id),
+         }
+      }))
       .collect::<Vec<_>>();
    if lines.is_empty()
       && header.is_empty()
