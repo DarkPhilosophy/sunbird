@@ -705,7 +705,8 @@ fn add_contribution<'js>(
       | Target::ChannelActionTop
       | Target::ServerAction
       | Target::GifPicker
-      | Target::Status => (label.is_some(), "label and onPress"),
+      | Target::Status
+      | Target::Attach => (label.is_some(), "label and onPress"),
       Target::Content
       | Target::Timestamp
       | Target::Mark
@@ -718,7 +719,12 @@ fn add_contribution<'js>(
    };
    let missing_press = matches!(
       target,
-      Target::Header | Target::Composer | Target::Action | Target::GifPicker | Target::Status
+      Target::Header
+         | Target::Composer
+         | Target::Action
+         | Target::GifPicker
+         | Target::Status
+         | Target::Attach
    ) && press.is_none();
    if !needs.0 || missing_press {
       return Err(Exception::throw_type(
