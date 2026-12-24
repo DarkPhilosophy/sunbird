@@ -45,6 +45,7 @@ use crate::patches::{
       MenuItem,
       show,
    },
+   patches,
    remove,
    retarget,
    targets::Target,
@@ -431,6 +432,11 @@ pub fn render(contribution: ContributionId, id: &str) -> Option<Outcome> {
       return None;
    };
    let is_markup = markup().contains(&decorator);
+   // Only lines under a message's text draw icons ahead of text. Elsewhere the
+   // text stands for them.
+   let icons_drawn = patches().contributions.iter().any(|known| {
+      known.id == contribution && known.target == Target::Content
+   });
    let Ok(id) = id.parse() else {
       return Some(Outcome::Text(None));
    };
@@ -442,7 +448,13 @@ pub fn render(contribution: ContributionId, id: &str) -> Option<Outcome> {
          text:  if is_markup {
             plain_markup(&rendered.text(), id)
          } else {
-            rendered.text()
+            // A piece whose icon is drawn leaves its text out.
+            rendered
+               .pieces
+               .iter()
+               .filter(|piece| !icons_drawn || piece.icons.iter().all(|icon| icon.uri.is_none()))
+               .map(|piece| piece.text.as_str())
+               .collect()
          },
          color: rendered.color().map(i64::from),
          tint:  rendered.tint.map(i64::from),

@@ -718,10 +718,15 @@ impl Templates {
                      return None;
                   };
                   // A tint alone draws no line.
-                  if rendered.text.is_empty() {
+                  if rendered.text.is_empty()
+                     && (rendered.icons.is_empty() || target != Target::Content)
+                  {
                      return None;
                   }
                   let mut node = text(&self.accessory_props(), &rendered);
+                  if target == Target::Content {
+                     node = with_icons(node, &rendered);
+                  }
                   if target == Target::Content {
                      node.set(Prop::MARGIN, Some(Value::Rect([0.0, 2.0, 0.0, 0.0])));
                   }
@@ -1096,6 +1101,27 @@ fn decoration(rendered: &Rendered, text: bool) -> Option<Draft> {
       })
       .collect();
    Some(row)
+}
+
+/// `line` after the icons of `rendered`, which take its color unless they have
+/// their own.
+fn with_icons(mut line: Draft, rendered: &Rendered) -> Draft {
+   let Some(mut row) = mark(rendered) else {
+      return line;
+   };
+   if rendered.icon_tint.is_none()
+      && let Some(color) = get_prop(&line.props, Prop::COLOR).cloned()
+   {
+      for icon in &mut row.kids {
+         icon.set(Prop::TINT, Some(color.clone()));
+      }
+   }
+   if !rendered.text.is_empty() {
+      line.set(prop!("shrink"), Some(Value::Bool(true)));
+      row.set(prop!("gap"), Some(Value::F64(4.0)));
+      row.kids.push(line);
+   }
+   row
 }
 
 /// Where a message's mark goes for the anchor `id`: after its timestamp, or

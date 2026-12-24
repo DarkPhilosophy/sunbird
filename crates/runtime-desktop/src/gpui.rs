@@ -2325,13 +2325,17 @@ pub struct Line {
    pub text:   String,
    pub color:  Option<u32>,
    pub markup: Option<Arc<crate::markup::Prepared>>,
+   /// Drawn side by side in place of `text` when there are any.
+   pub pieces: Vec<Piece>,
    /// The decorator that drew it, told of a click on it.
    pub owner:  Option<u64>,
 }
 
 /// Wraps a rendered message row `RawAnyElement` in place with native GPUI
 /// accessory lines underneath, its `marks` beside its text and an optional
-/// tinted left accent bar.
+/// tinted left accent bar. `raised` puts the lines where the message's text
+/// would be.
+#[expect(clippy::too_many_arguments, reason = "what one row draws")]
 pub fn wrap_with_accessories(
    sret: *mut RawAnyElement,
    header: &[Piece],
@@ -2340,6 +2344,7 @@ pub fn wrap_with_accessories(
    lines: &[Line],
    tint: Option<u32>,
    row: Option<u32>,
+   raised: bool,
 ) -> bool {
    let muted = crate::mana_theme::color_to_hsla(
       crate::mana_theme::sunbird_palette().text_muted,
@@ -2399,6 +2404,9 @@ pub fn wrap_with_accessories(
          s.length(right, gpui_rems(1.0));
          s.length(bottom, gpui_rems(0.25));
          s.length(left, gpui_rems(4.5));
+         if raised {
+            s.length(s.at.margin[0], zoomed(-22.0));
+         }
       });
       if !under.is_empty() {
          acc_box = b.push_div(acc_box, inline_row(&b, &under, 12.0));
@@ -2407,9 +2415,14 @@ pub fn wrap_with_accessories(
          text,
          color,
          markup,
+         pieces,
          owner,
       } in lines
       {
+         if !pieces.is_empty() {
+            acc_box = b.push_decoration(acc_box, inline_row(&b, pieces, 12.0), *owner);
+            continue;
+         }
          if let Some(markup) = markup {
             let drawn = markup::draw(&b, markup, message, color.map(argb_to_hsla));
             acc_box = b.push_decoration(acc_box, drawn, *owner);
@@ -2554,7 +2567,7 @@ fn accessory_muted() -> [f32; 4] {
 
 /// One piece of an inline accessory: SVG icons when it has them and the build
 /// can draw them, else its text.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Piece {
    pub text:  String,
    pub color: Option<u32>,
