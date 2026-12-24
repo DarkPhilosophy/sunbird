@@ -1045,6 +1045,11 @@ impl Platform for Desktop {
       Ok(stream_source::sources())
    }
 
+   #[cfg(all(windows, x86_desktop))]
+   fn cursor_screen(&self) -> Option<String> {
+      stream_source::cursor_screen()
+   }
+
    fn front_account(&self) -> FrontAccount {
       // Discord's own record of the account switched to last, a file it
       // writes on every switch. Asking a client instead runs Discord's
