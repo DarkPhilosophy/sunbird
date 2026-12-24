@@ -24,6 +24,7 @@ mod js;
 #[cfg(any(target_os = "android", target_os = "ios"))] mod located;
 mod patches;
 mod picker;
+#[cfg(target_os = "android")] mod secrets;
 mod settings;
 mod socket;
 #[cfg(target_os = "android")] mod staff;
@@ -43,6 +44,8 @@ use std::{
 };
 
 use phoenix_hook::image::Image;
+#[cfg(target_os = "android")]
+use phoenix_runtime::SecretError;
 #[cfg(target_os = "android")]
 use phoenix_runtime::update::{
    LoaderUpdates,
@@ -142,6 +145,21 @@ impl Platform for Mobile {
 
    fn authorize(&self, request: &Authorization) -> Result<String, DiscordError> {
       discord::authorize(request)
+   }
+
+   #[cfg(target_os = "android")]
+   fn secret(&self, plugin: &str, name: &str) -> Result<Option<String>, SecretError> {
+      secrets::get(plugin, name).map_err(SecretError::Failed)
+   }
+
+   #[cfg(target_os = "android")]
+   fn set_secret(
+      &self,
+      plugin: &str,
+      name: &str,
+      value: Option<&str>,
+   ) -> Result<(), SecretError> {
+      secrets::set(plugin, name, value).map_err(SecretError::Failed)
    }
 
    fn init(&self, ctx: &Ctx<'_>) -> rquickjs::Result<()> {

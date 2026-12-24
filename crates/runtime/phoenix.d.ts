@@ -968,6 +968,22 @@ declare namespace Phoenix {
     keys(): string[];
   }
 
+  /// Small values the system keeps encrypted under the user's login, unlike `storage`, a plain
+  /// file: Android's Keystore, the keychain on macOS, and on Linux the keyring, through
+  /// `secret-tool` from libsecret. Elsewhere, and without a keyring or `secret-tool`, every call
+  /// rejects, so a first `get` tells whether secrets work. A plugin reaches only its own, but
+  /// other programs the user runs can ask a desktop's store for them too. A call waits while the
+  /// system asks the user to unlock the store, and rejects when they don't.
+  ///
+  /// `name` is up to 64 letters, digits, `-` and `_`.
+  interface Secrets {
+    /// The value kept as `name`, or null.
+    get(name: string): Promise<string | null>;
+    /// Keeps 1 to 1024 bytes of text, in place of what was kept as `name`.
+    set(name: string, value: string): Promise<void>;
+    delete(name: string): Promise<void>;
+  }
+
   interface SpecBase {
     title: string;
     description?: string;
@@ -1088,6 +1104,8 @@ declare namespace Phoenix {
     readonly commands: Commands;
     readonly log: Log;
     readonly storage: Storage;
+    /// Small values in the system's own secret store.
+    readonly secrets: Secrets;
     readonly settings: Settings;
     /// Read-only SQL over Phoenix's own cache (`files/store/<account>/cache.sqlite`), at most
     /// 10000 rows. Arguments bind to `?` as text. Present with `gateway`.

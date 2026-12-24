@@ -5,6 +5,7 @@ pub mod http;
 mod intercept;
 mod lockdown;
 pub mod messages;
+mod secrets;
 mod settings;
 mod source_error;
 mod storage;
@@ -95,6 +96,7 @@ use crate::{
       },
       lockdown::lockdown,
       messages::messages_object,
+      secrets::secrets_object,
       settings::{
          Definition,
          settings_object,
@@ -1156,6 +1158,7 @@ fn api<'js>(
    )?;
    api.set("log", log_object(ctx, plugin)?)?;
    api.set("storage", storage(ctx, plugin)?)?;
+   api.set("secrets", secrets_object(ctx, plugin)?)?;
    api.set("settings", settings_object(ctx, plugin)?)?;
    let name = plugin.to_owned();
    api.set(

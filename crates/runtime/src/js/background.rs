@@ -36,6 +36,7 @@ use crate::{
       saw,
    },
    permissions::Links,
+   platform::SecretError,
    store,
 };
 
@@ -77,7 +78,13 @@ impl Engine {
                   .map(Ok)
             },
             Settlement::Json(Ok(Some(json))) => ctx.json_parse(json).map(Ok),
-            Settlement::Json(Ok(None)) => Ok(Ok(Value::new_null(ctx.clone()))),
+            Settlement::Json(Ok(None)) | Settlement::Secret(Ok(None)) => {
+               Ok(Ok(Value::new_null(ctx.clone())))
+            },
+            Settlement::Secret(Ok(Some(text))) => {
+               rquickjs::String::from_str(ctx.clone(), &text).map(|text| Ok(text.into_value()))
+            },
+            Settlement::Secret(Err(err)) => Ok(Err(err.to_string())),
             Settlement::Fetch(Err(err)) => Ok(Err(err.to_string())),
             Settlement::Unit(Ok(())) => Ok(Ok(Value::new_undefined(ctx.clone()))),
             Settlement::Discord(Err(err))
@@ -111,6 +118,8 @@ pub enum Settlement {
    Int(Result<i32, String>),
    Rows(Result<store::Rows, store::StoreError>),
    Json(Result<Option<String>, store::StoreError>),
+   /// `null` for a secret that isn't kept.
+   Secret(Result<Option<String>, SecretError>),
 }
 
 /// Runs `work` on its own thread and returns a promise it settles.

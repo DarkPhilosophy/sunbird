@@ -42,7 +42,7 @@ use crate::permissions::Permissions;
 
 pub mod account;
 pub mod arguments;
-mod atomic_file;
+pub mod atomic_file;
 pub mod capabilities;
 pub mod codecs;
 pub mod console;
@@ -130,6 +130,7 @@ pub use platform::{
    RoleColorPlace,
    RowAlign,
    RowLook,
+   SecretError,
    SelectEntry,
    Share,
    ShareSource,
