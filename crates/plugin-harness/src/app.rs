@@ -895,9 +895,10 @@ struct ReceivedFile {
 const IS_SPOILER: u64 = 1 << 3;
 
 impl Received {
+   /// Its id, 0 when it came without one.
    #[must_use]
-   pub fn id(&self) -> &str {
-      &self.id
+   pub fn id(&self) -> u64 {
+      self.id.parse().unwrap_or_default()
    }
 
    /// The display name its author shows under, where they set one.

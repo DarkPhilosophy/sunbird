@@ -175,7 +175,7 @@ scenario!(tells_in_the_chat_what_failed_and_tries_again, |app| {
    // Another message's click stays Discord's.
    assert!(!app.click(&Message::new(900).saying("hi"), HeldKeys::default()));
    taking(app, LINK);
-   let id = told.id().parse().expect("a message id");
+   let id = told.id();
    assert!(app.click(&Message::new(id), HeldKeys::default()));
 
    assert_eq!(app.toasts(), [SENT]);
