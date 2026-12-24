@@ -59,7 +59,7 @@ use crate::patches::{
 };
 
 /// Discord's blurple, for a button that is on.
-const ACTIVE: i64 = 0xFF58_65F2;
+pub const ACTIVE: i64 = 0xFF58_65F2;
 
 /// What a contribution stands in for, by the wasm host's id for it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -72,6 +72,8 @@ enum Owned {
    Attach(u64),
    Button(u64),
    Tab(u64),
+   /// The bars under messages only this device has.
+   Progress,
 }
 
 static CONTRIBUTIONS: LazyLock<Mutex<HashMap<Owned, ContributionId>>> =
@@ -264,6 +266,29 @@ pub fn redecorate(decorator: &WasmDecorator, item: Option<u64>) {
    }
 }
 
+/// Draws the bar under message `message` as far as it is now.
+pub fn progress_changed(message: u64) {
+   let known = contributions().get(&Owned::Progress).copied();
+   match known {
+      Some(_) if !phoenix_runtime::local::any_progress() => take_down(Owned::Progress),
+      Some(id) => update(id, Some(Place::Message(message.to_string()))),
+      None if phoenix_runtime::local::any_progress() => {
+         stand_in(Owned::Progress, Contribution {
+            id:          ContributionId::next(),
+            plugin:      String::new(),
+            target:      Target::Content,
+            label:       String::new(),
+            icon:        None,
+            tint:        None,
+            danger:      false,
+            priority:    i32::MAX,
+            conditional: false,
+         });
+      },
+      None => {},
+   }
+}
+
 pub fn tab_added(tab: &WasmTab) {
    stand_in(Owned::Tab(tab.id), Contribution {
       id:          ContributionId::next(),
@@ -439,8 +464,13 @@ pub fn choose(
 /// What the wasm decorator behind `contribution` draws for item `id`, or
 /// `None` when a wasm decorator does not own it.
 pub fn render(contribution: ContributionId, id: &str) -> Option<Outcome> {
-   let Some(Owned::Decorator(decorator)) = owner(contribution) else {
-      return None;
+   let decorator = match owner(contribution)? {
+      Owned::Decorator(decorator) => decorator,
+      Owned::Progress => {
+         let done = id.parse().ok().and_then(phoenix_runtime::local::progress);
+         return Some(done.map_or(Outcome::Text(None), Outcome::Progress));
+      },
+      _ => return None,
    };
    let is_markup = markup().contains(&decorator);
    let Ok(id) = id.parse() else {
@@ -480,7 +510,7 @@ pub fn visible(contribution: ContributionId, on: Option<Subject>) -> Option<Outc
       Owned::Action(action) => (action, on),
       Owned::Status(action) => (action, Subject::status()),
       Owned::Attach(action) => (action, Subject::attach()),
-      Owned::Decorator(_) | Owned::Button(_) | Owned::Tab(_) => return None,
+      Owned::Decorator(_) | Owned::Button(_) | Owned::Tab(_) | Owned::Progress => return None,
    };
    let shown = on.map_or(Some(false), |on| on.asked(action));
    Some(shown.map_or(Outcome::Busy, Outcome::Shown))
@@ -501,7 +531,7 @@ pub fn press(contribution: ContributionId, on: Option<Subject>) -> bool {
          // The tap was on the mark, so Discord has no use for one nobody took.
          let _ = phoenix_runtime::wasm_message_click(&message, Some(decorator));
       },
-      Some(Owned::Tab(_)) | None => return false,
+      Some(Owned::Tab(_) | Owned::Progress) | None => return false,
    }
    true
 }

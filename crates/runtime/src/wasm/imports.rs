@@ -1310,6 +1310,9 @@ pub struct LocalMessage {
 
 impl Drop for LocalMessage {
    fn drop(&mut self) {
+      if let Ok(id) = self.id.parse() {
+         crate::local::set_progress(id, None);
+      }
       let _ = crate::local::delete_for(&self.channel, &self.id, Some(self.target));
    }
 }
@@ -1452,6 +1455,17 @@ impl messages::HostLocalMessage for Guest {
    fn update(&mut self, message: Resource<LocalMessage>, text: String) {
       if let Ok(message) = self.table.get(&message) {
          crate::local::rewrite(&message.channel, &message.id, &text, message.target);
+      }
+   }
+
+   fn show_progress(&mut self, message: Resource<LocalMessage>, done: Option<f32>) {
+      let id = self
+         .table
+         .get(&message)
+         .ok()
+         .and_then(|message| message.id.parse().ok());
+      if let Some(id) = id {
+         crate::local::set_progress(id, done);
       }
    }
 

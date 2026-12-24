@@ -76,6 +76,10 @@ scenario!(sends_the_link_of_a_file_it_uploads_in_parts, |app| {
    assert_eq!(app.toasts(), [SENT]);
    assert_eq!(app.copied(), [LINK]);
    assert_eq!(app.requests(), [message(channel, HIDDEN)]);
+   let bars = app.bars();
+   assert_eq!(bars.first(), Some(&Some(0.0)));
+   assert!(bars.contains(&Some(1.0)));
+   assert_eq!(bars.last(), Some(&None));
    let requests = app.raw_requests();
    let [start, first, second, third, finish, _] = &requests[..] else {
       panic!("not an upload and a message: {:?}", sent(app));
@@ -88,7 +92,12 @@ scenario!(sends_the_link_of_a_file_it_uploads_in_parts, |app| {
    );
    assert_eq!(
       body(start),
-      json!({"name": "photo.png", "type": "", "size": 10, "burnMode": "Burn after 24 hours"})
+      json!({
+         "name": "photo.png",
+         "type": "image/png",
+         "size": 10,
+         "burnMode": "Burn after 24 hours",
+      })
    );
    let parts = [first, second, third].map(|part| (part.url.clone(), part.body.clone()));
    assert_eq!(parts, [
@@ -170,6 +179,7 @@ scenario!(tells_in_the_chat_what_failed_and_tries_again, |app| {
          .contains("**Upload failed, nothing was sent.**")
    );
    assert!(told.content().contains("Blocked file type."));
+   assert_eq!(app.bars().last(), Some(&None));
    assert!(app.requests().is_empty());
 
    // Another message's click stays Discord's.

@@ -1899,6 +1899,10 @@ pub trait Platform: Sync {
    /// Forgets what `decorator` drew for item `id`, or for every item, and
    /// asks it again.
    fn redecorate(&self, _decorator: &WasmDecorator, _id: Option<u64>) {}
+
+   /// Draws the bar [`crate::local::progress`] tells of under message `id`
+   /// anew.
+   fn progress_changed(&self, _id: u64) {}
 }
 
 #[cfg(test)]

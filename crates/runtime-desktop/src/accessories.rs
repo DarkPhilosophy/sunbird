@@ -1083,13 +1083,15 @@ fn decorate(sret: *mut RawAnyElement, message_id: u64, render: RenderContext) {
 }
 
 fn add_accessories(sret: *mut RawAnyElement, message_id: u64, render: RenderContext) {
-   if !active() {
+   let progress = phoenix_runtime::local::progress(message_id)
+      .filter(|_| !crate::edits::barred(message_id));
+   let items = active()
+      .then(|| lookup_cached(message_id, render))
+      .flatten()
+      .unwrap_or_default();
+   if items.is_empty() && progress.is_none() {
       return;
    }
-
-   let Some(items) = lookup_cached(message_id, render) else {
-      return;
-   };
 
    let tint = items.iter().rev().find_map(|item| item.tint);
    let row = items.iter().rev().find_map(|item| item.row);
@@ -1117,13 +1119,21 @@ fn add_accessories(sret: *mut RawAnyElement, message_id: u64, render: RenderCont
          }
       })
       .collect::<Vec<_>>();
-   if lines.is_empty() && header.is_empty() && marks.is_empty() && tint.is_none() && row.is_none() {
+   if lines.is_empty()
+      && header.is_empty()
+      && marks.is_empty()
+      && tint.is_none()
+      && row.is_none()
+      && progress.is_none()
+   {
       return;
    }
 
    let _ = std::panic::catch_unwind(|| {
       gpui::with_app(render.app, || {
-         gpui::wrap_with_accessories(sret, &header, &marks, message_id, &lines, tint, row);
+         gpui::wrap_with_accessories(
+            sret, &header, &marks, message_id, &lines, progress, tint, row,
+         );
       });
    });
 }

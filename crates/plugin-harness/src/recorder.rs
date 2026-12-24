@@ -129,6 +129,8 @@ struct State {
    /// The channels the plugins opened the voice message recorder in.
    voice:    Vec<u64>,
    copied:   Vec<String>,
+   /// How far each bar under a local message got, none as it goes.
+   bars:     Vec<Option<f32>>,
    /// Text the plugins typed into the message box, oldest first.
    composed: Vec<String>,
    /// What the user typed into the open channel's message box and has not sent.
@@ -317,6 +319,7 @@ impl Recorder {
             opened:   Vec::new(),
             voice:    Vec::new(),
             copied:   Vec::new(),
+            bars:     Vec::new(),
             composed: Vec::new(),
             draft:    String::new(),
             banners:  Vec::new(),
@@ -532,6 +535,10 @@ impl Recorder {
 
    pub fn opened(&self) -> Vec<String> {
       self.with(|state| state.opened.clone())
+   }
+
+   pub fn bars(&self) -> Vec<Option<f32>> {
+      self.with(|state| state.bars.clone())
    }
 
    pub fn copied(&self) -> Vec<String> {
@@ -976,6 +983,12 @@ impl Platform for Recorder {
          "redecorate {} {:?} priority={} {id:?}",
          decorator.plugin, decorator.decoration, decorator.priority
       ));
+   }
+
+   fn progress_changed(&self, id: u64) {
+      let done = phoenix_runtime::local::progress(id);
+      record(format!("progress {done:?}"));
+      self.with(|state| state.bars.push(done));
    }
 
    fn update_button(&self, id: u64, button: &ButtonSpec) {

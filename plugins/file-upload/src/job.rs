@@ -20,7 +20,6 @@ use crate::{
 
 /// What the messages about uploads show as.
 const AUTHOR: &str = "File Upload";
-const BAR: u64 = 12;
 /// How long an upload runs before it tells the time left, which jumps at first.
 const SETTLE_MS: u64 = 2000;
 
@@ -121,7 +120,32 @@ impl Job {
          Some(message) => message.update(&text),
          None => *message = show_local(self.place, &text, AUTHOR),
       }
+      if let Some(message) = message.as_ref() {
+         message.show_progress(self.done());
+      }
       self.told.replace(text);
+   }
+
+   /// How many bytes went out, once some could have.
+   fn sent(&self) -> Option<u64> {
+      let from = self.from.get()?;
+      Some((from + self.file.sent()).min(self.size))
+   }
+
+   /// How far the bar is, 0 to 1, or none once it failed.
+   #[expect(
+      clippy::cast_precision_loss,
+      clippy::cast_possible_truncation,
+      reason = "a share of a bar"
+   )]
+   fn done(&self) -> Option<f32> {
+      if self.has_failed() {
+         return None;
+      }
+      if self.finishing.get() {
+         return Some(1.0);
+      }
+      Some((self.sent().unwrap_or(0) as f64 / self.size.max(1) as f64) as f32)
    }
 
    fn text(&self) -> String {
@@ -133,12 +157,8 @@ impl Job {
              try `{name}` again"
          );
       }
-      let sent = self
-         .from
-         .get()
-         .map(|from| (from + self.file.sent()).min(self.size));
+      let sent = self.sent();
       let done = sent.unwrap_or(0) * 100 / self.size.max(1);
-      let bar = bar(done);
       let stage = match sent {
          None => "Starting".to_owned(),
          _ if self.finishing.get() || done == 100 => {
@@ -153,15 +173,8 @@ impl Job {
             format!("{done}% \u{B7} {} of {}{left}", size(sent), size(self.size))
          },
       };
-      format!("Uploading `{name}` to {host}\n`{bar}` {stage}")
+      format!("Uploading `{name}` to {host}\n{stage}")
    }
-}
-
-fn bar(percent: u64) -> String {
-   let full = percent.min(100) * BAR / 100;
-   (0..BAR)
-      .map(|at| if at < full { '\u{2588}' } else { '\u{2591}' })
-      .collect()
 }
 
 /// How long `left` bytes take after `sent` took `elapsed` ms.

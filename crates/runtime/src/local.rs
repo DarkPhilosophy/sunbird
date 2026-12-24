@@ -1,9 +1,15 @@
 //! Messages shown only on this device, fed to Phoenix's own message handlers.
 
 use std::{
-   sync::atomic::{
-      AtomicU64,
-      Ordering,
+   collections::BTreeMap,
+   sync::{
+      Mutex,
+      MutexGuard,
+      PoisonError,
+      atomic::{
+         AtomicU64,
+         Ordering,
+      },
    },
    time::{
       SystemTime,
@@ -21,6 +27,38 @@ const EPHEMERAL: u32 = 1 << 6;
 /// Fills the snowflake's low 22 bits, so messages added in one millisecond
 /// get distinct ids.
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// How far the bars under messages shown here are, 0 to 1, by message id.
+static PROGRESS: Mutex<BTreeMap<u64, f32>> = Mutex::new(BTreeMap::new());
+
+fn bars() -> MutexGuard<'static, BTreeMap<u64, f32>> {
+   PROGRESS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// How far the bar under message `id` is, 0 to 1, when it has one.
+#[must_use]
+pub fn progress(id: u64) -> Option<f32> {
+   bars().get(&id).copied()
+}
+
+/// Whether any message shown here has a bar.
+#[must_use]
+pub fn any_progress() -> bool {
+   !bars().is_empty()
+}
+
+/// Puts a bar filled `done` of the way under message `id`, or takes it off.
+pub(crate) fn set_progress(id: u64, done: Option<f32>) {
+   let done = done
+      .filter(|done| !done.is_nan())
+      .map(|done| done.clamp(0.0, 1.0));
+   let before = done.map_or_else(|| bars().remove(&id), |done| bars().insert(id, done));
+   if before != done
+      && let Some(platform) = crate::platform()
+   {
+      platform.progress_changed(id);
+   }
+}
 
 #[derive(Serialize)]
 struct Author<'a> {

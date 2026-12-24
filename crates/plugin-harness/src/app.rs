@@ -2153,6 +2153,13 @@ impl App {
       RECORDER.opened()
    }
 
+   /// How far the bars under the plugin's own messages got, oldest first, with
+   /// none where one was taken off.
+   #[must_use]
+   pub fn bars(&self) -> Vec<Option<f32>> {
+      RECORDER.bars()
+   }
+
    /// What the plugin put on the clipboard, oldest first.
    #[must_use]
    pub fn copied(&self) -> Vec<String> {

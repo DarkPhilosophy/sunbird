@@ -637,4 +637,8 @@ impl Platform for Mobile {
    fn redecorate(&self, decorator: &WasmDecorator, id: Option<u64>) {
       patches::wasm::redecorate(decorator, id);
    }
+
+   fn progress_changed(&self, id: u64) {
+      patches::wasm::progress_changed(id);
+   }
 }

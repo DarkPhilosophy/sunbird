@@ -724,8 +724,10 @@ impl Templates {
             contributions
                .iter()
                .filter_map(|contribution| {
-                  let Some(Outcome::Text(Some(rendered))) = outcome(contribution) else {
-                     return None;
+                  let rendered = match outcome(contribution)? {
+                     Outcome::Text(Some(rendered)) => rendered,
+                     Outcome::Progress(done) => return Some(bar(done)),
+                     _ => return None,
                   };
                   // A tint alone draws no line.
                   if rendered.text.is_empty() {
@@ -1166,6 +1168,45 @@ fn decoration(rendered: &Rendered, text: bool) -> Option<Draft> {
       })
       .collect();
    Some(row)
+}
+
+/// A bar filled `done` of the way, 0 to 1.
+fn bar(done: f32) -> Draft {
+   const HEIGHT: f64 = 6.0;
+   const TRACK: i64 = 0x4D80_848E;
+   let part = |share: f64, color: Option<i64>| {
+      let mut part = Draft {
+         kind:  ViewKind::View,
+         props: vec![
+            (prop!("flex"), Value::F64(share)),
+            (Prop::HEIGHT, Value::F64(HEIGHT)),
+         ],
+         kids:  Vec::new(),
+         press: None,
+         src:   None,
+      };
+      if let Some(color) = color {
+         part.set(prop!("background"), Some(Value::I64(color)));
+         part.set(Prop::RADIUS, Some(Value::F64(HEIGHT / 2.0)));
+      }
+      part
+   };
+   let done = f64::from(done);
+   Draft {
+      kind:  ViewKind::View,
+      props: vec![
+         (prop!("direction"), Value::Str("row".to_owned())),
+         (prop!("width"), Value::Str("fill".to_owned())),
+         (Prop::HEIGHT, Value::F64(HEIGHT)),
+         (Prop::RADIUS, Value::F64(HEIGHT / 2.0)),
+         (prop!("clip"), Value::Bool(true)),
+         (prop!("background"), Value::I64(TRACK)),
+         (Prop::MARGIN, Value::Rect([0.0, 6.0, 0.0, 2.0])),
+      ],
+      kids:  vec![part(done, Some(super::wasm::ACTIVE)), part(1.0 - done, None)],
+      press: None,
+      src:   None,
+   }
 }
 
 /// Where a message's mark goes for the anchor `id`: after its timestamp, or

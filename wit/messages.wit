@@ -11,6 +11,9 @@ interface messages {
       id: func() -> snowflake;
       /// Shows `text` in place of what it says.
       update: func(text: string);
+      /// Draws a progress bar under it, filled `done` of the way from 0 to 1, or takes the bar off
+      /// with none. Say how far it is in the text too, for where a client can't draw one.
+      show-progress: func(done: option<f32>);
    }
 
    /// Dropping it gives the picker back to Discord.

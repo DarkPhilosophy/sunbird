@@ -3,6 +3,8 @@
 //! versions go into that node as it is made, ahead of the content. A message
 //! with a header of its own has that in the same column, as the next child
 //! after the author's name is built, and then they go behind it instead.
+//!
+//! The bar of a message only this device has goes into the same column, last.
 
 use std::{
    cell::Cell,
@@ -103,6 +105,16 @@ thread_local! {
    static PENDING: Cell<Option<(u64, u32)>> = const { Cell::new(None) };
    /// Where the versions of that message went, until its header is added.
    static PLACED: Cell<Option<Placed>> = const { Cell::new(None) };
+   /// The first node made since this was cleared, which in the body builder is
+   /// the body's column.
+   static FIRST: Cell<Option<*mut c_void>> = const { Cell::new(None) };
+   /// The message whose body last got its bar.
+   static BARRED: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Whether the body just built for `message` has its bar in it.
+pub fn barred(message: u64) -> bool {
+   BARRED.replace(0) == message
 }
 
 #[derive(Clone, Copy)]
@@ -194,17 +206,86 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
 }
 
 /// Runs the body builder `build` for `message_id`, with its earlier versions
-/// going into the body's column.
+/// and its bar going into the body's column.
 ///
 /// # Safety
 ///
-/// `config` is the body builder's live config.
-pub unsafe fn building<R>(message_id: u64, config: *mut c_void, build: impl FnOnce() -> R) -> R {
-   if message_id == 0
-      || config.is_null()
-      || !installed()
-      || !phoenix_runtime::wasm_decorates(Decoration::MessageEdits)
-   {
+/// `config` is the body builder's live config, and `build` calls the builder.
+pub unsafe fn building(
+   message_id: u64,
+   config: *mut c_void,
+   build: impl FnOnce() -> *mut c_void,
+) -> *mut c_void {
+   if message_id == 0 || config.is_null() || !installed() {
+      return build();
+   }
+   let Some(done) = phoenix_runtime::local::progress(message_id) else {
+      // SAFETY: forwarded from the caller.
+      return unsafe { with_versions(message_id, config, build) };
+   };
+   FIRST.set(None);
+   // SAFETY: forwarded from the caller.
+   let body = unsafe { with_versions(message_id, config, build) };
+   // Only a builder that hands back the column takes another child.
+   let (Some(fns), Some(column)) = (FNS.get(), FIRST.take().filter(|first| *first == body)) else {
+      return body;
+   };
+   let Some(bar) = bar(fns, done) else {
+      return body;
+   };
+   BARRED.set(message_id);
+   // SAFETY: two live handles, the second with no parent yet.
+   unsafe { (fns.child_node)(column, bar) }
+}
+
+/// A bar filled `done` of the way, 0 to 1.
+fn bar(fns: &Fns, done: f32) -> Option<*mut c_void> {
+   use crate::{
+      gpui::{
+         W_FULL,
+         fraction,
+         zoomed,
+      },
+      mana_theme::color_to_hsla,
+   };
+   const HEIGHT: f32 = 6.0;
+   let palette = crate::mana_theme::sunbird_palette();
+   let part = |width: u64, color: [f32; 4]| {
+      // SAFETY: Discord's own `node_new`, which takes nothing.
+      let node = unsafe { (fns.new)() };
+      if node.is_null() {
+         return None;
+      }
+      style(fns, node, |s| {
+         s.length(s.at.size[0], width);
+         s.length(s.at.size[1], zoomed(HEIGHT));
+         s.lengths(&s.at.corner_radii, zoomed(HEIGHT / 2.0));
+         s.solid_background(color);
+      });
+      Some(node)
+   };
+   let track = part(W_FULL, color_to_hsla(palette.border, Some(0.35)))?;
+   style(fns, track, |s| {
+      s.length(s.at.max_size[0], zoomed(crate::gpui::PROGRESS_WIDTH));
+      s.length(s.at.margin[0], zoomed(6.0));
+      s.length(s.at.margin[2], zoomed(4.0));
+   });
+   let filled = part(fraction(done), color_to_hsla(palette.accent, None))?;
+   // SAFETY: two live handles, the second with no parent yet.
+   Some(unsafe { (fns.child_node)(track, filled) })
+}
+
+/// Runs `build` with the message's earlier versions going into the column.
+///
+/// # Safety
+///
+/// As [`building`].
+unsafe fn with_versions(
+   message_id: u64,
+   config: *mut c_void,
+   build: impl FnOnce() -> *mut c_void,
+) -> *mut c_void {
+   if !phoenix_runtime::wasm_decorates(Decoration::MessageEdits) {
       return build();
    }
    // SAFETY: the caller's live config.
@@ -219,6 +300,9 @@ pub unsafe fn building<R>(message_id: u64, config: *mut c_void, build: impl FnOn
 unsafe extern "C" fn node_new_detour() -> *mut c_void {
    // SAFETY: Discord's own `node_new`, which takes nothing.
    let node = unsafe { (NODE_NEW.wait())() };
+   if FIRST.get().is_none() {
+      FIRST.set(Some(node));
+   }
    let (Some(fns), Some((message_id, color))) = (FNS.get(), PENDING.take()) else {
       return node;
    };

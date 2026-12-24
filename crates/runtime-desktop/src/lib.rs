@@ -2265,6 +2265,10 @@ impl Platform for Desktop {
    fn redecorate(&self, decorator: &WasmDecorator, id: Option<u64>) {
       redecorate(decorator.decoration, id);
    }
+
+   fn progress_changed(&self, _id: u64) {
+      accessories::redraw();
+   }
 }
 
 /// Forgets what was drawn at `decoration` for `id`, or for every item.
