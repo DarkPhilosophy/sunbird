@@ -210,6 +210,10 @@ enum Replacing {
 }
 
 thread_local! {
+   #[allow(
+      clippy::missing_const_for_thread_local,
+      reason = "fires on Android only, where the initializer is already const"
+   )]
    static REPLACING: Cell<Option<Replacing>> = const { Cell::new(None) };
 }
 
