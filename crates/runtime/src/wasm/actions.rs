@@ -603,15 +603,29 @@ pub fn edited_clicked(message: u64) {
    }
 }
 
+/// Which plugin put the link under each message shown here, by message id.
+static LINKS: Mutex<Vec<(u64, Weak<Session>)>> = Mutex::new(Vec::new());
+
+/// Has presses on the link under `message` go to `session`, or to nobody.
+pub(crate) fn own_link(message: u64, session: Option<Weak<Session>>) {
+   let mut links = lock(&LINKS);
+   links.retain(|(held, _)| *held != message);
+   links.extend(session.map(|session| (message, session)));
+}
+
+fn link_owner(message: u64) -> Option<Weak<Session>> {
+   lock(&LINKS)
+      .iter()
+      .find(|(held, _)| *held == message)
+      .map(|(_, session)| session.clone())
+}
+
 /// A stale decoration must never turn into a click on the message beneath it.
 #[must_use]
 pub fn clicked(message: &str, decorator: Option<u64>) -> bool {
    let (owner, spot) = match decorator {
-      // The link under a message shown here, which the check below keeps for
-      // the plugin that showed it.
-      Some(id) if crate::local::action(id).is_some() => (None, ui::ClickSpot::Decoration),
       Some(id) => {
-         let Some(owner) = crate::wasm::decorations::owner(id) else {
+         let Some(owner) = link_owner(id).or_else(|| crate::wasm::decorations::owner(id)) else {
             return false;
          };
          (Some(owner), ui::ClickSpot::Decoration)

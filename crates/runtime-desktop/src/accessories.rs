@@ -1131,7 +1131,6 @@ fn add_accessories(sret: *mut RawAnyElement, message_id: u64, render: RenderCont
             text:   label.to_string(),
             color:  Some(accent.to_rgba_u32() >> 8 | 0xFF00_0000),
             markup: None,
-            pieces: Vec::new(),
             owner:  Some(message_id),
          }
       }))

@@ -1313,6 +1313,7 @@ impl Drop for LocalMessage {
       if let Ok(id) = self.id.parse() {
          crate::local::set_progress(id, None);
          crate::local::set_action(id, None);
+         actions::own_link(id, None);
       }
       let _ = crate::local::delete_for(&self.channel, &self.id, Some(self.target));
    }
@@ -1466,6 +1467,7 @@ impl messages::HostLocalMessage for Guest {
 
    fn show_action(&mut self, message: Resource<LocalMessage>, label: Option<String>) {
       let id = self.id(Resource::new_borrow(message.rep()));
+      actions::own_link(id, label.is_some().then(|| self.session.clone()));
       crate::local::set_action(id, label.as_deref());
    }
 

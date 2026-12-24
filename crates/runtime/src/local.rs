@@ -53,7 +53,7 @@ pub fn progress(id: u64) -> Option<f32> {
 /// a click on what decorator `id` drew.
 #[must_use]
 pub fn action(id: u64) -> Option<Arc<str>> {
-   made_up(id).then(|| actions().get(&id).cloned())?
+   actions().get(&id).cloned()
 }
 
 /// Whether any message shown here has a bar or a link.
