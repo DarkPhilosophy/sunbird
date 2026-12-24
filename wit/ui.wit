@@ -339,8 +339,8 @@ interface ui {
    }
 
    /// One run of a decoration. `icons` show where the client draws icons (member, author and
-   /// channel decorations, server tooltips, `message-content`), and `text` elsewhere. Phones draw
-   /// the icons ahead of the text at `message-content`.
+   /// channel decorations, server tooltips, `message-content`), and `text` elsewhere. At
+   /// `message-content` Android draws the icons ahead of the text, and iOS the text alone.
    record piece {
       text: string,
       color: option<argb>,
