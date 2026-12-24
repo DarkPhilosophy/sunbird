@@ -224,8 +224,6 @@ pub struct Guest {
    hold:     imports::HoldAsk,
    /// While `message-clicked` runs: where the click landed.
    clicked:  bindings::sunbird::plugin::ui::ClickSpot,
-   /// Which files the user picked, and for which call.
-   picked:   picked_file::Calls,
 }
 
 /// A plugin's state that outlives its store across restarts.
@@ -915,11 +913,8 @@ impl Host {
          refused:  None,
          hold:     imports::HoldAsk::Closed,
          clicked:  bindings::sunbird::plugin::ui::ClickSpot::Message,
-         picked:   picked_file::Calls::default(),
       };
-      let calls = guest.picked.clone();
       let mut store = session::store(&self.engine, guest);
-      store.task_group_hook(calls);
       session::arm(&mut store, INSTANTIATE_BUDGET);
       self.clock.enter();
       let instance = futures::executor::block_on(pre.instantiate_async(&mut store))

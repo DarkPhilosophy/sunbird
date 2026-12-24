@@ -1037,6 +1037,15 @@ pub enum MenuTarget {
    Attach,
 }
 
+/// A file the user chose.
+pub enum FilePick {
+   Path(PathBuf),
+   /// One that has no path here, as on phones.
+   Bytes { name: String, bytes: Vec<u8> },
+   /// One that can't be read, and why.
+   Unread(String),
+}
+
 /// Which side of one of Discord's own menu rows a plugin's row goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuSide {
@@ -1264,17 +1273,27 @@ pub trait Platform: Sync {
    /// Sends `request` through the platform's own HTTP stack.
    fn send(&self, request: &Request) -> Result<Response, FetchError>;
 
-   /// Like [`Self::send`], with `len` bytes read from `body` while they go out
-   /// in place of `request.body`.
+   /// Like [`Self::send`], with `len` bytes read from `body` in place of
+   /// `request.body`, while they go out where the platform can.
    fn upload(
       &self,
       request: &Request,
-      _body: &mut dyn Read,
+      body: &mut (dyn Read + Send),
       _len: u64,
    ) -> Result<Response, FetchError> {
-      Err(FetchError::Platform {
-         url:     request.url.clone(),
-         message: "uploads are desktop only".to_owned(),
+      let mut bytes = Vec::new();
+      body.read_to_end(&mut bytes).map_err(|err| {
+         FetchError::Platform {
+            url:     request.url.clone(),
+            message: format!("reading the body: {err}"),
+         }
+      })?;
+      self.send(&Request {
+         url:              request.url.clone(),
+         method:           request.method.clone(),
+         headers:          request.headers.clone(),
+         body:             Some(bytes),
+         follow_redirects: request.follow_redirects,
       })
    }
 
@@ -1724,9 +1743,9 @@ pub trait Platform: Sync {
       Err(UiRefusal::NotOnThisPlatform)
    }
 
-   /// Native dialog called `title` for one existing file. Blocks until the user
-   /// chooses it or cancels.
-   fn open_path(&self, _title: &str) -> Result<Option<PathBuf>, UiRefusal> {
+   /// Native dialog called `title`, or the phone's picker, for one existing
+   /// file. Blocks until the user chooses it or cancels.
+   fn open_file(&self, _title: &str) -> Result<Option<FilePick>, UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
    }
 

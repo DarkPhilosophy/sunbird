@@ -12,6 +12,7 @@ use std::{
       Display,
       Formatter,
    },
+   fs,
    io::Read,
    path::{
       Path,
@@ -35,6 +36,7 @@ use phoenix_runtime::{
    CommandRefusal,
    DmListLayoutSpec,
    Face,
+   FilePick,
    Gesture,
    HeldKeys,
    Here,
@@ -678,7 +680,7 @@ impl Platform for Recorder {
    fn upload(
       &self,
       request: &Request,
-      body: &mut dyn Read,
+      body: &mut (dyn Read + Send),
       _len: u64,
    ) -> Result<Response, FetchError> {
       let mut bytes = vec![0; 1];
@@ -1300,13 +1302,27 @@ impl Platform for Recorder {
       self.asked("show_folder".to_owned(), Host::desktop_ui)
    }
 
-   fn open_path(&self, title: &str) -> Result<Option<PathBuf>, UiRefusal> {
-      self.asked(format!("open_path {title}"), Host::desktop_ui)?;
-      Ok(self.with(|state| {
+   fn open_file(&self, title: &str) -> Result<Option<FilePick>, UiRefusal> {
+      record(format!("open_file {title}"));
+      let (path, desktop) = self.with(|state| {
          if let Some(user) = state.picking.take() {
             state.front = user;
          }
-         state.files.pop_front()
+         (state.files.pop_front(), state.host.desktop())
+      });
+      Ok(path.map(|path| {
+         if desktop {
+            return FilePick::Path(path);
+         }
+         let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+         fs::read(&path).map_or_else(
+            |err| FilePick::Unread(err.to_string()),
+            |bytes| FilePick::Bytes { name, bytes },
+         )
       }))
    }
 

@@ -1440,6 +1440,21 @@ fn preview_body(channel: &str, mut text: String) -> Option<String> {
 }
 
 impl messages::HostLocalMessage for Guest {
+   fn id(&mut self, message: Resource<LocalMessage>) -> u64 {
+      self
+         .table
+         .get(&message)
+         .ok()
+         .and_then(|message| message.id.parse().ok())
+         .unwrap_or_default()
+   }
+
+   fn update(&mut self, message: Resource<LocalMessage>, text: String) {
+      if let Ok(message) = self.table.get(&message) {
+         crate::local::rewrite(&message.channel, &message.id, &text, message.target);
+      }
+   }
+
    fn drop(&mut self, message: Resource<LocalMessage>) -> wasmtime::Result<()> {
       self.table.delete(message)?;
       Ok(())

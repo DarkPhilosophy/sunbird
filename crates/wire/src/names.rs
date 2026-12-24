@@ -112,6 +112,9 @@ pub enum Field {
    Handle,
    Handles,
    Name,
+   Mime,
+   Size,
+   MaxBytes,
    Denied,
    Delay,
    Dark,
@@ -127,7 +130,7 @@ pub enum Field {
 }
 
 impl Field {
-   pub const ALL: [Self; 27] = [
+   pub const ALL: [Self; 30] = [
       Self::Id,
       Self::Error,
       Self::Method,
@@ -143,6 +146,9 @@ impl Field {
       Self::Handle,
       Self::Handles,
       Self::Name,
+      Self::Mime,
+      Self::Size,
+      Self::MaxBytes,
       Self::Denied,
       Self::Delay,
       Self::Dark,
@@ -175,6 +181,9 @@ impl Field {
          Self::Handle => "handle",
          Self::Handles => "handles",
          Self::Name => "name",
+         Self::Mime => "mime",
+         Self::Size => "size",
+         Self::MaxBytes => "maxBytes",
          Self::Denied => "denied",
          Self::Delay => "delay",
          Self::Dark => "dark",

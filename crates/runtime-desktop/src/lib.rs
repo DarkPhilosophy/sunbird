@@ -194,6 +194,7 @@ use phoenix_runtime::{
    Look,
    LookError,
    MenuTarget,
+   FilePick,
    MenuSide,
    MountSlot,
    Notice,
@@ -981,7 +982,7 @@ impl Platform for Desktop {
    fn upload(
       &self,
       request: &Request,
-      body: &mut dyn Read,
+      body: &mut (dyn Read + Send),
       len: u64,
    ) -> Result<Response, FetchError> {
       fetch::upload(request, body, len)
@@ -1641,8 +1642,10 @@ impl Platform for Desktop {
       gpui_theme::show_dir(dir).map_err(|_| UiRefusal::Failed)
    }
 
-   fn open_path(&self, title: &str) -> Result<Option<PathBuf>, UiRefusal> {
-      phoenix_ui_desktop::open_path(title).map_err(|_| UiRefusal::Failed)
+   fn open_file(&self, title: &str) -> Result<Option<FilePick>, UiRefusal> {
+      phoenix_ui_desktop::open_path(title)
+         .map(|path| path.map(FilePick::Path))
+         .map_err(|_| UiRefusal::Failed)
    }
 
    fn save_path(&self, suggested: &str) -> Result<Option<PathBuf>, UiRefusal> {

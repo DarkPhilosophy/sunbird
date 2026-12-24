@@ -830,6 +830,8 @@ impl Draft {
 #[derive(Deserialize)]
 pub struct Received {
    #[serde(default)]
+   id:                String,
+   #[serde(default)]
    content:           String,
    #[serde(default)]
    mentions:          Vec<Mentioned>,
@@ -893,6 +895,11 @@ struct ReceivedFile {
 const IS_SPOILER: u64 = 1 << 3;
 
 impl Received {
+   #[must_use]
+   pub fn id(&self) -> &str {
+      &self.id
+   }
+
    /// The display name its author shows under, where they set one.
    #[must_use]
    pub fn author_name(&self) -> Option<&str> {
@@ -1789,6 +1796,11 @@ impl App {
    pub fn web(&self, url: &str, status: u16, body: &impl Serialize) {
       let body = serde_json::to_vec(body).expect("the answer is JSON");
       RECORDER.web(url, status, body, None);
+   }
+
+   /// [`App::web`] with a plain text `body`.
+   pub fn web_text(&self, url: &str, status: u16, body: &str) {
+      RECORDER.web(url, status, body.into(), None);
    }
 
    /// The URLs the plugin asked of sites other than Discord, oldest first.

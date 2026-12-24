@@ -63,6 +63,13 @@ struct Deleted<'a> {
    channel_id: &'a str,
 }
 
+#[derive(Serialize)]
+struct Changed<'a> {
+   id:         &'a str,
+   channel_id: &'a str,
+   content:    &'a str,
+}
+
 /// Who a local message shows as, and where.
 pub struct Options<'a> {
    pub author:   &'a str,
@@ -123,6 +130,26 @@ pub(crate) fn add_for(
    let json = serde_json::to_string(&message).expect("a local message serializes");
    gateway::enqueue_for(event, json, target);
    Some(id)
+}
+
+/// Changes the text of the message [`add_for`] gave `id` to.
+pub(crate) fn rewrite(
+   channel_id: &str,
+   id: &str,
+   content: &str,
+   target: gateway::Destination,
+) -> bool {
+   let Some(event) = gateway::event("MESSAGE_UPDATE") else {
+      return false;
+   };
+   let changed = Changed {
+      id,
+      channel_id,
+      content,
+   };
+   let json = serde_json::to_string(&changed).expect("a local message serializes");
+   gateway::enqueue_for(event, json, Some(target));
+   true
 }
 
 /// Feeds `message`, a JSON message object, to Phoenix as an edit.

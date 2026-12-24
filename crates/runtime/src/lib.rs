@@ -107,6 +107,7 @@ pub use platform::{
    Look,
    LookError,
    MenuEntry,
+   FilePick,
    MenuSide,
    MenuTarget,
    MessageFold,
