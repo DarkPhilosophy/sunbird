@@ -1399,6 +1399,12 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "message update parse",
+      families: DESKTOP,
+      run:      |ix| message::update_parse_of(ix).map(|found| format!("{found:x?}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "scroll handle",
       families: DESKTOP,
       run:      |ix| {

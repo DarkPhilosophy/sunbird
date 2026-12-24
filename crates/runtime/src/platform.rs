@@ -1742,6 +1742,12 @@ pub trait Platform: Sync {
       None
    }
 
+   /// Whether the client's parse of a message update is hooked to see to what
+   /// [`crate::gateway::replacing`] asks.
+   fn replaces_messages(&self) -> bool {
+      false
+   }
+
    /// Asks every visible window for a frame, for a native library drawing
    /// something that moves.
    fn request_frames(&self) {}
