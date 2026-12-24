@@ -18,6 +18,7 @@ wasmtime::component::bindgen!({
       "sunbird:plugin/appearance.look": crate::wasm::appearance::Look,
       "sunbird:plugin/commands.command": crate::wasm::commands::Command,
       "sunbird:plugin/commands.picked-file": crate::wasm::picked_file::PickedFile,
+      "sunbird:plugin/commands.refused-files": crate::wasm::refused_files::RefusedFiles,
       "sunbird:plugin/discord.interceptor": crate::wasm::imports::Interceptor,
       "sunbird:plugin/entities.attachment": crate::wasm::entities::Entity,
       "sunbird:plugin/entities.body": crate::wasm::entities::Body,

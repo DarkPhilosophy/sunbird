@@ -126,6 +126,8 @@ pub mod stream;
 #[cfg(desktop_locators)]
 pub mod stream_source;
 #[cfg(desktop_locators)]
+pub mod uploads;
+#[cfg(desktop_locators)]
 pub mod user_link;
 #[cfg(desktop_locators)]
 pub mod user_panel;
@@ -895,6 +897,18 @@ pub const LOCATORS: &[Locator] = &[
             hookable(ix, join)?;
          }
          Ok(format!("{found:x?}"))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "file uploads",
+      families: DESKTOP,
+      run:      |ix| {
+         on_profiles_target(ix, || {
+            let found = uploads::uploads(ix)?;
+            hookable(ix, found.stage)?;
+            Ok(format!("{found:x?}"))
+         })
       },
    },
    #[cfg(desktop_locators)]

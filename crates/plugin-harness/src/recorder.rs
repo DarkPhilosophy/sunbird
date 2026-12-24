@@ -1300,6 +1300,12 @@ impl Platform for Recorder {
       Ok(())
    }
 
+   fn refused_files(&self, on: bool) -> Result<(), UiRefusal> {
+      self.asked(format!("refused_files {on:?}"), Host::desktop_ui)?;
+      self.set("refused files".to_owned(), on);
+      Ok(())
+   }
+
    fn themes(&self) -> Result<Vec<ThemeInfo>, LookError> {
       self.asked("themes".to_owned(), Host::desktop_look)?;
       Ok(Vec::new())

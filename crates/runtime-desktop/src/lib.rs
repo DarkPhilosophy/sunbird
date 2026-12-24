@@ -140,6 +140,7 @@ mod timestamps;
 mod titlebar;
 mod toolbar;
 mod unread_badge;
+#[cfg(x86_desktop)] mod uploads;
 mod user_link;
 mod user_panel;
 mod user_settings;
@@ -666,6 +667,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("gif_paste", || gif_paste::install(&image, &ix));
    #[cfg(any(x86_desktop, arm64_desktop))]
    feature("voice_join", || voice_join::install(&image, &ix));
+   #[cfg(x86_desktop)]
+   feature("uploads", || uploads::install(&image, &ix));
    feature("stream", || stream::install(&image, &ix));
    #[cfg(all(windows, target_arch = "x86_64"))]
    feature("stream_source", || stream_source::install_sound(&image, &ix));
@@ -1551,6 +1554,15 @@ impl Platform for Desktop {
          let _ = on;
          Err(UiRefusal::NotOnThisPlatform)
       }
+   }
+
+   #[cfg(x86_desktop)]
+   fn refused_files(&self, on: bool) -> Result<(), UiRefusal> {
+      if on && !uploads::ready() {
+         return Err(UiRefusal::NotFoundInThisBuild);
+      }
+      uploads::set_active(on);
+      Ok(())
    }
 
    fn command_added(

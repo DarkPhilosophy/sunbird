@@ -1693,6 +1693,12 @@ pub trait Platform: Sync {
       Err(UiRefusal::NotOnThisPlatform)
    }
 
+   /// Turns asking about files Discord refuses on or off. On, the ones the
+   /// user adds to a message reach [`crate::wasm_take_refused_files`].
+   fn refused_files(&self, _on: bool) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
    /// Magnifies the media viewer's picture under the pointer while it is
    /// pressed, or stops. The zoom and size a press ends with reach
    /// [`crate::wasm_lens_changed`] with the id that came with its lens.

@@ -779,6 +779,22 @@ pub fn wasm_voice_join(channel: u64) -> bool {
    wasm::actions::voice_join(channel)
 }
 
+pub use wasm::refused_files::TakenFiles;
+
+/// Asks the wasm plugins hooked with `commands.on-refused-files` whether they
+/// take files of `sizes` that Discord refuses for being over `limit` bytes.
+///
+/// Blocks on each plugin in turn, and opens what `files` gives once one takes
+/// them. `None` leaves them to Discord, also when one can't be opened.
+#[must_use]
+pub fn wasm_take_refused_files(
+   sizes: &[u64],
+   limit: u64,
+   files: impl FnOnce() -> Option<Vec<FilePick>>,
+) -> Option<TakenFiles> {
+   wasm::refused_files::take(sizes, limit, files)
+}
+
 /// Sends a DM list header interaction event to the active layout owner plugin.
 pub fn wasm_dm_section(owner: Option<u64>, event: DmSectionEvent) {
    wasm::actions::dm_section(owner, event);

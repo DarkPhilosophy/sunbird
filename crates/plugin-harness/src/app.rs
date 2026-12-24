@@ -22,6 +22,7 @@ use phoenix_runtime::{
    Decoration,
    DmListLayoutSpec,
    DmSectionEvent,
+   FilePick,
    Gesture,
    HeldKeys,
    ImageLens,
@@ -1904,6 +1905,12 @@ impl App {
    ///
    /// When the file can't be written.
    pub fn pick_file(&self, name: &str, bytes: &[u8]) -> PathBuf {
+      let path = self.write_file(name, bytes);
+      RECORDER.pick_file(path.clone());
+      path
+   }
+
+   fn write_file(&self, name: &str, bytes: &[u8]) -> PathBuf {
       let stamp = SystemTime::now()
          .duration_since(UNIX_EPOCH)
          .unwrap_or_default()
@@ -1913,8 +1920,36 @@ impl App {
       fs::create_dir(folder)
          .and_then(|()| fs::write(&path, bytes))
          .expect("the file is written");
-      RECORDER.pick_file(path.clone());
       path
+   }
+
+   /// Has the user add `files`, names and what they hold, to a message in
+   /// `channel`, where the client refuses them for being over `limit` bytes.
+   ///
+   /// Returns whether the plugin took them, which keeps the client's own
+   /// dialog away.
+   ///
+   /// # Panics
+   ///
+   /// When a file can't be written.
+   #[must_use]
+   pub fn refuse_files(&self, channel: Channel, limit: u64, files: &[(&str, &[u8])]) -> bool {
+      let sizes = files
+         .iter()
+         .map(|(_, bytes)| bytes.len() as u64)
+         .collect::<Vec<_>>();
+      let taken = phoenix_runtime::wasm_take_refused_files(&sizes, limit, || {
+         let files = files
+            .iter()
+            .map(|(name, bytes)| FilePick::Path(self.write_file(name, bytes)));
+         Some(files.collect())
+      });
+      let Some(taken) = taken else {
+         return false;
+      };
+      taken.deliver(channel.0, None);
+      self.settle();
+      true
    }
 
    /// Switches accounts while the next file dialog is open.
