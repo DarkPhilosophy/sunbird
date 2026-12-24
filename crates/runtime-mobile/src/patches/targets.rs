@@ -718,10 +718,15 @@ impl Templates {
                      return None;
                   };
                   // A tint alone draws no line.
-                  if rendered.text.is_empty() && rendered.icons.is_empty() {
+                  if rendered.text.is_empty()
+                     && (rendered.icons.is_empty() || target != Target::Content)
+                  {
                      return None;
                   }
-                  let mut node = with_icons(text(&self.accessory_props(), &rendered), &rendered);
+                  let mut node = text(&self.accessory_props(), &rendered);
+                  if target == Target::Content {
+                     node = with_icons(node, &rendered);
+                  }
                   if target == Target::Content {
                      node.set(Prop::MARGIN, Some(Value::Rect([0.0, 2.0, 0.0, 0.0])));
                   }

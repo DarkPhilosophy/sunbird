@@ -432,9 +432,10 @@ pub fn render(contribution: ContributionId, id: &str) -> Option<Outcome> {
       return None;
    };
    let is_markup = markup().contains(&decorator);
-   // Lines on a message draw icons and text. A profile section only draws text.
+   // Only lines under a message's text draw icons ahead of text. Elsewhere the
+   // text stands for them.
    let icons_drawn = patches().contributions.iter().any(|known| {
-      known.id == contribution && matches!(known.target, Target::Content | Target::Timestamp)
+      known.id == contribution && known.target == Target::Content
    });
    let Ok(id) = id.parse() else {
       return Some(Outcome::Text(None));
