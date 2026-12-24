@@ -140,7 +140,7 @@ unsafe extern "C" fn name<const POLL: bool>(node: *mut c_void) -> *mut c_void {
       if let Some(rgb) = color
          && super::shows(row.place)
       {
-         return set(node, super::opaque(rgb));
+         return set(node, rgb);
       }
       node
    }

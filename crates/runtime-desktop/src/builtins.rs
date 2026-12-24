@@ -79,6 +79,8 @@ const WORD: usize = size_of::<usize>();
 type CollectFn = unsafe extern "C" fn(*mut u8, *mut usize) -> *mut u8;
 type ConvertFn = unsafe extern "C" fn(*mut u8, Word, *const u8, Word, Word) -> *mut u8;
 type LookupFn = unsafe extern "C" fn(*mut u8, Word, Word, *const u8, usize, Word, Word) -> *mut u8;
+type WideMatcherFn =
+   unsafe extern "C" fn(*mut u8, Word, Word, *const u8, usize, Word, Word, Word, Word) -> *mut u8;
 type SubmitFn = unsafe extern "C" fn(*mut u8, Word, u64, *const u8, usize, Word) -> *mut u8;
 type ExecuteFn =
    unsafe extern "C" fn(*mut u8, Word, Word, *const u8, usize, Word, *mut u8) -> *mut u8;
@@ -145,6 +147,7 @@ static IDS_FIT: AtomicU8 = AtomicU8::new(UNSURE);
 
 static COLLECT: OnceLock<CollectFn> = OnceLock::new();
 static MATCHER: OnceLock<LookupFn> = OnceLock::new();
+static WIDE_MATCHER: OnceLock<WideMatcherFn> = OnceLock::new();
 static BY_ID: OnceLock<LookupFn> = OnceLock::new();
 static SUBMIT: OnceLock<SubmitFn> = OnceLock::new();
 static EXECUTE: OnceLock<ExecuteFn> = OnceLock::new();
@@ -283,7 +286,48 @@ static SUGGESTED: Mutex<Option<Suggested>> = Mutex::new(None);
 static OFFERED: Mutex<Option<Offered>> = Mutex::new(None);
 type Offered = HashMap<(String, String, String), String>;
 const MOST_OFFERED: usize = 4096;
-type Suggested = HashMap<(String, String), (String, Vec<Suggestion>)>;
+type Suggested = HashMap<(String, String), Suggestions>;
+
+#[derive(Default)]
+struct Suggestions {
+   generation: u64,
+   query:      Option<String>,
+   values:     Vec<Suggestion>,
+}
+
+impl Suggestions {
+   /// Discord accepts a pick only while its label stays listed. Cancel any
+   /// outstanding query so its reply can't displace the chosen value.
+   fn request(&mut self, typed: &str, picked: Option<String>) -> Option<u64> {
+      if let Some(value) = picked {
+         self.generation = self.generation.wrapping_add(1);
+         self.query = None;
+         self.values.retain(|kept| kept.label != typed);
+         self.values.insert(0, Suggestion {
+            label: typed.to_owned(),
+            value,
+         });
+         self.values.truncate(MAX_CHOICES);
+         return None;
+      }
+      if self.query.as_deref() == Some(typed) {
+         return None;
+      }
+      self.generation = self.generation.wrapping_add(1);
+      self.query = Some(typed.to_owned());
+      Some(self.generation)
+   }
+
+   fn is_current(&self, generation: u64, typed: &str) -> bool {
+      self.generation == generation && self.query.as_deref() == Some(typed)
+   }
+
+   fn answer(&mut self, generation: u64, typed: &str, values: Vec<Suggestion>) {
+      if self.is_current(generation, typed) {
+         self.values = values;
+      }
+   }
+}
 
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    let located = crate::located::BUILTIN_TABLE.get(ix).and_then(|table| {
@@ -545,7 +589,11 @@ unsafe fn hook_runs(
    let hooked = unsafe {
       [
          hook!(image, code.collect => collect, &COLLECT),
-         hook!(image, code.matcher => matcher, &MATCHER),
+         if code.wide_matcher {
+            hook!(image, code.matcher => wide_matcher, &WIDE_MATCHER)
+         } else {
+            hook!(image, code.matcher => matcher, &MATCHER)
+         },
          hook!(image, code.by_id => by_id, &BY_ID),
          hook!(image, submit => submit_detour, &SUBMIT),
          hook!(image, run.execute => execute, &EXECUTE),
@@ -1137,7 +1185,7 @@ fn offers(command: &str, parameter: &Parameter) -> Vec<Choice> {
       .unwrap_or_else(PoisonError::into_inner)
       .as_ref()
       .and_then(|suggested| suggested.get(&key))
-      .map(|(_, values)| values.clone())
+      .map(|list| list.values.clone())
    else {
       return Vec::new();
    };
@@ -1267,61 +1315,45 @@ fn refresh(command: &str, parameter: &str, typed: String) {
       .cloned();
    let mut suggested = SUGGESTED.lock().unwrap_or_else(PoisonError::into_inner);
    let cached = suggested.get_or_insert_with(HashMap::new);
-   // A pick leaves its label as the text, and Discord only takes a value its
-   // choices still list, so the pick stays listed first.
-   if let Some(value) = picked {
-      let (_, values) = cached.entry(key).or_default();
-      values.retain(|kept| kept.label != typed);
-      values.insert(0, Suggestion {
-         label: typed,
-         value,
-      });
-      values.truncate(MAX_CHOICES);
+   let list = cached.entry(key.clone()).or_default();
+   let Some(generation) = list.request(&typed, picked) else {
       return;
-   }
-   if cached.get(&key).is_some_and(|(asked, _)| *asked == typed) {
-      return;
-   }
-   let values = cached
-      .get(&key)
-      .map_or_else(Vec::new, |(_, values)| values.clone());
-   cached.insert(key.clone(), (typed.clone(), values));
+   };
    drop(suggested);
    let channel = Some(SUBMITTED.get()).filter(|&channel| channel != 0);
    if let Some(asks) = ASKS.get_or_init(suggester) {
-      let _ = asks.send((key, typed, channel));
+      let _ = asks.send((key, generation, typed, channel));
    }
 }
 
-type Ask = ((String, String), String, Option<u64>);
+type Ask = ((String, String), u64, String, Option<u64>);
 static ASKS: OnceLock<Option<mpsc::Sender<Ask>>> = OnceLock::new();
 
 /// One thread asking plugins for suggestions off Discord's threads, skipping
 /// text typed over since it was queued.
 fn suggester() -> Option<mpsc::Sender<Ask>> {
    let (asks, queued) = mpsc::channel::<Ask>();
-   let asking = |key: &(String, String), typed: &str| {
+   let asking = |key: &(String, String), generation: u64, typed: &str| {
       SUGGESTED
          .lock()
          .unwrap_or_else(PoisonError::into_inner)
          .as_ref()
          .and_then(|suggested| suggested.get(key))
-         .is_some_and(|(asked, _)| asked == typed)
+         .is_some_and(|list| list.is_current(generation, typed))
    };
    std::thread::Builder::new()
       .name("sunbird-suggest".to_owned())
       .spawn(move || {
-         for (key, typed, channel) in queued {
-            if !asking(&key, &typed) {
+         for (key, generation, typed, channel) in queued {
+            if !asking(&key, generation, &typed) {
                continue;
             }
             let values = js::suggest(&key.0, &key.1, typed.clone(), channel);
             let mut suggested = SUGGESTED.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(values) = values
-               && let Some((asked, kept)) = suggested.get_or_insert_with(HashMap::new).get_mut(&key)
-               && *asked == typed
+               && let Some(list) = suggested.as_mut().and_then(|cached| cached.get_mut(&key))
             {
-               *kept = values;
+               list.answer(generation, &typed, values);
             }
          }
       })
@@ -1377,8 +1409,6 @@ unsafe fn text_at<'a>(text: *const u8, len: usize) -> Option<&'a str> {
    std::str::from_utf8(unsafe { std::slice::from_raw_parts(text, len) }).ok()
 }
 
-/// Matches the composer's text to a plugin command, so it shows its options,
-/// and asks for fresh suggestions as an option is typed.
 unsafe extern "C" fn matcher(
    out: *mut u8,
    state: Word,
@@ -1388,7 +1418,61 @@ unsafe extern "C" fn matcher(
    intl: Word,
    intl_vtable: Word,
 ) -> *mut u8 {
-   let orig = orig(&MATCHER);
+   // SAFETY: both paths use the matcher's original arguments.
+   unsafe {
+      if match_command(out, state, text, len, intl, intl_vtable) {
+         return out;
+      }
+      orig(&MATCHER)(out, state, channel, text, len, intl, intl_vtable)
+   }
+}
+
+/// Windows 2.0.101989 added visibility arguments only to the matcher.
+unsafe extern "C" fn wide_matcher(
+   out: *mut u8,
+   state: Word,
+   channel: Word,
+   text: *const u8,
+   len: usize,
+   context: Word,
+   flag: Word,
+   intl: Word,
+   intl_vtable: Word,
+) -> *mut u8 {
+   // SAFETY: the locator checked the text and intl pairs. Forward both
+   // visibility arguments unchanged for Discord's own commands.
+   unsafe {
+      if match_command(out, state, text, len, intl, intl_vtable) {
+         return out;
+      }
+      orig(&WIDE_MATCHER)(
+         out,
+         state,
+         channel,
+         text,
+         len,
+         context,
+         flag,
+         intl,
+         intl_vtable,
+      )
+   }
+}
+
+/// Matches the composer's text to a plugin command, so it shows its options,
+/// and asks for fresh suggestions as an option is typed.
+///
+/// # Safety
+///
+/// The result slot, state, text slice and intl pair come from a matcher.
+unsafe fn match_command(
+   out: *mut u8,
+   state: Word,
+   text: *const u8,
+   len: usize,
+   intl: Word,
+   intl_vtable: Word,
+) -> bool {
    // SAFETY: the composer's text, `len` bytes.
    let typed = unsafe { text_at(text, len) };
    let found = std::panic::catch_unwind(|| {
@@ -1410,8 +1494,7 @@ unsafe extern "C" fn matcher(
       Some((located, entry, command, rest, section))
    });
    let Ok(Some((located, entry, command, rest, section))) = found else {
-      // SAFETY: forwards the matcher's arguments.
-      return unsafe { orig(out, state, channel, text, len, intl, intl_vtable) };
+      return false;
    };
    let tail = located.code.command_size;
    // SAFETY: `out` holds a whole match: the command, the section's `String`
@@ -1425,7 +1508,7 @@ unsafe extern "C" fn matcher(
       write_word(out, tail + 4 * WORD, rest.as_ptr() as usize);
       write_word(out, tail + 5 * WORD, rest.len());
    }
-   out
+   true
 }
 
 /// What is typed for option `name`: Discord writes `name:value` pills, so the
@@ -2211,6 +2294,68 @@ fn label_typed(listed: Pair) -> Pair {
 mod tests {
    use super::*;
 
+   #[test]
+   fn wide_matcher_forwards_the_extra_arguments_before_intl() {
+      unsafe extern "C" fn original(
+         out: *mut u8,
+         state: Word,
+         channel: Word,
+         text: *const u8,
+         len: usize,
+         context: Word,
+         flag: Word,
+         intl: Word,
+         vtable: Word,
+      ) -> *mut u8 {
+         let args = [
+            state,
+            channel,
+            Word::new(text as usize),
+            Word::new(len),
+            context,
+            flag,
+            intl,
+            vtable,
+         ];
+         // SAFETY: the test supplies a separate buffer large enough for all
+         // eight words. Copying bytes requires only byte alignment.
+         unsafe {
+            std::ptr::copy_nonoverlapping(args.as_ptr().cast::<u8>(), out, size_of_val(&args));
+         }
+         out
+      }
+      let text = "shrug";
+      let mut words = [0_usize; 8];
+      let out = words.as_mut_ptr().cast();
+      WIDE_MATCHER.set(original).unwrap();
+      // SAFETY: the matcher forwards the initialized arguments to the test
+      // function above when there is no plugin state.
+      let result = unsafe {
+         wide_matcher(
+            out,
+            Word::new(2),
+            Word::new(3),
+            text.as_ptr(),
+            text.len(),
+            Word::new(6),
+            Word::new(1),
+            Word::new(8),
+            Word::new(9),
+         )
+      };
+      assert_eq!(result, out);
+      assert_eq!(words, [
+         2,
+         3,
+         text.as_ptr() as usize,
+         text.len(),
+         6,
+         1,
+         8,
+         9
+      ]);
+   }
+
    /// One parsed option: a name `String`, then its value's three words.
    fn item(name: &'static str, value: [usize; 3]) -> [usize; 6] {
       [
@@ -2221,6 +2366,37 @@ mod tests {
          value[1],
          value[2],
       ]
+   }
+
+   #[test]
+   fn a_late_suggestion_reply_cannot_replace_a_pick() {
+      let mut list = Suggestions::default();
+      let choice = Suggestion {
+         label: "Paris".to_owned(),
+         value: "par".to_owned(),
+      };
+      let empty = list.request("", None).unwrap();
+      list.answer(empty, "", vec![choice.clone()]);
+      assert_eq!(list.values.first(), Some(&choice));
+      let first_pa = list.request("pa", None).unwrap();
+      assert_eq!(list.request("pa", None), None);
+      assert_eq!(list.request(&choice.label, Some(choice.value.clone())), None);
+      assert!(!list.is_current(first_pa, "pa"));
+      list.answer(first_pa, "pa", Vec::new());
+      assert_eq!(list.values, std::slice::from_ref(&choice));
+      // Retyping the same text queues a fresh ask without reviving the old one.
+      let second_pa = list.request("pa", None).unwrap();
+      assert_ne!(first_pa, second_pa);
+      assert!(!list.is_current(first_pa, "pa"));
+      assert!(list.is_current(second_pa, "pa"));
+      list.answer(first_pa, "pa", Vec::new());
+      assert_eq!(list.values, [choice]);
+      let fresh = Suggestion {
+         label: "Panama".to_owned(),
+         value: "pan".to_owned(),
+      };
+      list.answer(second_pa, "pa", vec![fresh.clone()]);
+      assert_eq!(list.values, [fresh]);
    }
 
    #[test]
@@ -2501,6 +2677,7 @@ mod tests {
          convert:      callee,
          make:         callee,
          matcher:      callee,
+         wide_matcher: false,
          by_id:        callee,
          command_size: 0x238,
          id_at:        0x190,

@@ -370,7 +370,8 @@ names! {
       MessageMark = "message-mark",
       /// A message's body text, on Desktop. The id is the message's. Pieces are not drawn: the
       /// tint mixes into the text's own color with its alpha as the share, and the author's name
-      /// keeps its color.
+      /// keeps its color. Up to two color-only pieces supply further gradient stops, each
+      /// mixed by its own alpha.
       MessageText = "message-text",
       /// After a name in the member and DM lists, and after the display name on phone
       /// profiles. The id is the user's.

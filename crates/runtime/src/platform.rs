@@ -460,9 +460,11 @@ pub struct Piece {
 /// What one wasm decorator drew for one item.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rendered {
-   pub priority: i32,
-   pub pieces:   Vec<Piece>,
-   pub tint:     Option<u32>,
+   pub priority:  i32,
+   pub pieces:    Vec<Piece>,
+   pub tint:      Option<u32>,
+   /// The decorator that drew it, which a click on it is told apart by.
+   pub decorator: u64,
 }
 
 impl Rendered {
@@ -1578,6 +1580,11 @@ pub trait Platform: Sync {
 
    /// Starts `gesture` on `message` as a double tap that picked it would.
    fn start_gesture(&self, _message: u64, _gesture: Gesture) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// Opens Discord's voice message recorder in `channel`.
+   fn record_voice(&self, _channel: u64) -> Result<(), UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
    }
 

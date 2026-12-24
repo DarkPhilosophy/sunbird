@@ -729,9 +729,10 @@ pub const LOCATORS: &[Locator] = &[
          if !redraw_desktop(ix) {
             return Ok("unsupported desktop target".to_owned());
          }
-         header::message_header(ix)
-            .and_then(|found| header::node_text(ix, &found))
-            .map(|found| format!("{found:x?}"))
+         let text = header::node_text(ix, &header::message_header(ix)?)?;
+         let layout = gpui_layout::gpui_layouts(ix, &gpui::gpui(ix)?)?;
+         let style = header::node_style(ix, &text, layout.style.text_color)?;
+         Ok(format!("{text:x?}, style {style:#x}"))
       },
    },
    #[cfg(desktop_locators)]
@@ -1179,6 +1180,12 @@ pub const LOCATORS: &[Locator] = &[
       name:     "pane commands",
       families: DESKTOP,
       run:      |ix| chat::pane_commands(ix).map(|found| format!("{found:x?}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "voice message recorder",
+      families: DESKTOP,
+      run:      |ix| on_profiles_target(ix, || chat::record_voice(ix).map(|found| format!("{found:#x}"))),
    },
    #[cfg(desktop_locators)]
    Locator {

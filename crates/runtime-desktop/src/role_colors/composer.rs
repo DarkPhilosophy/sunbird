@@ -96,7 +96,9 @@ unsafe extern "C" fn tooltip_detour(fields: *const u64) -> *mut c_void {
       // is initialized only when its tag is Some.
       unsafe {
          if fields.read() == 1 {
-            color = super::member_color(fields.add(1).read(), fields.add(2).read());
+            color = super::Label::Member(fields.add(1).read(), fields.add(2).read())
+               .color()
+               .map(|role| super::mention(role, 0));
          }
       }
    }

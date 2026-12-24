@@ -117,7 +117,7 @@ static RADIUS_SCALE: AtomicU32 = AtomicU32::new(f32::NAN.to_bits());
 /// Lock-free cached `SunbirdPalette` RGBA words, refreshed once whenever
 /// `active_colors` changes so GPUI render passes never lock `STATE` or call
 /// `SemanticColors::get_mut`.
-static PALETTE_CACHE: [AtomicU32; 9] = {
+static PALETTE_CACHE: [AtomicU32; 10] = {
    let d = SunbirdPalette::DEFAULT.to_rgba_words();
    [
       AtomicU32::new(d[0]),
@@ -129,6 +129,7 @@ static PALETTE_CACHE: [AtomicU32; 9] = {
       AtomicU32::new(d[6]),
       AtomicU32::new(d[7]),
       AtomicU32::new(d[8]),
+      AtomicU32::new(d[9]),
    ]
 };
 
@@ -1176,11 +1177,13 @@ pub struct SunbirdPalette {
    pub positive:   Color,
    /// Discord's own interactive icons, like the chat bar's.
    pub icon:       Color,
+   pub bg_toast:   Color,
 }
 
 impl SunbirdPalette {
+   const SURFACE: Color = Color::rgb(0x2B, 0x2D, 0x31);
    const DEFAULT: Self = Self {
-      bg_surface: Color::rgb(0x2B, 0x2D, 0x31),
+      bg_surface: Self::SURFACE,
       bg_code:    Color::rgb(0x12, 0x14, 0x1A),
       border:     Color::rgb(0x3F, 0x41, 0x47),
       text:       Color::rgb(0xF2, 0xF3, 0xF5),
@@ -1189,9 +1192,10 @@ impl SunbirdPalette {
       danger:     Color::rgb(0xFF, 0x7B, 0x72),
       positive:   Color::rgb(0x7E, 0xE7, 0x87),
       icon:       Color::rgb(0xB5, 0xBA, 0xC1),
+      bg_toast:   Self::SURFACE,
    };
 
-   const fn to_rgba_words(self) -> [u32; 9] {
+   const fn to_rgba_words(self) -> [u32; 10] {
       [
          self.bg_surface.to_rgba_u32(),
          self.bg_code.to_rgba_u32(),
@@ -1202,6 +1206,7 @@ impl SunbirdPalette {
          self.danger.to_rgba_u32(),
          self.positive.to_rgba_u32(),
          self.icon.to_rgba_u32(),
+         self.bg_toast.to_rgba_u32(),
       ]
    }
 }
@@ -1243,6 +1248,7 @@ pub fn sunbird_palette() -> SunbirdPalette {
       danger:     Color::from_rgba_u32(PALETTE_CACHE[6].load(Ordering::Relaxed)),
       positive:   Color::from_rgba_u32(PALETTE_CACHE[7].load(Ordering::Relaxed)),
       icon:       Color::from_rgba_u32(PALETTE_CACHE[8].load(Ordering::Relaxed)),
+      bg_toast:   Color::from_rgba_u32(PALETTE_CACHE[9].load(Ordering::Relaxed)),
    }
 }
 
@@ -1348,11 +1354,13 @@ fn refresh_palette_cache(hooks: &Hooks, colors: &AlignedBuf) {
       }
       default
    };
+   let bg_surface = pick(
+      &["background-surface-high", "background-base-lower"],
+      fallback.bg_surface,
+   );
    store_palette_cache(SunbirdPalette {
-      bg_surface: pick(
-         &["background-surface-high", "background-base-lower"],
-         fallback.bg_surface,
-      ),
+      bg_surface,
+      bg_toast: pick(&["background-surface-highest"], bg_surface),
       bg_code:    pick(
          &["background-base-lowest", "background-base-lower"],
          fallback.bg_code,
@@ -2161,7 +2169,7 @@ pub(crate) mod tests {
       unsafe extern "C" fn get_mut(table: *mut u8, name: *const u8, len: usize) -> *mut u32 {
          // SAFETY: a token's name, as `lookup_token_mut` passes it.
          match unsafe { std::slice::from_raw_parts(name, len) } {
-            b"background-base-low" => table.cast(),
+            b"background-base-low" | b"background-surface-highest" => table.cast(),
             b"text-default" => table.wrapping_add(4).cast(),
             _ => std::ptr::null_mut(),
          }
@@ -2207,8 +2215,10 @@ pub(crate) mod tests {
       };
       set_css("#a { gap: 1px; }\n.theme-light { #b { gap: 2px; } }");
       handle_set_global(&hooks, app, dark.as_mut_ptr(), &mut false);
+      assert_eq!(super::sunbird_palette().bg_toast.to_rgba_u32(), tables[0][0]);
       assert!(!repaints(), "nothing is drawn before the first theme");
       handle_set_global(&hooks, app, light.as_mut_ptr(), &mut false);
+      assert_eq!(super::sunbird_palette().bg_toast.to_rgba_u32(), tables[1][0]);
       assert!(!crate::elements::flush(ThemeMode::Light), "already in effect");
       assert!(repaints(), "a switch");
       assert!(!repaints(), "once");
@@ -2241,7 +2251,7 @@ pub(crate) mod tests {
       unsafe extern "C" fn get_mut(table: *mut u8, name: *const u8, len: usize) -> *mut u32 {
          // SAFETY: a token's name, as `lookup_token_mut` passes it.
          match unsafe { std::slice::from_raw_parts(name, len) } {
-            b"background-base-low" => table.cast(),
+            b"background-base-low" | b"background-surface-high" => table.cast(),
             b"text-default" => table.wrapping_add(4).cast(),
             _ => std::ptr::null_mut(),
          }
@@ -2284,6 +2294,8 @@ pub(crate) mod tests {
       };
       set_css(":root { --text-default: #ff0000; }");
       handle_set_global(&hooks, std::ptr::null_mut(), theme.as_mut_ptr(), &mut false);
+      let palette = super::sunbird_palette();
+      assert_eq!(palette.bg_toast, palette.bg_surface);
       let installed = INSTALLED.load(Ordering::Acquire) as *const u32;
       assert_ne!(installed, table.as_ptr(), "a themed table is installed");
       // SAFETY: a ring slot of at least `COLORS` bytes, which `STATE` keeps.
