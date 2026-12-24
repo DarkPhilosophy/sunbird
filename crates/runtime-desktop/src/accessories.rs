@@ -1069,6 +1069,7 @@ unsafe extern "C" fn render_row_detour(
       }
    }
    let prev = RENDERING.with(|slot| slot.replace(message_id));
+   #[cfg(x86_desktop)]
    RENDERED.with(|slot| slot.set(message_id));
    // SAFETY: forwards all arguments verbatim to the original
    // `MessageRow::render`.
