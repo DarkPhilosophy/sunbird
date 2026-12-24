@@ -44,12 +44,13 @@ impl Host {
       }
    }
 
-   /// The most bytes it takes in a file.
-   const fn largest(self) -> u64 {
+   /// The most bytes it takes in a file, `None` when it says so itself before
+   /// it takes any.
+   const fn largest(self) -> Option<u64> {
       match self {
-         Self::PooWang => poo_wang::LARGEST,
-         Self::Litterbox => catbox::LARGEST_TEMPORARY,
-         Self::Catbox => catbox::LARGEST,
+         Self::PooWang => None,
+         Self::Litterbox => Some(catbox::LARGEST_TEMPORARY),
+         Self::Catbox => Some(catbox::LARGEST),
       }
    }
 
@@ -58,11 +59,13 @@ impl Host {
       if size == 0 {
          return Some("The file is empty".to_owned());
       }
-      if size > self.largest() {
+      if let Some(largest) = self.largest()
+         && size > largest
+      {
          return Some(format!(
             "{} takes {} at most",
             self.name(),
-            crate::job::size(self.largest())
+            crate::job::size(largest)
          ));
       }
       match self {
@@ -82,13 +85,39 @@ impl Host {
    }
 }
 
+fn extension(name: &str) -> Option<String> {
+   let (_, extension) = name.rsplit_once('.')?;
+   Some(extension.to_ascii_lowercase())
+}
+
+/// The media type of a picture, video or sound by how the name ends, empty for
+/// anything else.
+fn media_type(name: &str) -> &'static str {
+   match extension(name).as_deref() {
+      Some("avif") => "image/avif",
+      Some("bmp") => "image/bmp",
+      Some("gif") => "image/gif",
+      Some("ico") => "image/x-icon",
+      Some("jpeg" | "jpg") => "image/jpeg",
+      Some("png") => "image/png",
+      Some("svg") => "image/svg+xml",
+      Some("webp") => "image/webp",
+      Some("m4v") => "video/x-m4v",
+      Some("mov") => "video/quicktime",
+      Some("mp4") => "video/mp4",
+      Some("webm") => "video/webm",
+      Some("m4a") => "audio/mp4",
+      Some("mp3") => "audio/mpeg",
+      Some("ogg") => "audio/ogg",
+      Some("wav") => "audio/wav",
+      _ => "",
+   }
+}
+
 /// The types Discord shows a picture or a player for under a message, by how
 /// the name ends.
 fn previewed(name: &str) -> bool {
-   let kind = name
-      .rsplit_once('.')
-      .map(|(_, kind)| kind.to_ascii_lowercase());
-   kind.is_some_and(|kind| {
+   extension(name).is_some_and(|kind| {
       [
          "avif", "gif", "jpeg", "jpg", "m4v", "mov", "mp4", "png", "webm", "webp",
       ]

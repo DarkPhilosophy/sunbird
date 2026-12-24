@@ -1,11 +1,13 @@
-//! poo.wang without an account: 25 MiB a file, 10 files a day for an internet
-//! address, and nothing kept past 24 hours.
+//! poo.wang without an account: 10 files a day for an internet address, and
+//! nothing kept past 24 hours. It says how large a file may be when asked to
+//! take one.
 
 use super::{
    Uploaded,
    failed,
    no_answer,
    plain_link,
+   media_type,
    previewed,
    send,
 };
@@ -33,7 +35,6 @@ use crate::{
 const UPLOADS: &str = "https://poo.wang/api/upload/session";
 /// What every link to an uploaded file starts with.
 const FILES: &str = "https://poo.wang/f/";
-pub const LARGEST: u64 = 25 << 20;
 
 #[derive(sunbird_sdk::ToJson)]
 struct Start<'a> {
@@ -164,8 +165,8 @@ pub async fn upload(job: &Job, options: &Options) -> Result<Uploaded, String> {
    let odd = || "poo.wang answered with something else".to_owned();
    let start = Start {
       name:      &job.name,
-      // It goes by the name without one.
-      kind:      "",
+      // It serves a picture as this says, and Discord shows none without it.
+      kind:      media_type(&job.name),
       size:      job.size,
       burn_mode: options.keep.as_str(),
    };

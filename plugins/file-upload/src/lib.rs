@@ -104,7 +104,7 @@ enum Task {
 enum Host {
    #[choice(
       value = "poo.wang",
-      label = "poo.wang: up to 25 MiB, for 24 hours at most"
+      label = "poo.wang: for 24 hours at most"
    )]
    PooWang,
    #[choice(
