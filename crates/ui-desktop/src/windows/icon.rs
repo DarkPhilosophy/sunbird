@@ -186,12 +186,16 @@ fn point(shortcut: &Path, launcher: &Path, icon: &[u16]) -> Result<(), Error> {
    let file = Com(raw);
    let persist = file.vtable::<PersistFile>();
    let path = wide(shortcut);
-   // SAFETY: a live `IPersistFile` and a NUL-terminated path. 2 is
-   // STGM_READWRITE, since the same object saves it.
-   check(unsafe { (persist.load)(file.0, path.as_ptr(), 2) }, "Load")?;
+   // SAFETY: a live `IPersistFile` and a NUL-terminated path. 0 is
+   // STGM_READ, so read-only or broken shortcuts for other apps are skipped
+   // without failing the update.
+   if let Err(err) = check(unsafe { (persist.load)(file.0, path.as_ptr(), 0) }, "Load") {
+      log::debug!("app icon: {}: {err}", shortcut.display());
+      return Ok(());
+   }
    let mut target = [0u16; MAX_PATH as usize];
    // SAFETY: a live `IShellLinkW` and a buffer of the length passed.
-   check(
+   if let Err(err) = check(
       unsafe {
          (shell.get_path)(
             link.0,
@@ -202,7 +206,10 @@ fn point(shortcut: &Path, launcher: &Path, icon: &[u16]) -> Result<(), Error> {
          )
       },
       "GetPath",
-   )?;
+   ) {
+      log::debug!("app icon: {}: {err}", shortcut.display());
+      return Ok(());
+   }
    let len = target
       .iter()
       .position(|&unit| unit == 0)
@@ -214,9 +221,10 @@ fn point(shortcut: &Path, launcher: &Path, icon: &[u16]) -> Result<(), Error> {
    {
       return Ok(());
    }
-   // SAFETY: live interfaces and NUL-terminated strings; a null name saves
-   // to the file it loaded.
+   // SAFETY: live interfaces and NUL-terminated strings. 2 is STGM_READWRITE,
+   // since `Save` with a null name writes back to the loaded file.
    unsafe {
+      check((persist.load)(file.0, path.as_ptr(), 2), "Load")?;
       check(
          (shell.set_icon)(link.0, icon.as_ptr(), 0),
          "SetIconLocation",

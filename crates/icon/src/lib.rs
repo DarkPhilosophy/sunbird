@@ -130,6 +130,9 @@ impl Image {
 
    /// The image drawn as `shape`, `side` pixels square, as a PNG.
    pub fn render(&self, shape: Shape, side: u16) -> Result<Vec<u8>, Error> {
+      if side == 0 {
+         return Err(Error::Empty);
+      }
       encode(side, &self.draw(shape, side))
    }
 
@@ -141,6 +144,9 @@ impl Image {
 
    /// Premultiplied pixels of the image drawn as `shape`.
    fn draw(&self, shape: Shape, side: u16) -> Vec<[f32; 4]> {
+      if side == 0 {
+         return Vec::new();
+      }
       match shape {
          Shape::Tile if self.opaque => {
             let inner = scaled(side, TILE);
@@ -384,6 +390,17 @@ mod tests {
          Image::from_png(b"GIF89a".to_vec(), 432),
          Err(Error::Decode(_))
       ));
+      let icon = Image::from_png(png(4, 4, |_, _| BLUE), 432).unwrap();
+      for shape in [
+         Shape::Square,
+         Shape::Round,
+         Shape::Foreground,
+         Shape::Opaque,
+         Shape::Tile,
+      ] {
+         assert!(matches!(icon.render(shape, 0), Err(Error::Empty)));
+         assert_eq!(icon.rgba(shape, 0), [] as [[u8; 4]; 0]);
+      }
    }
 
    #[test]

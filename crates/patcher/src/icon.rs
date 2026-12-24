@@ -216,8 +216,9 @@ impl<'a> Plan<'a> {
    /// The image as given, kept in the APK so an in-app Discord update can
    /// draw it again.
    pub fn asset(&self) -> Result<Option<Entry<'static>>, Error> {
-      self
-         .icon
+      (!self.targets.is_empty())
+         .then_some(self.icon)
+         .flatten()
          .map(|icon| Entry::stored(ICON.to_owned(), icon.0.png().to_vec()))
          .transpose()
    }
@@ -293,4 +294,26 @@ fn is_extension(path: &str, wanted: &str) -> bool {
    path
       .rsplit_once('.')
       .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case(wanted))
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   #[test]
+   fn empty_plan_omits_icon_asset() {
+      let mut png = Vec::new();
+      let mut encoder = png::Encoder::new(&mut png, 2, 2);
+      encoder.set_color(png::ColorType::Rgba);
+      let mut writer = encoder.write_header().unwrap();
+      writer.write_image_data(&[200; 16]).unwrap();
+      writer.finish().unwrap();
+      let icon = Icon::from_png(png).unwrap();
+      let plan = Plan {
+         icon:    Some(&icon),
+         targets: HashMap::new(),
+         drawn:   0,
+      };
+      assert!(plan.asset().unwrap().is_none());
+   }
 }
