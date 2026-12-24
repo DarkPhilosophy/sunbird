@@ -30,6 +30,11 @@ use crate::{
 /// The most bytes a value takes, which every store below holds.
 const MAX: usize = 1024;
 
+/// Whether every store holds `value`.
+pub fn holds(value: &str) -> bool {
+   (1..=MAX).contains(&value.len()) && !value.contains('\0')
+}
+
 type Kept = Result<Option<String>, SecretError>;
 
 /// How many calls run at once, for all plugins. Each holds a thread, on
@@ -37,10 +42,10 @@ type Kept = Result<Option<String>, SecretError>;
 const MOST_RUNNING: usize = 16;
 static RUNNING: AtomicUsize = AtomicUsize::new(0);
 
-struct Running;
+pub struct Running;
 
 impl Running {
-   fn start() -> Option<Self> {
+   pub fn start() -> Option<Self> {
       // Dropped again, and so counted back, when there are too many.
       let running = Self;
       (RUNNING.fetch_add(1, Ordering::AcqRel) < MOST_RUNNING).then_some(running)
@@ -55,7 +60,7 @@ impl Drop for Running {
 
 /// `plugin` as the stores take it, in paths and command lines. A local plugin
 /// is named after its file, which may hold any character.
-fn owner_of(plugin: &str) -> String {
+pub fn owner_of(plugin: &str) -> String {
    plugin.bytes().fold(String::with_capacity(plugin.len()), |mut owner, byte| {
       if byte.is_ascii_alphanumeric() || byte == b'-' {
          owner.push(char::from(byte));
@@ -80,7 +85,7 @@ pub fn secrets_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Obj
    secrets.set(
       "set",
       Function::new(ctx.clone(), move |ctx: Ctx<'js>, name: String, value: String| {
-         if value.is_empty() || value.len() > MAX || value.contains('\0') {
+         if !holds(&value) {
             return Err(Exception::throw_range(
                &ctx,
                &format!("a secret is 1 to {MAX} bytes of text without NUL"),

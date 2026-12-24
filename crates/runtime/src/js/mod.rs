@@ -5,7 +5,7 @@ pub mod http;
 mod intercept;
 mod lockdown;
 pub mod messages;
-mod secrets;
+pub(crate) mod secrets;
 mod settings;
 mod source_error;
 mod storage;

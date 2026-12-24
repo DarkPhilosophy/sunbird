@@ -968,14 +968,18 @@ declare namespace Phoenix {
     keys(): string[];
   }
 
-  /// Small values the system keeps encrypted under the user's login, unlike `storage`, a plain
-  /// file: Android's Keystore, the keychain on macOS, and on Linux the keyring, through
-  /// `secret-tool` from libsecret. Elsewhere, and without a keyring or `secret-tool`, every call
-  /// rejects, so a first `get` tells whether secrets work. A plugin reaches only its own, but
-  /// other programs the user runs can ask a desktop's store for them too. A call waits while the
-  /// system asks the user to unlock the store, and rejects when they don't.
+  /// Small values in the system's own encrypted store: the Keystore on Android, the keychain on
+  /// iOS and macOS, Credential Manager on Windows, and on Linux the keyring, through
+  /// `secret-tool` from libsecret. Unlike `storage`, a plain file, this keeps them out of settings
+  /// backups, synced or shared files and other plugins' reach. It does not keep them from code
+  /// already running as the user or inside Discord, which can ask the store itself.
   ///
-  /// `name` is up to 64 letters, digits, `-` and `_`.
+  /// Uninstalling a plugin leaves its secrets, as it leaves its `storage`, for the next plugin of
+  /// that name: `delete` one once it is no longer needed.
+  ///
+  /// `name` is up to 64 letters, digits, `-` and `_`. A call waits while the system asks the user
+  /// to unlock the store. It rejects when they don't, or when there is no store, such as on Linux
+  /// without a keyring or `secret-tool`, so a first `get` tells whether secrets work.
   interface Secrets {
     /// The value kept as `name`, or null.
     get(name: string): Promise<string | null>;
