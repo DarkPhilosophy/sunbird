@@ -53,6 +53,7 @@ use std::{
    },
    fmt,
    sync::{
+      Arc,
       LazyLock,
       Mutex,
       MutexGuard,

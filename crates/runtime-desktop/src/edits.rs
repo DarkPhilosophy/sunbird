@@ -9,7 +9,10 @@
 //! builder adds last.
 
 use std::{
-   cell::Cell,
+   cell::{
+      Cell,
+      RefCell,
+   },
    collections::HashSet,
    ffi::c_void,
    sync::{
@@ -113,8 +116,9 @@ thread_local! {
    /// The first node made since this was cleared, which in the body builder is
    /// the body's column.
    static FIRST: Cell<Option<*mut c_void>> = const { Cell::new(None) };
-   /// The last child the builder gave that column.
-   static LAST: Cell<Option<*mut c_void>> = const { Cell::new(None) };
+   /// Who got which child since the first node, in order, while the body of a
+   /// message with a link is built.
+   static CHILDREN: RefCell<Option<Vec<[*mut c_void; 2]>>> = const { RefCell::new(None) };
    /// The message whose body last got its bar and its link.
    static EXTENDED: Cell<u64> = const { Cell::new(0) };
 }
@@ -233,15 +237,16 @@ pub unsafe fn building(
       return unsafe { with_versions(message_id, config, build) };
    }
    FIRST.set(None);
-   LAST.set(None);
+   CHILDREN.set(action.is_some().then(Vec::new));
    // SAFETY: forwarded from the caller.
    let body = unsafe { with_versions(message_id, config, build) };
+   let children = CHILDREN.take().unwrap_or_default();
    // Only a builder that hands back the column takes another child.
    let (Some(fns), Some(column)) = (FNS.get(), FIRST.take().filter(|first| *first == body)) else {
       return body;
    };
    EXTENDED.set(message_id);
-   if let (Some(label), Some(row)) = (action, LAST.take())
+   if let (Some(label), Some(row)) = (action, last_row(fns, &children, column))
       && let Some(link) = link(fns, message_id, &label)
    {
       // SAFETY: two live handles, the second with no parent yet. The column
@@ -253,6 +258,32 @@ pub unsafe fn building(
    };
    // SAFETY: two live handles, the second with no parent yet.
    unsafe { (fns.child_node)(column, bar) }
+}
+
+/// The innermost row among the last children under `column`, which ends in
+/// "Dismiss message".
+fn last_row(
+   fns: &Fns,
+   children: &[[*mut c_void; 2]],
+   column: *mut c_void,
+) -> Option<*mut c_void> {
+   // GPUI's `FlexDirection::Column`.
+   const COLUMN: u8 = 1;
+   let mut at = column;
+   let mut row = None;
+   // A body is a few levels deep.
+   for _ in 0..16 {
+      let Some([_, last]) = children.iter().rfind(|[parent, _]| *parent == at) else {
+         break;
+      };
+      at = *last;
+      style(fns, at, |s| {
+         if s.read(s.at.display) == Some(FLEX) && s.read(s.at.flex_direction) != Some(COLUMN) {
+            row = Some(at);
+         }
+      });
+   }
+   row
 }
 
 /// ` • label` as Discord writes "Dismiss message", with presses on the label
@@ -385,9 +416,11 @@ unsafe extern "C" fn child_node_detour(node: *mut c_void, child: *mut c_void) ->
    let Some(fns) = FNS.get() else {
       return node;
    };
-   if FIRST.get() == Some(node) {
-      LAST.set(Some(child));
-   }
+   CHILDREN.with_borrow_mut(|children| {
+      if let Some(children) = children {
+         children.push([node, child]);
+      }
+   });
    // SAFETY: forwards `child_node`'s own arguments.
    let node = unsafe { (fns.child_node)(node, child) };
    let Some(placed) = PLACED
