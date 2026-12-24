@@ -1,8 +1,16 @@
 //! The sites files go to. A new one is a module with an `upload`, a [`Host`]
 //! and a line in each function below.
 
-mod catbox;
+/// `$path` on poo.wang, whose address is only here.
+macro_rules! poo_wang {
+   ($path:literal) => {
+      concat!("https://poo.wang", $path)
+   };
+}
+
+mod litterbox;
 mod poo_wang;
+mod relay;
 
 use crate::{
    Host,
@@ -34,54 +42,44 @@ pub struct Uploaded {
 }
 
 impl Host {
-   pub const ALL: [Self; 3] = [Self::PooWang, Self::Litterbox, Self::Catbox];
+   pub const ALL: [Self; 2] = [Self::Litterbox, Self::PooWang];
 
+   /// What the user picks it by.
    pub const fn name(self) -> &'static str {
       match self {
-         Self::PooWang => "poo.wang",
+         Self::Litterbox => "poo.wang (via Litterbox)",
+         Self::PooWang => "poo.wang (direct)",
+      }
+   }
+
+   /// Who gets the file.
+   const fn site(self) -> &'static str {
+      match self {
          Self::Litterbox => "Litterbox",
-         Self::Catbox => "Catbox",
+         Self::PooWang => "poo.wang",
       }
    }
 
-   /// The most bytes it takes in a file, `None` when it says so itself before
-   /// it takes any.
-   const fn largest(self) -> Option<u64> {
-      match self {
-         Self::PooWang => None,
-         Self::Litterbox => Some(catbox::LARGEST_TEMPORARY),
-         Self::Catbox => Some(catbox::LARGEST),
-      }
-   }
-
-   /// Why it would refuse a file, known without asking it.
-   pub fn refuses(self, name: &str, size: u64) -> Option<String> {
-      if size == 0 {
-         return Some("The file is empty".to_owned());
-      }
-      if let Some(largest) = self.largest()
-         && size > largest
-      {
-         return Some(format!(
-            "{} takes {} at most",
-            self.name(),
-            crate::job::size(largest)
-         ));
-      }
-      match self {
-         Self::PooWang => None,
-         Self::Litterbox => catbox::refuses(self, name),
-         Self::Catbox => catbox::refuses(self, name).or_else(|| catbox::refuses_gif(name, size)),
-      }
-   }
-
-   /// Uploads the job's file, else says what to tell the user.
+   /// Uploads the job's file, else says what to tell the user. poo.wang takes
+   /// what Litterbox doesn't.
    pub async fn upload(self, job: &Job, options: &Options) -> Result<Uploaded, String> {
-      match self {
-         Self::PooWang => poo_wang::upload(job, options).await,
-         Self::Litterbox => catbox::upload_for(job, options.keep_big.as_str()).await,
-         Self::Catbox => catbox::upload(job).await,
+      let mut refused = None;
+      if self == Self::Litterbox
+         && let Some(time) = litterbox::takes(&job.name, job.size, options.keep)
+      {
+         job.goes_to(Self::Litterbox);
+         match litterbox::upload(job, time).await {
+            Ok(uploaded) => return Ok(uploaded),
+            Err(why) => refused = Some(why),
+         }
       }
+      job.goes_to(Self::PooWang);
+      poo_wang::upload(job, options).await.map_err(|why| {
+         match refused {
+            Some(refused) => format!("{refused}. {why}"),
+            None => why,
+         }
+      })
    }
 }
 
@@ -162,5 +160,5 @@ fn no_answer(host: Host, step: &str, err: &FetchError) -> String {
       FetchError::TooLarge => "an answer too large",
       _ => "no answer",
    });
-   format!("Couldn't reach {}", host.name())
+   format!("Couldn't reach {}", host.site())
 }

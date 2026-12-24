@@ -1,5 +1,5 @@
-//! poo.wang without an account: 10 files a day for an internet address, and
-//! nothing kept past 24 hours. It says how large a file may be when asked to
+//! poo.wang without an account, where an internet address has a daily share and
+//! nothing is kept past 3 days. It says how large a file may be when asked to
 //! take one.
 
 use super::{
@@ -32,9 +32,9 @@ use crate::{
    },
 };
 
-const UPLOADS: &str = "https://poo.wang/api/upload/session";
+const UPLOADS: &str = poo_wang!("/api/upload/session");
 /// What every link to an uploaded file starts with.
-const FILES: &str = "https://poo.wang/f/";
+const FILES: &str = poo_wang!("/f/");
 
 #[derive(sunbird_sdk::ToJson)]
 struct Start<'a> {
@@ -44,6 +44,17 @@ struct Start<'a> {
    size:      u64,
    #[json(rename = "burnMode")]
    burn_mode: &'a str,
+}
+
+/// Its own name for how long to keep a file, all it takes without an account.
+const fn burn_mode(keep: Keep) -> &'static str {
+   match keep {
+      Keep::Hour => "Burn after 1 hour",
+      Keep::HalfDay => "Burn after 12 hours",
+      Keep::Day => "Burn after 24 hours",
+      Keep::ThreeDays => "Burn after 72 hours",
+      Keep::FirstOpen => "Burn after first read",
+   }
 }
 
 /// An upload it takes in parts of `part_size` bytes, the last shorter.
@@ -126,7 +137,7 @@ async fn insist(
    }
 }
 
-fn json(url: &str, body: String) -> Request {
+pub fn json(url: &str, body: String) -> Request {
    Request {
       method:  Method::Post,
       url:     url.to_owned(),
@@ -168,7 +179,7 @@ pub async fn upload(job: &Job, options: &Options) -> Result<Uploaded, String> {
       // It serves a picture as this says, and Discord shows none without it.
       kind:      media_type(&job.name),
       size:      job.size,
-      burn_mode: options.keep.as_str(),
+      burn_mode: burn_mode(options.keep),
    };
    let mut start = json(UPLOADS, start.to_json());
    // What stands in for an account. With an Origin or a cookie it would take

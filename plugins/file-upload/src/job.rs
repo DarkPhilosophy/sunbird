@@ -28,7 +28,10 @@ pub struct Job {
    /// What the host gets as its name.
    pub name:    String,
    pub size:    u64,
+   /// Where the user has it go.
    pub host:    Host,
+   /// Where it goes now.
+   target:      Cell<Host>,
    pub place:   Place,
    pub channel: u64,
    /// The account the link goes out as.
@@ -57,6 +60,7 @@ impl Job {
          file,
          name,
          host,
+         target: Cell::new(host),
          place,
          channel,
          me,
@@ -74,6 +78,14 @@ impl Job {
       self.from.set(None);
       self.finishing.set(false);
       self.failed.replace(None);
+      self.tell();
+   }
+
+   /// `host` gets the file from its start.
+   pub fn goes_to(&self, host: Host) {
+      self.target.set(host);
+      self.from.set(None);
+      self.finishing.set(false);
       self.tell();
    }
 
@@ -150,8 +162,8 @@ impl Job {
    }
 
    fn text(&self) -> String {
-      let Self { name, host, .. } = self;
-      let host = host.name();
+      let name = &self.name;
+      let host = self.target.get().name();
       if let Some(why) = self.failed.borrow().as_ref() {
          return format!(
             "\u{26A0}\u{FE0F} **Upload of `{name}` failed, nothing was sent.**\n{why}"

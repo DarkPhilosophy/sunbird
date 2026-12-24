@@ -105,39 +105,16 @@ enum Task {
 #[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Choice)]
 enum Host {
    #[choice(
-      value = "poo.wang",
-      label = "poo.wang: for 24 hours at most"
-   )]
-   PooWang,
-   #[choice(
       value = "litterbox",
-      label = "Litterbox: up to 1 GB, for 3 days at most"
+      label = "poo.wang (via Litterbox): faster, and direct when Litterbox can't take a file"
    )]
    Litterbox,
-   #[choice(
-      value = "catbox",
-      label = "Catbox: up to 200 MB, no previews in Discord, until nobody opened it for 2 years"
-   )]
-   Catbox,
+   #[choice(value = "poo.wang", label = "poo.wang (direct)")]
+   PooWang,
 }
 
-/// The values are poo.wang's own names, all it takes without an account.
 #[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Choice)]
 enum Keep {
-   #[choice(value = "Burn after 24 hours", label = "24 hours")]
-   Day,
-   #[choice(value = "Burn after 1 hour", label = "1 hour")]
-   Hour,
-   #[choice(
-      value = "Burn after first read",
-      label = "Until someone opens it, 24 hours at most"
-   )]
-   FirstOpen,
-}
-
-/// The values are Litterbox's own.
-#[derive(Clone, Copy, sunbird_sdk::Choice)]
-enum KeepBig {
    #[choice(value = "1h", label = "1 hour")]
    Hour,
    #[choice(value = "12h", label = "12 hours")]
@@ -146,6 +123,11 @@ enum KeepBig {
    Day,
    #[choice(value = "72h", label = "3 days")]
    ThreeDays,
+   #[choice(
+      value = "once",
+      label = "Until someone opens it, 24 hours at most, always direct"
+   )]
+   FirstOpen,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Choice)]
@@ -183,7 +165,7 @@ struct Options {
       title = "Upload to",
       description = "Anyone who has a file's link can open it. /upload can name another one for \
                      one file",
-      default = Host::PooWang
+      default = Host::Litterbox
    )]
    host:        Host,
    #[setting(
@@ -206,19 +188,12 @@ struct Options {
    look:        Look,
    #[setting(
       key = "keep",
-      title = "poo.wang keeps files for",
+      title = "Keep files for",
       description = "Nobody can delete a file sooner. One kept until someone opens it gets no \
                      preview, which would open it",
       default = Keep::Day
    )]
    keep:        Keep,
-   #[setting(
-      key = "keepBig",
-      title = "Litterbox keeps files for",
-      description = "Nobody can delete a file sooner",
-      default = KeepBig::Day
-   )]
-   keep_big:    KeepBig,
    #[setting(
       key = "randomName",
       title = "Random file names",
@@ -317,14 +292,8 @@ async fn pick(place: Place, host: Option<Host>) {
    let options = Options::load();
    let host = host.unwrap_or(options.host);
    let name = file.name();
-   if let Some(why) = host.refuses(&name, file.size()) {
-      let other = Host::ALL
-         .into_iter()
-         .find(|other| other.refuses(&name, file.size()).is_none());
-      return toast(&match other {
-         Some(other) => format!("{why}. {} would take it, with /upload host", other.name()),
-         None => why,
-      });
+   if file.size() == 0 {
+      return toast("The file is empty");
    }
    let name = if options.random_name {
       random_name(&name)
@@ -492,7 +461,7 @@ fn show(shown: Shown) {
       active:   false,
       disabled: false,
    });
-   let made = Node::create(0, &button)
+   let made = Node::create(Task::Pick.into(), &button)
       .and_then(|node| mount(Slot::ComposerActions.name(), &node).map(|mounted| (node, mounted)));
    match made {
       Ok(made) => BUTTON.set(Some(made)),
@@ -507,8 +476,8 @@ struct FileUpload;
    settings: Options,
    platform: ["android", "desktop"],
    grants: [discord_write, http, messages],
-   description: "Uploads a file with /upload or a button to poo.wang, Litterbox or Catbox, file hosts \
-                 outside Discord, and sends its link, which anyone who has it can open (Desktop and Android)",
+   description: "Uploads a file with /upload or a button to poo.wang, which keeps it itself or on \
+                 Litterbox, and sends its link, which anyone who has it can open (Desktop and Android)",
    version: "1.0.0",
    min_sunbird: "2026.12.24.1101",
    author: "DarkPhilosophy",
