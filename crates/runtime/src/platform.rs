@@ -5,6 +5,7 @@
 
 use std::{
    ffi::c_void,
+   io::Read,
    path::{
       Path,
       PathBuf,
@@ -1263,6 +1264,20 @@ pub trait Platform: Sync {
    /// Sends `request` through the platform's own HTTP stack.
    fn send(&self, request: &Request) -> Result<Response, FetchError>;
 
+   /// Like [`Self::send`], with `len` bytes read from `body` while they go out
+   /// in place of `request.body`.
+   fn upload(
+      &self,
+      request: &Request,
+      _body: &mut dyn Read,
+      _len: u64,
+   ) -> Result<Response, FetchError> {
+      Err(FetchError::Platform {
+         url:     request.url.clone(),
+         message: "uploads are desktop only".to_owned(),
+      })
+   }
+
    /// Runs `sql` with `args` bound to its `?`s over the cache at `database`.
    fn query(&self, database: &Path, sql: &str, args: &[String]) -> Result<Rows, StoreError>;
 
@@ -1706,6 +1721,12 @@ pub trait Platform: Sync {
 
    /// Show an existing export directory in the file manager. Blocks.
    fn show_folder(&self, _dir: &Path) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// Native dialog called `title` for one existing file. Blocks until the user
+   /// chooses it or cancels.
+   fn open_path(&self, _title: &str) -> Result<Option<PathBuf>, UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
    }
 

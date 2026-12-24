@@ -138,6 +138,7 @@ use crate::{
          Made,
          NodeData,
       },
+      picked_file::PickedFile,
       picks::PickHook,
       session::{
          Session,
@@ -2532,7 +2533,10 @@ impl<T: Send> http::HostWithStore<T> for HasSelf<Guest> {
       accessor: &Accessor<T, Self>,
       request: http::Request,
    ) -> Result<http::Response, http::FetchError> {
-      Guest::plugin_fetch(accessor, request, None).await
+      Guest::plugin_fetch(accessor, request, |request, permissions| {
+         crate::fetch::send_plugin(request, permissions, None)
+      })
+      .await
    }
 
    async fn fetch_with_redirects(
@@ -2540,7 +2544,30 @@ impl<T: Send> http::HostWithStore<T> for HasSelf<Guest> {
       request: http::Request,
       hosts: Vec<String>,
    ) -> Result<http::Response, http::FetchError> {
-      Guest::plugin_fetch(accessor, request, Some(hosts)).await
+      Guest::plugin_fetch(accessor, request, move |request, permissions| {
+         crate::fetch::send_plugin(request, permissions, Some(&hosts))
+      })
+      .await
+   }
+
+   async fn send_file(
+      accessor: &Accessor<T, Self>,
+      request: http::Request,
+      file: Resource<PickedFile>,
+      body: Vec<http::BodyPart>,
+   ) -> Result<http::Response, http::FetchError> {
+      let body = accessor.with(|mut access| access.get().table.get(&file).ok()?.body(body));
+      let mut body = body.ok_or_else(|| {
+         http::FetchError::Network("a part of the body lies outside the file".to_owned())
+      })?;
+      Guest::plugin_fetch(accessor, request, move |request, _| {
+         let len = body.len;
+         match crate::platform() {
+            Some(platform) => platform.upload(&request, &mut body, len),
+            None => Err(crate::fetch::FetchError::NotStarted { url: request.url }),
+         }
+      })
+      .await
    }
 }
 
@@ -2548,7 +2575,12 @@ impl Guest {
    async fn plugin_fetch<T: Send>(
       accessor: &Accessor<T, HasSelf<Self>>,
       request: http::Request,
-      hosts: Option<Vec<String>>,
+      transport: impl FnOnce(
+         crate::fetch::Request,
+         &Permissions,
+      ) -> Result<crate::fetch::Response, crate::fetch::FetchError>
+      + Send
+      + 'static,
    ) -> Result<http::Response, http::FetchError> {
       let plugin = owner(accessor);
       let permissions = Arc::clone(&plugin.permissions);
@@ -2570,9 +2602,7 @@ impl Guest {
          body:    request.body,
          follow_redirects: false,
       };
-      let sent = off_thread(&plugin, move || {
-         crate::fetch::send_plugin(fetch, &permissions, hosts.as_deref())
-      })
+      let sent = off_thread(&plugin, move || transport(fetch, &permissions))
          .await
          .ok_or_else(|| http::FetchError::Network("no thread".to_owned()))?;
       match sent {

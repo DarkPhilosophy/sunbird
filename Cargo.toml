@@ -74,7 +74,8 @@ wasmtime                = { default-features = false, features = [
   "cranelift",
   "pulley",
   "runtime",
-  "std"
+  "std",
+  "task-group-hook"
 ], version = "51" }
 wasmparser              = { default-features = false, features = [ "component-model", "std" ], version = "0.264" }
 wit-component           = "0.264"

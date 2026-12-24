@@ -12,6 +12,7 @@ use std::{
       Display,
       Formatter,
    },
+   io::Read,
    path::{
       Path,
       PathBuf,
@@ -159,6 +160,10 @@ struct State {
    page:     Option<(u64, PageSpec)>,
    /// The options the user takes in the pickers still to come.
    picks:    VecDeque<u32>,
+   /// The files the user picks in the dialogs still to come.
+   files:    VecDeque<PathBuf>,
+   /// The account the user switches to while the next one is open.
+   picking:  Option<u64>,
    /// Mounted buttons by slot, as last drawn.
    buttons:  Vec<(MountSlot, ButtonSpec, u64)>,
    /// Mounted pictures by handle, server folder and URL.
@@ -330,6 +335,8 @@ impl Recorder {
             lens:     None,
             page:     None,
             picks:    VecDeque::new(),
+            files:    VecDeque::new(),
+            picking:  None,
             buttons:  Vec::new(),
             icons:    Vec::new(),
             held:     HeldKeys::default(),
@@ -546,6 +553,14 @@ impl Recorder {
       self.with(|state| state.picks.push_back(option));
    }
 
+   pub fn pick_file(&self, path: PathBuf) {
+      self.with(|state| state.files.push_back(path));
+   }
+
+   pub fn switch_on_pick(&self, user: u64) {
+      self.with(|state| state.picking = Some(user));
+   }
+
    pub fn hold(&self, held: HeldKeys) {
       self.with(|state| state.held = held);
    }
@@ -610,6 +625,19 @@ impl Recorder {
    pub fn trace(&self) -> Vec<String> {
       self.with(|state| state.trace.clone())
    }
+
+   /// What the scenario has happen during the next web request.
+   fn meanwhile(&self) {
+      let deliver = self.with(|state| {
+         if let Some(user) = state.switch.take() {
+            state.front = user;
+         }
+         state.fetch.take()
+      });
+      if let Some(deliver) = deliver {
+         deliver();
+      }
+   }
 }
 
 impl Platform for Recorder {
@@ -623,13 +651,8 @@ impl Platform for Recorder {
             headers: request.headers.clone(),
             body:    request.body.clone().unwrap_or_default(),
          });
-         if let Some(user) = state.switch.take() {
-            state.front = user;
-         }
       });
-      if let Some(deliver) = self.with(|state| state.fetch.take()) {
-         deliver();
-      }
+      self.meanwhile();
       self.with(|state| {
          state
             .web
@@ -649,6 +672,32 @@ impl Platform for Recorder {
                   message: "the scenario has no answer".to_owned(),
                }
             })
+      })
+   }
+
+   fn upload(
+      &self,
+      request: &Request,
+      body: &mut dyn Read,
+      _len: u64,
+   ) -> Result<Response, FetchError> {
+      let mut bytes = vec![0; 1];
+      let read = body.read_exact(&mut bytes).and_then(|()| {
+         self.meanwhile();
+         body.read_to_end(&mut bytes)
+      });
+      read.map_err(|err| {
+         FetchError::Platform {
+            url:     request.url.clone(),
+            message: err.to_string(),
+         }
+      })?;
+      self.send(&Request {
+         url:              request.url.clone(),
+         method:           request.method.clone(),
+         headers:          request.headers.clone(),
+         body:             Some(bytes),
+         follow_redirects: request.follow_redirects,
       })
    }
 
@@ -1249,6 +1298,16 @@ impl Platform for Recorder {
 
    fn show_folder(&self, _dir: &Path) -> Result<(), UiRefusal> {
       self.asked("show_folder".to_owned(), Host::desktop_ui)
+   }
+
+   fn open_path(&self, title: &str) -> Result<Option<PathBuf>, UiRefusal> {
+      self.asked(format!("open_path {title}"), Host::desktop_ui)?;
+      Ok(self.with(|state| {
+         if let Some(user) = state.picking.take() {
+            state.front = user;
+         }
+         state.files.pop_front()
+      }))
    }
 
    fn save_path(&self, suggested: &str) -> Result<Option<PathBuf>, UiRefusal> {

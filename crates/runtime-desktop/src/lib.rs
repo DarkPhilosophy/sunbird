@@ -160,6 +160,7 @@ mod voice_join;
 use std::{
    collections::HashMap,
    ffi::c_void,
+   io::Read,
    path::{
       Path,
       PathBuf,
@@ -977,6 +978,15 @@ impl Platform for Desktop {
       fetch::send(request)
    }
 
+   fn upload(
+      &self,
+      request: &Request,
+      body: &mut dyn Read,
+      len: u64,
+   ) -> Result<Response, FetchError> {
+      fetch::upload(request, body, len)
+   }
+
    fn query(&self, database: &Path, sql: &str, args: &[String]) -> Result<Rows, StoreError> {
       phoenix_runtime::store::sqlite(database, sql, args)
    }
@@ -1629,6 +1639,10 @@ impl Platform for Desktop {
 
    fn show_folder(&self, dir: &Path) -> Result<(), UiRefusal> {
       gpui_theme::show_dir(dir).map_err(|_| UiRefusal::Failed)
+   }
+
+   fn open_path(&self, title: &str) -> Result<Option<PathBuf>, UiRefusal> {
+      phoenix_ui_desktop::open_path(title).map_err(|_| UiRefusal::Failed)
    }
 
    fn save_path(&self, suggested: &str) -> Result<Option<PathBuf>, UiRefusal> {

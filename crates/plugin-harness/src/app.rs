@@ -2,6 +2,8 @@
 
 use std::{
    env,
+   fs,
+   path::PathBuf,
    process::Command,
    thread,
    time::{
@@ -1806,6 +1808,13 @@ impl App {
       RECORDER.accounts(front, parallel);
    }
 
+   /// Turns the plugin off during its next web request, an upload halfway
+   /// through its body.
+   pub fn turn_off_on_fetch(&self) {
+      let name = self.session.name().to_owned();
+      RECORDER.on_fetch(Box::new(move || phoenix_runtime::set_enabled(&name, false)));
+   }
+
    /// Has the web page at `url` answer with `html` from here on.
    pub fn page_at(&self, url: &str, html: &str) {
       RECORDER.web(url, 200, html.as_bytes().to_vec(), None);
@@ -1872,6 +1881,32 @@ impl App {
    /// Scripts the next sound picker result. Unscripted picks cancel.
    pub fn pick_sound(&self, result: Result<bool, phoenix_runtime::UiRefusal>) {
       RECORDER.pick_sound(result);
+   }
+
+   /// Has the user pick a file called `name` holding `bytes` in the next file
+   /// dialog the plugin opens, and returns its path. Unscripted dialogs are
+   /// cancelled.
+   ///
+   /// # Panics
+   ///
+   /// When the file can't be written.
+   pub fn pick_file(&self, name: &str, bytes: &[u8]) -> PathBuf {
+      let stamp = SystemTime::now()
+         .duration_since(UNIX_EPOCH)
+         .unwrap_or_default()
+         .as_nanos();
+      let folder = self.session.files.join(format!("picked-{stamp}"));
+      let path = folder.join(name);
+      fs::create_dir(folder)
+         .and_then(|()| fs::write(&path, bytes))
+         .expect("the file is written");
+      RECORDER.pick_file(path.clone());
+      path
+   }
+
+   /// Switches accounts while the next file dialog is open.
+   pub fn switch_on_pick(&self, user: u64) {
+      RECORDER.switch_on_pick(user);
    }
 
    /// The parts of Discord the plugin keeps hidden, by the client's name
