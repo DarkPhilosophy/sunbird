@@ -92,9 +92,9 @@ impl Job {
       self.tell();
    }
 
+   /// The next [`Self::tell`] says so.
    pub fn fails(&self, why: String) {
       self.failed.replace(Some(why));
-      self.tell();
    }
 
    pub fn has_failed(&self) -> bool {

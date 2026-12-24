@@ -361,6 +361,9 @@ async fn run(job: Rc<Job>) {
                jobs.remove(oldest);
             }
          });
+         // A message takes clicks only when they are asked for as it is drawn.
+         hear_clicks();
+         job.tell();
       },
    }
    hear_clicks();
