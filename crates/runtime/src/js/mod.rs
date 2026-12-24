@@ -274,30 +274,16 @@ pub(super) const RETIRED: [(&str, &str); 2] = [
 
 /// Which plugins the user turned off or on against their default and how
 /// they set each plugin's settings, kept in `home/plugins.json`.
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 struct Choices<'a> {
-   #[serde(default)]
-   disabled:     BTreeSet<String>,
-   #[serde(default)]
-   enabled:      BTreeSet<String>,
-   #[serde(default)]
-   settings:     Cow<'a, ChosenMap>,
-   #[serde(default)]
-   staff:        bool,
-   #[serde(default)]
-   remote_shell: bool,
-}
-
-impl Default for Choices<'_> {
-   fn default() -> Self {
-      Self {
-         disabled:     BTreeSet::new(),
-         enabled:      BTreeSet::new(),
-         settings:     Cow::Owned(BTreeMap::new()),
-         staff:        false,
-         remote_shell: false,
-      }
-   }
+   disabled:       BTreeSet<String>,
+   enabled:        BTreeSet<String>,
+   settings:       Cow<'a, ChosenMap>,
+   staff:          bool,
+   remote_shell:   bool,
+   #[cfg(any(target_os = "android", test))]
+   developer_mode: bool,
 }
 
 impl Choices<'_> {
@@ -901,6 +887,8 @@ impl Engine {
             settings,
             staff: crate::staff_enabled(),
             remote_shell,
+            #[cfg(any(target_os = "android", test))]
+            developer_mode: crate::developer_mode(),
          })
       });
       let path = state().choices_path();
@@ -1286,6 +1274,8 @@ pub fn load_plugins(
    let choices = Choices::read(&state.choices_path(), &dir)?;
    crate::STAFF.store(choices.staff, std::sync::atomic::Ordering::Release);
    crate::set_remote_shell_flag(choices.remote_shell);
+   #[cfg(any(target_os = "android", test))]
+   crate::DEVELOPER_MODE.store(choices.developer_mode, std::sync::atomic::Ordering::Release);
    if let Some(platform) = crate::platform() {
       platform.staff(&state.image);
    }
@@ -1357,6 +1347,16 @@ pub fn load_plugins(
 #[cfg(test)]
 mod tests {
    use super::*;
+
+   #[test]
+   fn developer_mode_is_opt_in_and_survives_a_restart() {
+      let mut choices: Choices<'_> = serde_json::from_str(r#"{"staff":true}"#).unwrap();
+      assert!(!choices.developer_mode);
+      choices.developer_mode = true;
+      let saved = serde_json::to_vec(&choices).unwrap();
+      let loaded: Choices<'_> = serde_json::from_slice(&saved).unwrap();
+      assert!(loaded.developer_mode && loaded.staff);
+   }
 
    #[test]
    fn folder_icons_move_into_better_folders_once() {

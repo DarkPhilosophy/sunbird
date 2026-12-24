@@ -242,6 +242,8 @@ static PLATFORM: OnceLock<&'static dyn Platform> = OnceLock::new();
 /// Phoenix's Staff Settings page reads `(user.flags | flag_override) & 1`, and
 /// the platforms set that bit while this is on.
 static STAFF: AtomicBool = AtomicBool::new(false);
+#[cfg(any(target_os = "android", test))]
+static DEVELOPER_MODE: AtomicBool = AtomicBool::new(false);
 
 /// Keeps every plugin off for this start without saving that over the user's
 /// choices. Set by the platform before [`start`].
@@ -892,6 +894,18 @@ pub fn set_staff_enabled(enabled: bool) {
    if let Some(engine) = engine() {
       engine.save_choices();
    }
+}
+
+#[cfg(any(target_os = "android", test))]
+#[must_use]
+pub fn developer_mode() -> bool {
+   DEVELOPER_MODE.load(Ordering::Acquire)
+}
+
+#[cfg(any(target_os = "android", test))]
+pub fn set_developer_mode(enabled: bool) {
+   DEVELOPER_MODE.store(enabled, Ordering::Release);
+   save_choices();
 }
 
 /// Whether the localhost debug shell (`127.0.0.1:4242`) is enabled.

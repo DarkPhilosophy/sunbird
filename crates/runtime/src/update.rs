@@ -7,6 +7,9 @@
 //! verify its CRC-32 against `version.json` and hot-reload it. A loader
 //! update is the platform's ([`crate::Platform::update_loader`]).
 
+#[cfg(any(target_os = "android", test))]
+pub mod android;
+
 use std::{
    collections::{
       BTreeMap,
