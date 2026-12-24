@@ -432,11 +432,13 @@ pub fn render(contribution: ContributionId, id: &str) -> Option<Outcome> {
       return None;
    };
    let is_markup = markup().contains(&decorator);
-   // Only lines under a message's text draw icons ahead of text. Elsewhere the
-   // text stands for them.
-   let icons_drawn = patches().contributions.iter().any(|known| {
+   let is_content = patches().contributions.iter().any(|known| {
       known.id == contribution && known.target == Target::Content
    });
+   // Only lines under a message's text draw icons ahead of text, and on Android
+   // alone, whose resources they name. Elsewhere the text stands for them.
+   let icons_drawn = is_content && !cfg!(target_os = "ios");
+   let text_alone = is_markup || (is_content && !icons_drawn);
    let Ok(id) = id.parse() else {
       return Some(Outcome::Text(None));
    };
@@ -458,10 +460,9 @@ pub fn render(contribution: ContributionId, id: &str) -> Option<Outcome> {
          },
          color: rendered.color().map(i64::from),
          tint:  rendered.tint.map(i64::from),
-         // Markup is text alone, as on desktop.
          icons: rendered
             .icons()
-            .filter(|_| !is_markup)
+            .filter(|_| !text_alone)
             .filter_map(|icon| icon.uri.clone())
             .collect(),
          icon_tint: rendered
