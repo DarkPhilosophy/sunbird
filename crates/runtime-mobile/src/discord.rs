@@ -222,10 +222,7 @@ pub fn intercept_call(frame: &[u8]) -> Action {
    };
    let (method, url) = (method.to_owned(), url.to_owned());
    if only_here(&method, &url, &call.body) {
-      if let Some(answer) = unknown_message(&call, keys) {
-         bridge::dispatch_deferred(answer);
-      }
-      return Action::Drop;
+      return unknown_message(&call, keys);
    }
    observe_call(&call, keys, &method, &url);
    let headers = headers(&call.args, keys.headers);
@@ -243,10 +240,14 @@ pub fn intercept_call(frame: &[u8]) -> Action {
    }
 }
 
-/// The host's frame with [`UNKNOWN_MESSAGE`] as the answer to `call`, which
-/// never reaches it.
-fn unknown_message(call: &HostCall, keys: Numbers) -> Option<Vec<u8>> {
-   let id = call.args.field(keys.id).and_then(Value::as_i32)?;
+/// Keeps `call` from the host, whose frame with [`UNKNOWN_MESSAGE`] the client
+/// gets as the answer.
+fn unknown_message(call: &HostCall, keys: Numbers) -> Action {
+   let Some(id) = call.args.field(keys.id).and_then(Value::as_i32) else {
+      return Action::Drop;
+   };
+   // No reply to it comes from the host, for anything to wait for.
+   drop(take_response(key(id)));
    let (status, body) = UNKNOWN_MESSAGE;
    let json = Value::Str("application/json".to_owned());
    let args = Value::Obj(vec![
@@ -257,38 +258,45 @@ fn unknown_message(call: &HostCall, keys: Numbers) -> Option<Vec<u8>> {
          Value::Map(vec![("content-type".to_owned(), json)]),
       ),
    ]);
-   Some(encode_host_event(keys.http, &args, body))
+   bridge::dispatch_deferred(encode_host_event(keys.http, &args, body));
+   Action::Drop
 }
 
 /// What becomes of the frame `call` was read from for the hooks' `action`
 /// on it.
 fn acted(mut call: HostCall, keys: Numbers, url: &str, action: RequestAction) -> Action {
-   match action {
-      RequestAction::Pass => Action::Pass,
-      RequestAction::Drop => Action::Drop,
+   let (moved, body) = match action {
+      RequestAction::Pass => (None, None),
+      RequestAction::Drop => return Action::Drop,
       RequestAction::Respond { .. } => {
          log::warn!("discord onRequest: mobile can't answer a request, dropping it");
-         Action::Drop
+         return Action::Drop;
       },
-      RequestAction::Replace(body) => {
-         replace_body(&mut call, keys, body);
-         Action::Replace(call.encode())
-      },
+      RequestAction::Replace(body) => (None, Some(body)),
       RequestAction::Rewrite { path, body } => {
-         let Some(target) = rewritten_url(url, &path) else {
-            return Action::Pass;
-         };
-         if let Value::Obj(fields) = &mut call.args {
-            for (key, value) in fields.iter_mut() {
-               if *key == keys.url {
-                  *value = Value::Str(target.clone());
-               }
-            }
-         }
-         replace_body(&mut call, keys, body);
-         Action::Replace(call.encode())
+         rewritten_url(url, &path).map_or((None, None), |target| (Some(target), Some(body)))
       },
+   };
+   if let Some(method) = call.args.field(keys.method).and_then(Value::as_str) {
+      let url = moved.as_deref().unwrap_or(url);
+      if only_here(method, url, body.as_deref().unwrap_or(&call.body)) {
+         return unknown_message(&call, keys);
+      }
    }
+   let Some(body) = body else {
+      return Action::Pass;
+   };
+   if let Some(target) = moved
+      && let Value::Obj(fields) = &mut call.args
+   {
+      for (key, value) in fields.iter_mut() {
+         if *key == keys.url {
+            *value = Value::Str(target.clone());
+         }
+      }
+   }
+   replace_body(&mut call, keys, body);
+   Action::Replace(call.encode())
 }
 
 /// A request its hooks hold back, and what it takes to send it.
@@ -702,10 +710,16 @@ mod tests {
       Action,
       Numbers,
       Place,
+      RequestAction,
       Unpark,
       Value,
+      acted,
       intercept_call,
+      key,
+      take_response,
+      track_response,
       wants,
+      watch_response,
    };
    use phoenix_wire::{
       DispatchEvent,
@@ -738,6 +752,22 @@ mod tests {
       code: u32,
    }
 
+   /// How often Phoenix hears that Discord has no such message as the answer to
+   /// its request `id`.
+   fn told_unknown(id: i32) -> usize {
+      let keys = Numbers::get().expect("every name has a number");
+      let told = |frame: &[u8]| {
+         let items = decode_dispatch(frame).expect("a frame the guest can read");
+         matches!(&items[0].event, DispatchEvent::Host { event, args, body }
+            if *event == keys.http
+               && args.field(keys.id).and_then(Value::as_i32) == Some(id)
+               && args.field(keys.status).and_then(Value::as_i32) == Some(404)
+               && args.field(keys.error).is_none()
+               && serde_json::from_slice::<Refusal>(body).is_ok_and(|told| told.code == 10008))
+      };
+      crate::bridge::take_deferred_for_tests(told).len()
+   }
+
    #[test]
    fn nothing_about_a_message_shown_here_reaches_the_host() {
       let id = phoenix_runtime::local::next_id(0);
@@ -767,20 +797,7 @@ mod tests {
       }
 
       // Phoenix hears at once that Discord has no such message.
-      let keys = Numbers::get().unwrap();
-      let answers = crate::bridge::take_deferred_for_tests()
-         .iter()
-         .filter(|frame| {
-            let items = decode_dispatch(frame).expect("a frame the guest can read");
-            matches!(&items[0].event, DispatchEvent::Host { event, args, body }
-               if *event == keys.http
-                  && args.field(keys.id).and_then(Value::as_i32) == Some(41)
-                  && args.field(keys.status).and_then(Value::as_i32) == Some(404)
-                  && args.field(keys.error).is_none()
-                  && serde_json::from_slice::<Refusal>(body).is_ok_and(|told| told.code == 10008))
-         })
-         .count();
-      assert_eq!(answers, kept.len());
+      assert_eq!(told_unknown(41), kept.len());
 
       let other = id + 1;
       for (method, path, body) in [
@@ -796,6 +813,50 @@ mod tests {
             "{method} {path}"
          );
       }
+   }
+
+   #[test]
+   fn a_held_request_is_looked_at_again_as_it_leaves() {
+      const SEND: &str = "https://discord.com/api/v9/channels/1/messages";
+      let id = phoenix_runtime::local::next_id(0);
+      // What becomes of a message the client sends for the hooks' `action`.
+      let leaves = |action| {
+         let frame = request(43, "POST", "/channels/1/messages", r#"{"content":"hello"}"#);
+         let keys = Numbers::get().unwrap();
+         phoenix_runtime::local::keep("shown here");
+         let watched = watch_response("POST", SEND).expect("its answer tells of the text");
+         track_response(key(43), watched);
+         let call = HostCall::decode(&frame).unwrap();
+         let action = acted(call, keys, SEND, action);
+         (action, take_response(key(43)).is_some())
+      };
+      let naming = |id: u64| format!(r#"{{"content":"see {id}"}}"#).into_bytes();
+      let elsewhere = |path: String| {
+         RequestAction::Rewrite {
+            path,
+            body: b"{}".to_vec(),
+         }
+      };
+
+      for action in [
+         RequestAction::Replace(naming(id)),
+         elsewhere(format!("/channels/1/messages/{id}/threads")),
+      ] {
+         let (action, answer_awaited) = leaves(action);
+         assert!(matches!(action, Action::Drop));
+         assert!(!answer_awaited, "Discord never answers it");
+         assert_eq!(told_unknown(43), 1);
+      }
+      for action in [
+         RequestAction::Replace(naming(id + 1)),
+         elsewhere(format!("/channels/1/messages/{}/threads", id + 1)),
+      ] {
+         let (action, answer_awaited) = leaves(action);
+         assert!(matches!(action, Action::Replace(_)));
+         assert!(answer_awaited);
+      }
+      assert!(matches!(leaves(RequestAction::Pass), (Action::Pass, true)));
+      assert_eq!(told_unknown(43), 0);
    }
 
    #[test]

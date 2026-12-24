@@ -251,7 +251,11 @@ mod tests {
       // What `deliver` gives the guest, as the socket's id and the message.
       let delivered = || {
          deliver("MESSAGE_CREATE", r#"{"id":"5"}"#);
-         crate::bridge::take_deferred_for_tests()
+         let ours = |frame: &[u8]| {
+            let items = decode_dispatch(frame).expect("a frame the guest can read");
+            matches!(&items[0].event, DispatchEvent::Host { event, .. } if *event == ws)
+         };
+         crate::bridge::take_deferred_for_tests(ours)
             .iter()
             .filter_map(|frame| {
                let items = decode_dispatch(frame).expect("a frame the guest can read");
