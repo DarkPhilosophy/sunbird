@@ -18,7 +18,10 @@ use hosts::{
    Uploaded,
    failed,
 };
-use job::Job;
+use job::{
+   Job,
+   size,
+};
 use sunbird::plugin::{
    commands::{
       Choice as OptionChoice,
@@ -30,7 +33,11 @@ use sunbird::plugin::{
       OptionKind,
       OptionValue,
       Outcome,
+      PickedFile,
+      Refusal as WhyRefused,
+      RefusedFiles,
       declare_command,
+      on_refused_files,
       pick_file,
    },
    discord_write::{
@@ -49,6 +56,10 @@ use sunbird::plugin::{
       Level,
       write as log_write,
    },
+   settings::{
+      Value,
+      set,
+   },
    types::{
       Icon,
       Place,
@@ -66,6 +77,7 @@ use sunbird::plugin::{
       Node,
       add_attach_action,
       add_message_click,
+      choose,
       clicked_on,
       copy,
       current_place,
@@ -80,6 +92,8 @@ use sunbird_sdk::Slot;
 const TICK_MS: u32 = 500;
 /// How many failed uploads keep their file open for another try.
 const FAILED_KEPT: usize = 3;
+/// The largest file any host takes, in bytes.
+const LARGEST: u64 = 1 << 30;
 
 /// An arrow up out of a tray, in the chat bar's 20px box.
 const GLYPH: &str = concat!(
@@ -97,6 +111,8 @@ const GLYPH: &str = concat!(
 enum Task {
    /// The file picker, for `/upload`.
    Pick,
+   /// Files Discord refuses.
+   Refused,
    /// Another try of a failed upload.
    Retry,
    Tick,
@@ -158,6 +174,16 @@ enum Look {
    Link,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Choice)]
+enum Refused {
+   #[choice(value = "ask", label = "Ask to upload them")]
+   Ask,
+   #[choice(value = "always", label = "Upload them")]
+   Always,
+   #[choice(value = "never", label = "Leave them to Discord")]
+   Never,
+}
+
 #[derive(sunbird_sdk::Settings)]
 struct Options {
    #[setting(
@@ -176,6 +202,14 @@ struct Options {
       default = Shown::Menu
    )]
    shown:       Shown,
+   #[setting(
+      key = "refused",
+      title = "Files too large for Discord",
+      description = "Files up to 1 GB you drop, paste or add that Discord won't take. Only on \
+                     Windows and Linux, and not with Nitro",
+      default = Refused::Ask
+   )]
+   refused:     Refused,
    #[setting(key = "after", title = "After an upload", default = After::Send)]
    after:       After,
    #[setting(
@@ -227,6 +261,10 @@ thread_local! {
    static ROW: RefCell<Option<Action>> = const { RefCell::new(None) };
    /// Hears presses on "Retry" while there are uploads.
    static CLICKS: RefCell<Option<Mounted>> = const { RefCell::new(None) };
+   /// Has Discord ask about files it refuses.
+   static REFUSED: RefCell<Option<RefusedFiles>> = const { RefCell::new(None) };
+   /// The limit of the refused files that wait for the user's answer.
+   static LIMIT: Cell<u64> = const { Cell::new(0) };
    static ASKED: RefCell<VecDeque<Asked>> = const { RefCell::new(VecDeque::new()) };
    /// Uploads under way and those that failed, oldest first.
    static JOBS: RefCell<Vec<Rc<Job>>> = const { RefCell::new(Vec::new()) };
@@ -284,11 +322,16 @@ async fn pick(place: Place, host: Option<Host>) {
    let (Some(channel), Some(me)) = (place.channel, current_user()) else {
       return toast("Open a channel to send a file in");
    };
-   let file = match pick_file().await {
-      Ok(Some(file)) => file,
-      Ok(None) => return,
-      Err(why) => return toast(&format!("Can't upload: {why}")),
-   };
+   match pick_file().await {
+      Ok(Some(file)) => upload(file, place, channel, me, host).await,
+      Ok(None) => {},
+      Err(why) => toast(&format!("Can't upload: {why}")),
+   }
+}
+
+/// Uploads `file` to `host`, else the one in the settings, for `channel` as
+/// `me`.
+async fn upload(file: PickedFile, place: Place, channel: u64, me: u64, host: Option<Host>) {
    let options = Options::load();
    let host = host.unwrap_or(options.host);
    let name = file.name();
@@ -303,6 +346,69 @@ async fn pick(place: Place, host: Option<Host>) {
    let job = Rc::new(Job::new(file, name, host, place, channel, me));
    JOBS.with_borrow_mut(|jobs| jobs.push(Rc::clone(&job)));
    run(job).await;
+}
+
+/// Whether the user wants `files`, which are over `limit` bytes, uploaded.
+async fn wants(files: &[PickedFile], limit: u64) -> bool {
+   let options = Options::load();
+   if options.refused == Refused::Always {
+      return true;
+   }
+   let limit = size(limit);
+   let host = options.host.name();
+   let (title, text) = match files {
+      [file] => {
+         (
+            "Upload this file to a host?",
+            format!(
+               "{} is {}, and Discord takes {limit} here. It would go to {host}, where anyone with \
+                its link can open it.",
+               file.name(),
+               size(file.size()),
+            ),
+         )
+      },
+      _ => {
+         (
+            "Upload these files to a host?",
+            format!(
+               "{} files are over the {limit} Discord takes here. They would go to {host}, where \
+                anyone with their links can open them.",
+               files.len(),
+            ),
+         )
+      },
+   };
+   let answers = ["Upload", "Always upload", "Cancel"].map(|label| {
+      Row {
+         label:  label.to_owned(),
+         icon:   None,
+         danger: false,
+      }
+   });
+   match choose(Some(title.to_owned()), Some(text), answers.to_vec()).await {
+      Some(0) => true,
+      Some(1) => {
+         if !set("refused", &Value::Text(Refused::Always.as_str().to_owned())) {
+            log_write(Level::Warn, "the answer to upload always is not saved");
+         }
+         true
+      },
+      _ => false,
+   }
+}
+
+/// Has Discord ask about files it refuses, unless the user wants those left to
+/// it.
+fn watch_refused(refused: Refused) {
+   if refused == Refused::Never {
+      drop(REFUSED.take());
+   } else if REFUSED.with_borrow(Option::is_none) {
+      match on_refused_files(Task::Refused.into()) {
+         Ok(watch) => REFUSED.set(Some(watch)),
+         Err(why) => log_write(Level::Info, &format!("files too large stay with Discord: {why}")),
+      }
+   }
 }
 
 /// Uploads `job`'s file and delivers its link. One that fails stays, for the
@@ -508,13 +614,17 @@ impl Plugin for FileUpload {
       )
       .map_err(|err| format!("no /upload: {err:?}"))?;
       COMMAND.set(Some(command));
-      show(Options::load().shown);
+      let options = Options::load();
+      show(options.shown);
+      watch_refused(options.refused);
       Ok(())
    }
 
    async fn setting_changed(key: OptionsKey, options: Options) {
-      if matches!(key, OptionsKey::Shown) {
-         show(options.shown);
+      match key {
+         OptionsKey::Shown => show(options.shown),
+         OptionsKey::Refused => watch_refused(options.refused),
+         _ => {},
       }
    }
 
@@ -546,6 +656,26 @@ impl Plugin for FileUpload {
       }
    }
 
+   fn takes_refused_files(_tag: Task, why: WhyRefused, sizes: Vec<u64>, limit: u64) -> bool {
+      let takes = why == WhyRefused::TooLarge && sizes.iter().all(|&size| size <= LARGEST);
+      if takes {
+         LIMIT.set(limit);
+      }
+      takes
+   }
+
+   async fn refused_files(_tag: Task, files: Vec<PickedFile>, place: Place) {
+      let (Some(channel), Some(me)) = (place.channel, current_user()) else {
+         return toast("Open a channel to send a file in");
+      };
+      if !wants(&files, LIMIT.get()).await {
+         return;
+      }
+      for file in files {
+         upload(file, place, channel, me, None).await;
+      }
+   }
+
    fn message_clicked(_tag: Task, message: &ClickedMessage) -> bool {
       // The rest of the message is Discord's, with its "Dismiss message".
       let Some(id) = message.id().filter(|_| clicked_on() == ClickSpot::Decoration) else {
@@ -569,6 +699,8 @@ impl Plugin for FileUpload {
                pick(place, host).await;
             }
          },
+         // Never deferred.
+         Task::Refused => {},
          Task::Retry => {
             let job = JOBS.with_borrow(|jobs| {
                jobs

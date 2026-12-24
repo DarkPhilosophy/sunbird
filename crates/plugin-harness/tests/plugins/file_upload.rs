@@ -350,3 +350,64 @@ scenario!(shows_where_the_setting_says, |app| {
    app.button(MountSlot::ComposerActions).press();
    assert_eq!(app.requests().len(), before + 1);
 });
+
+/// Has Discord refuse `files` for being over nine bytes.
+fn refused(app: &App, channel: Channel, files: &[&str]) -> bool {
+   let files = files
+      .iter()
+      .map(|name| (*name, b"0123456789".as_slice()))
+      .collect::<Vec<_>>();
+   app.refuse_files(channel, 9, &files)
+}
+
+scenario!(asks_before_it_uploads_what_discord_refuses, |app| {
+   if matches!(app.host(), Host::Android | Host::Ios) {
+      return;
+   }
+   let shown = relaying(app, "png");
+   let hidden = format!("[\u{2065}]({shown})");
+   let channel = posting(app, &hidden);
+
+   // Dismissed, which leaves Discord's own dialog away all the same.
+   assert!(refused(app, channel, &["photo.png"]));
+   assert_eq!(app.raw_requests(), []);
+
+   app.pick(2);
+   assert!(refused(app, channel, &["photo.png"]));
+   assert_eq!(app.raw_requests(), []);
+
+   app.pick(0);
+   assert!(refused(app, channel, &["photo.png"]));
+   assert_eq!(app.requests(), [message(channel, &hidden)]);
+});
+
+scenario!(stops_asking_once_told_to_always_upload, |app| {
+   if matches!(app.host(), Host::Android | Host::Ios) {
+      return;
+   }
+   let shown = relaying(app, "png");
+   let hidden = format!("[\u{2065}]({shown})");
+   let channel = posting(app, &hidden);
+
+   app.pick(1);
+   assert!(refused(app, channel, &["photo.png", "other.png"]));
+   // A question would go unanswered here, and nothing would be sent.
+   assert!(refused(app, channel, &["photo.png"]));
+
+   assert_eq!(app.requests(), [0; 3].map(|_| message(channel, &hidden)));
+});
+
+scenario!(leaves_refused_files_to_discord_when_told_to, |app| {
+   if matches!(app.host(), Host::Android | Host::Ios) {
+      return;
+   }
+   let shown = relaying(app, "png");
+   let hidden = format!("[\u{2065}]({shown})");
+   let channel = posting(app, &hidden);
+   app.setting("refused").pick("never");
+   assert!(!refused(app, channel, &["photo.png"]));
+
+   app.setting("refused").pick("always");
+   assert!(refused(app, channel, &["photo.png"]));
+   assert_eq!(app.requests(), [message(channel, &hidden)]);
+});
