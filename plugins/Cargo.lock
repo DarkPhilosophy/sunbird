@@ -125,6 +125,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cursor-screenshare"
+version = "1.0.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "custom-idle"
 version = "0.1.0"
 dependencies = [

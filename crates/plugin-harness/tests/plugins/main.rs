@@ -19,6 +19,7 @@ mod clear_urls;
 mod collapse_channels;
 mod copy_user_urls;
 mod ctrl_enter_send;
+mod cursor_screenshare;
 mod custom_idle;
 mod custom_sounds;
 mod custom_timestamps;

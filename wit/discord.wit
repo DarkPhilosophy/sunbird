@@ -107,6 +107,8 @@ interface discord {
 
    /// What Go Live can share. Windows only.
    share-sources: async func() -> result<go-live-sources, string>;
+   /// The id of the display under the cursor, if available. Windows x86-64 only.
+   cursor-screen: func() -> option<string>;
    /// What the account's last Go Live start shared, from any path (a plugin, Discord's own picker
    /// or Change Stream), which is the running stream's while one runs. Windows x86-64 only.
    last-share: func() -> option<share>;

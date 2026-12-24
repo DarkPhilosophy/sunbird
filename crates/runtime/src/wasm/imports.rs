@@ -1672,6 +1672,10 @@ impl discord::Host for Guest {
       self.watch(tag, route, false, false)
    }
 
+   fn cursor_screen(&mut self) -> Option<String> {
+      crate::platform()?.cursor_screen()
+   }
+
    fn last_share(&mut self) -> Option<discord::Share> {
       let share = crate::platform()?.last_share()?;
       Some(discord::Share {
