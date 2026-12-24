@@ -458,8 +458,10 @@ pub fn render(contribution: ContributionId, id: &str) -> Option<Outcome> {
          },
          color: rendered.color().map(i64::from),
          tint:  rendered.tint.map(i64::from),
+         // Markup is text alone, as on desktop.
          icons: rendered
             .icons()
+            .filter(|_| !is_markup)
             .filter_map(|icon| icon.uri.clone())
             .collect(),
          icon_tint: rendered
