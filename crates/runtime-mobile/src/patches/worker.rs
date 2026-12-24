@@ -83,6 +83,8 @@ pub enum Job {
    Evaluated(ContributionId, Place, Outcome),
    Press(ContributionId, Place),
    Suggest,
+   /// Fits the message box to what is typed in it.
+   ArrangeComposer,
    Pick {
       input: i32,
       name:  String,
@@ -303,9 +305,10 @@ pub fn try_queue(job: Job) -> bool {
 
 /// Runs `job`'s plugin calls, then returns the ops it leaves for the screen.
 /// The engine and the patch state are never held together.
+#[expect(clippy::too_many_lines, reason = "one arm per job")]
 pub fn run(job: Job) -> Vec<Op> {
    match job {
-      Job::Refresh(target) => patches().redraw(target),
+      Job::Refresh(target) => patches().refreshed(target),
       Job::ConfirmDelete(id, on) => delete_confirm::answer(id, on),
       Job::Select {
          pager,
@@ -346,7 +349,7 @@ pub fn run(job: Job) -> Vec<Op> {
       },
       Job::ClosePage(id) => pages::close(id),
       Job::PagePress { page, index } => callback(|engine| page_press(engine, page, index)),
-      Job::RefreshHidden => patches().reconcile_hidden(),
+      Job::RefreshHidden => patches().refresh_hidden(),
       Job::RefreshSendHold => patches().reconcile_send_hold(),
       Job::HoldSend(button) => send_hold::press(button),
       Job::Block {
@@ -362,6 +365,7 @@ pub fn run(job: Job) -> Vec<Op> {
       },
       Job::Press(contribution, place) => press(contribution, &place),
       Job::Suggest => patches().suggested(),
+      Job::ArrangeComposer => patches().arrange_composer(),
       Job::Pick { input, name } => patches().pick(input, &name),
       Job::Submit { input, text, frame } => commands::submit(input, &text, &frame),
       Job::InsertComposer { text, answer } => commands::insert_composer(&text, &answer),

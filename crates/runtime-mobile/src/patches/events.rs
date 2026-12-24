@@ -136,6 +136,7 @@ impl Patches {
       }
    }
 
+   #[expect(clippy::too_many_lines, reason = "one arm per kind of event")]
    pub(super) fn take_view(
       &mut self,
       node: i32,
@@ -180,6 +181,9 @@ impl Patches {
       {
          return true;
       }
+      if event == prop!("layout").key() {
+         self.composer_laid_out(node, payload);
+      }
       if event == Prop::CHANGE_TEXT.key() && self.mirror.is_composer(node) {
          let text = payload
             .field(Prop::TEXT.key())
@@ -187,6 +191,7 @@ impl Patches {
             .unwrap_or_default()
             .to_owned();
          self.mirror.set_composer_text(node, text);
+         self.composer_typed();
          if !self.commands.is_empty() {
             queue(Job::Suggest);
          }

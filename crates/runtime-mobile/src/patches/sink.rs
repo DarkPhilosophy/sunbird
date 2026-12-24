@@ -283,8 +283,8 @@ impl Patches {
          self.suggest(&mut extra);
       }
 
-      let mut kept_ops = self.reconcile_hidden();
-      kept_ops.extend(self.reconcile_send_hold());
+      let mut settled = self.refresh_hidden();
+      settled.extend(self.reconcile_send_hold());
       let slot_parents = self
          .slots
          .iter()
@@ -293,7 +293,7 @@ impl Patches {
       if touched.is_empty()
          && extra_deletes.is_empty()
          && extra.is_empty()
-         && kept_ops.is_empty()
+         && settled.is_empty()
          && patch_ops.is_empty()
          && list_updates.is_empty()
          && !restored
@@ -332,7 +332,7 @@ impl Patches {
             ids: splice.extra_deletes,
          });
       }
-      out.extend(kept_ops);
+      out.extend(settled);
       out.extend(extra);
       for pager in splice.left {
          out.extend(self.leave_tab(pager, None));
