@@ -124,7 +124,19 @@ const fn feedback(pressed: Press) -> bool {
          | Press::OpenPlugin(_)
          | Press::Listed(_)
          | Press::RepoListed(..)
-   )
+   ) || {
+      #[cfg(target_os = "android")]
+      {
+         matches!(
+            pressed,
+            Press::ToggleDeveloperMode | Press::InstallDiscord(_)
+         )
+      }
+      #[cfg(not(target_os = "android"))]
+      {
+         false
+      }
+   }
 }
 
 fn submit(field: Field) {
@@ -141,10 +153,24 @@ fn submit(field: Field) {
       return;
    }
    let Some(draft) = settings().drafts.remove(&field) else {
+      #[cfg(target_os = "android")]
+      if field == Field::DiscordVersion {
+         let _ = crate::picker::toast("Enter an Android version code.");
+      }
       return;
    };
    let input = draft.trim();
    match field {
+      #[cfg(target_os = "android")]
+      Field::DiscordVersion => {
+         match phoenix_runtime::update::android::version_code(input) {
+            Ok(code) => crate::discord_update::start(Some(code)),
+            Err(message) => {
+               settings().drafts.insert(field, draft);
+               let _ = crate::picker::toast(message);
+            },
+         }
+      },
       Field::Eval if !input.is_empty() => phoenix_runtime::evaluate(input),
       Field::Install if !input.is_empty() => {
          installed(phoenix_runtime::install(input), input);
@@ -312,6 +338,25 @@ fn press(pressed: Press) {
          phoenix_runtime::set_remote_shell_enabled(!phoenix_runtime::remote_shell_enabled());
       },
       Press::ToggleChannel => toggle_channel(),
+      #[cfg(target_os = "android")]
+      Press::ToggleDeveloperMode => {
+         if phoenix_runtime::developer_mode() {
+            crate::discord_update::disable_developer_mode();
+         } else {
+            std::thread::spawn(|| {
+               if confirm(
+                  "Enable Sunbird Developer Mode?",
+                  "Developer Mode unlocks unsupported tools, including installing unverified or \
+                   older Discord builds. These builds can break Sunbird patches or crash Discord. \
+                   You will not receive support while Developer Mode is enabled.",
+                  "Enable Developer Mode",
+               ) {
+                  phoenix_runtime::set_developer_mode(true);
+                  phoenix_runtime::refresh_settings();
+               }
+            });
+         }
+      },
       Press::SelectIconPack(index) => select_icon_pack(index),
       Press::DeleteIconPack(index) => delete_icon_pack(index),
       Press::PickIcon => crate::picker::pick(crate::settings::picked_icon),
@@ -325,7 +370,13 @@ fn press(pressed: Press) {
       },
       Press::StartDiscordUpdate => {
          #[cfg(target_os = "android")]
-         crate::discord_update::start();
+         crate::discord_update::start(None);
+      },
+      #[cfg(target_os = "android")]
+      Press::InstallDiscord(code) => crate::discord_update::start(Some(code)),
+      #[cfg(target_os = "android")]
+      Press::OpenDiscordUpdate if phoenix_runtime::developer_mode() => {
+         super::updater::fetch_versions();
       },
       Press::PluginEntry(id) => crate::js::settings_entry_pressed(id),
       Press::OpenMain
@@ -705,6 +756,18 @@ fn add_repo(draft: String) {
 /// Asks before adding repository `input`, since its plugins run with the
 /// user's Discord session and nobody has checked them.
 fn confirm_repo(input: &str) -> bool {
+   confirm(
+      "Add this repository?",
+      &format!(
+         "Plugins from {input} run inside Discord as you: they can read your messages, send \
+          messages and change your account. Sunbird does not review them. Add it only if you \
+          trust whoever runs it."
+      ),
+      "Add repository",
+   )
+}
+
+fn confirm(title: &str, text: &str, action: &str) -> bool {
    use crate::patches::menu::{
       MenuItem,
       SheetBody,
@@ -718,16 +781,12 @@ fn confirm_repo(input: &str) -> bool {
       }
    };
    let body = SheetBody {
-      text:      format!(
-         "Plugins from {input} run inside Discord as you: they can read your messages, send \
-          messages and change your account. Sunbird does not review them. Add it only if you \
-          trust whoever runs it."
-      ),
+      text:      text.to_owned(),
       monospace: false,
       highlight: false,
    };
-   show(Some("Add this repository?".to_owned()), Some(body), vec![
-      item("Add repository", true),
+   show(Some(title.to_owned()), Some(body), vec![
+      item(action, true),
       item("Cancel", false),
    ]) == Some(0)
 }

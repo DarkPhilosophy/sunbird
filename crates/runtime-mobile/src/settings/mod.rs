@@ -142,6 +142,10 @@ enum Press {
    /// The page that updates Discord itself, and starting that update.
    OpenDiscordUpdate,
    StartDiscordUpdate,
+   #[cfg(target_os = "android")]
+   InstallDiscord(u32),
+   #[cfg(target_os = "android")]
+   ToggleDeveloperMode,
    /// A progress bar's track, which reports its width for its fill's spring.
    Measure,
    OpenThemes,
@@ -237,6 +241,8 @@ enum Search {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Field {
    Eval,
+   #[cfg(target_os = "android")]
+   DiscordVersion,
    Install,
    ThemeUrl,
    IconUrl,
@@ -416,6 +422,8 @@ pub fn start() {
                   .collect::<Vec<_>>();
                state.drafts.retain(|field, _| {
                   match *field {
+                     #[cfg(target_os = "android")]
+                     Field::DiscordVersion => true,
                      Field::Eval
                      | Field::Install
                      | Field::Repository

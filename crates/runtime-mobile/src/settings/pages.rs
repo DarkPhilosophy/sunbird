@@ -558,6 +558,14 @@ fn discord_item() -> Option<Tree> {
    {
       use crate::discord_update::State;
       let (title, subtitle, progress, pill_text) = match crate::discord_update::state() {
+         State::Current if phoenix_runtime::developer_mode() => {
+            (
+               "Discord".to_owned(),
+               "Choose any Android version".to_owned(),
+               None,
+               "Choose",
+            )
+         },
          State::Current => return None,
          State::Available(build) => {
             (
@@ -729,6 +737,15 @@ fn plugin_row(
 
 fn debug_section() -> Tree {
    let debug_rows = vec![
+      #[cfg(target_os = "android")]
+      switch_row(
+         None,
+         "Developer Mode",
+         Some("Choose unverified or older Discord builds in Updater"),
+         phoenix_runtime::developer_mode(),
+         Press::ToggleDeveloperMode,
+         None,
+      ),
       switch_row(
          None,
          "Staff unlock",
