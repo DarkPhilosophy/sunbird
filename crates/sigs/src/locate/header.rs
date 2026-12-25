@@ -1186,7 +1186,8 @@ pub struct Zoom {
 /// The first factor of `scale`. The one after it follows the chat font size,
 /// which the buttons Discord draws on media leave out.
 pub fn zoom(ix: &Index<'_>, scale: Scale) -> Found<Zoom> {
-   /// A getter is `arg0 = setting; jump read`.
+   /// A getter is `arg0 = setting; jump read`, in a frame of its own in
+   /// 2.0.101321 for Intel macOS.
    const GETTER: usize = 32;
    let scale = match scale {
       Scale::Call(scale) => scale,
@@ -1198,9 +1199,20 @@ pub fn zoom(ix: &Index<'_>, scale: Scale) -> Found<Zoom> {
       },
    };
    let arg0 = ix.isa.arg(0).ok_or("no first argument register")?;
-   let reads = |pair: &[Step]| {
-      match (pair[0].op, pair[1].op) {
-         (Op::Addr { reg, target }, Op::Call(read) | Op::Jump(read)) if reg == arg0 => {
+   // What the last of `steps` calls or jumps to, with the address the first
+   // argument holds by then.
+   let reads = |steps: &[Step]| {
+      let (last, before) = steps.split_last()?;
+      let (Op::Call(read) | Op::Jump(read)) = last.op else {
+         return None;
+      };
+      let set = before.iter().rfind(|step| {
+         step.writes & 1 << arg0 != 0
+            || matches!(step.op, Op::Jump(_) | Op::Branch(_))
+            || flow::calls(step)
+      })?;
+      match set.op {
+         Op::Addr { reg, target } if reg == arg0 => {
             Some(Zoom {
                read,
                setting: target,
@@ -1217,10 +1229,11 @@ pub fn zoom(ix: &Index<'_>, scale: Scale) -> Found<Zoom> {
          let Op::Call(getter) = step.op else {
             return None;
          };
-         let inline = at.checked_sub(1).and_then(|before| reads(&steps[before..=at]));
-         Some(inline.or_else(|| {
+         Some(reads(&steps[..=at]).or_else(|| {
             let getter = ix.func(getter).ok().filter(|func| func.size() <= GETTER)?;
-            getter.steps().windows(2).find_map(reads)
+            let steps = getter.steps();
+            let mut read = (0..steps.len()).filter_map(|at| reads(&steps[..=at]));
+            read.next().filter(|_| read.next().is_none())
          }))
       })
       .collect::<Option<Vec<_>>>()
@@ -1578,5 +1591,36 @@ mod tests {
             setting: 3,
          })
       );
+   }
+
+   #[test]
+   fn a_getter_may_drop_its_frame_before_it_reads() {
+      let locate = |pop: u8| {
+         let code = vec![
+            0xE8, 6, 0, 0, 0, // call 0x100B
+            0xE8, 18, 0, 0, 0, // call 0x101C
+            0xC3, //
+            0x55, 0x48, 0x89, 0xE5, // push rbp; mov rbp, rsp
+            0x48, 0x8D, 0x3D, 0xEA, 0, 0, 0, // lea rdi, [0x1100]
+            pop, 0xE9, 17, 0, 0, 0, // pop; jmp 0x102D
+            0x55, 0x48, 0x89, 0xE5, // push rbp; mov rbp, rsp
+            0x48, 0x8D, 0x3D, 0xD9, 1, 0, 0, // lea rdi, [0x1200]
+            pop, 0xE9, 0, 0, 0, 0, // pop; jmp 0x102D
+            0xC3,
+         ];
+         let image = macho(code, &[1, 11, 17, 17]);
+         zoom(
+            &Index::new(&image, Isa::X86_64 { win64: false }),
+            Scale::Call(BASE),
+         )
+      };
+      assert_eq!(
+         locate(0x5D), // rbp
+         Ok(Zoom {
+            read:    BASE + 0x2D,
+            setting: BASE + 0x100,
+         })
+      );
+      assert!(locate(0x5F).is_err()); // rdi, which held the setting
    }
 }

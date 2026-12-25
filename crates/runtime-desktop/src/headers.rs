@@ -295,7 +295,10 @@ pub fn locate_zoom(ix: &crate::located::LazyIndex<'_>) {
          let read = unsafe { std::mem::transmute::<usize, ReadFn>(zoom.read) };
          let _ = ZOOM.set((read, zoom.setting));
       },
-      Err(err) => log::warn!("zoom: {err}"),
+      Err(err) => {
+         log::warn!("zoom: {err}");
+         locate_chrome_scale(ix);
+      },
    }
 }
 

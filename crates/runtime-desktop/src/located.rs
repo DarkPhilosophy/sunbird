@@ -697,6 +697,8 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &ZOOM,
       #[cfg(x86_desktop)]
       &TIMEOUT_ICON,
+      #[cfg(x86_desktop)]
+      &ZOOM,
       // Reads the server list entry's body, which `server_list` hooks.
       &FOLDER_GRID,
       &FOLDER_OPEN,
