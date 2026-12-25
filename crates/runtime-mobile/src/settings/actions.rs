@@ -45,6 +45,18 @@ pub fn act(job: &mut Job, haptics: &mut super::haptics::Haptics) {
       },
       Job::Log => LOG_QUEUED.store(false, Ordering::Relaxed),
       Job::NavigateTo(_) | Job::Draft(..) | Job::Refresh | Job::ThemeChanged => {},
+      Job::Chosen(ref name, ref key, ref value) => {
+         // Gone when the plugin offers other options by now.
+         let offered = phoenix_runtime::plugins()
+            .into_iter()
+            .find(|plugin| plugin.name == *name)
+            .and_then(|plugin| plugin.settings.into_iter().find(|setting| setting.key == *key))
+            .is_some_and(|setting| offers(&setting.control, value));
+         if offered {
+            haptics.play();
+            phoenix_runtime::set_setting(name, key, Chosen::Text(value.clone()));
+         }
+      },
       Job::PickedIcon(ref picked) => {
          match picked {
             Ok(Some((file, bytes))) => icon_status(install_icon(file, bytes)),
@@ -88,12 +100,20 @@ pub fn act(job: &mut Job, haptics: &mut super::haptics::Haptics) {
    }
 }
 
+/// Whether select `control` has an option with `value`.
+fn offers(control: &Control, value: &str) -> bool {
+   matches!(control, Control::Select { options, .. }
+      if options.iter().any(|option| option.value == value))
+}
+
 const fn feedback(pressed: Press) -> bool {
    matches!(
       pressed,
       Press::Toggle(_)
          | Press::Setting(..)
+         | Press::OpenSelect(..)
          | Press::Choose(..)
+         | Press::ToggleExpandComposer
          | Press::ToggleStaff
          | Press::ToggleRemoteShell
          | Press::ToggleChannel
@@ -243,6 +263,15 @@ fn press(pressed: Press) {
             _ => {},
          }
       },
+      Press::OpenSelect(index, at) => {
+         if let Some(plugin) = plugin(index)
+            && let Some(setting) = plugin.settings.get(at)
+            && let Control::Select { options, chosen } = &setting.control
+            && !options.is_empty()
+         {
+            crate::patches::menu::open_setting(&plugin.name, &setting.key, options, chosen);
+         }
+      },
       Press::Choose(index, at, option) => {
          if let Some(plugin) = plugin(index)
             && let Some(setting) = plugin.settings.get(at)
@@ -263,6 +292,10 @@ fn press(pressed: Press) {
          if let Err(err) = crate::picker::open(phoenix_runtime::update::SITE) {
             log::error!("opening {}: {err}", phoenix_runtime::update::SITE);
          }
+      },
+      Press::ToggleExpandComposer => {
+         phoenix_runtime::set_expand_composer_enabled(!phoenix_runtime::expand_composer_enabled());
+         crate::patches::arrange_composer();
       },
       Press::ToggleStaff => {
          phoenix_runtime::set_staff_enabled(!phoenix_runtime::staff_enabled());

@@ -1,5 +1,5 @@
-//! The chat pane's message commands (reply, edit), which the message menu's
-//! items and the row's hover buttons run.
+//! The chat pane's message commands (reply, edit, delete), which the message
+//! menu's items and the row's hover buttons run.
 
 use phoenix_hook::arm64::Insn;
 
@@ -11,8 +11,14 @@ use crate::{
       Isa,
       Native,
       Op,
+      Reg,
       Step,
-      flow::Val,
+      Value,
+      flow::{
+         self,
+         Val,
+      },
+      op::LogicOp,
    },
    one,
 };
@@ -77,13 +83,109 @@ pub fn pane_commands(ix: &Index<'_>) -> Found<PaneCommands> {
    })
 }
 
+/// The handler of "Record Voice Message" in the message box's `+` menu.
+///
+/// It is `fn(pane: &WeakEntity<ChatPaneView>, app: &&mut App, channel_id:
+/// &u64, window: &mut Window)`, the shape of [`PaneCommands`]' handlers.
+///
+/// The menu's builder constructs the item, then names it by its id. The
+/// closure's vtable is loaded a few small calls below the constructor:
+///
+/// ```text
+/// call item_ctor; ..; lea rdx, ["record-voice-message"]; mov ecx, 14h; call with_id
+/// ```
+pub fn record_voice(ix: &Index<'_>) -> Found<usize> {
+   const ID: &[u8] = b"record-voice-message";
+   /// Calls before the id's load among which the constructor is.
+   const CALLS: usize = 3;
+   const DEPTH: usize = 3;
+   const SMALL: usize = 0x200;
+   let ids = ix.text(ID);
+   let views = ix.text(b"discord_desktop_chat::chat::pane::ChatPaneView");
+   let loads = |func: &Func<'_>, targets: &[usize]| {
+      func
+         .flat_steps()
+         .iter()
+         .any(|step| matches!(step.op, Op::Addr { target, .. } if targets.contains(&target)))
+   };
+   let mut level = Vec::new();
+   for builder in ix.literal(ID) {
+      let steps = builder.flat_steps();
+      for (at, _) in steps
+         .iter()
+         .enumerate()
+         .filter(|(_, step)| matches!(step.op, Op::Addr { target, .. } if ids.contains(&target)))
+      {
+         level.extend(
+            steps[..at]
+               .iter()
+               .rev()
+               .filter_map(|step| builder.callee(step))
+               .take(CALLS),
+         );
+      }
+   }
+   let mut found = Vec::new();
+   for _ in 0..DEPTH {
+      let mut next = Vec::new();
+      for func in level
+         .iter()
+         .filter_map(|&start| ix.function(start))
+         .filter(|func| func.size() <= SMALL)
+      {
+         for step in &func.flat_steps() {
+            next.extend(func.callee(step));
+            let Op::Addr { target: vtable, .. } = step.op else {
+               continue;
+            };
+            found.extend(closure_calls(ix, vtable).filter(|handler| loads(handler, &views)));
+         }
+      }
+      level = next;
+   }
+   let mut found = found
+      .iter()
+      .map(|handler| handler.start)
+      .filter(|&handler| menu_item_runs(ix, ID, handler))
+      .collect::<Vec<_>>();
+   found.sort_unstable();
+   found.dedup();
+   one("the voice message recorder's handler", &found)
+}
+
+/// What the closure of `vtable` calls from its `call` slot, nothing where
+/// `vtable` is none.
+fn closure_calls<'ix>(ix: &'ix Index<'_>, vtable: usize) -> impl Iterator<Item = Func<'ix>> {
+   const CALL: usize = 0x28;
+   let aligned = ix
+      .image
+      .read_usize(vtable + 0x10)
+      .is_some_and(|align| align.is_power_of_two() && align <= 16);
+   aligned
+      .then(|| ix.image.read_usize(vtable + CALL))
+      .flatten()
+      .and_then(|call| ix.function(call))
+      .into_iter()
+      .flat_map(move |call| {
+         call
+            .flat_steps()
+            .iter()
+            .filter_map(|step| call.callee(step))
+            .filter_map(|callee| ix.function(callee))
+            .collect::<Vec<_>>()
+      })
+}
+
 /// Where every message command runs, with the number Delete has there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DeleteCommand {
    /// `run(pane, command: u8, message id, skip: bool, window, app)`, where
-   /// `skip` is Shift held, which deletes without the confirmation.
+   /// `skip` is Shift held. The grouped form takes the same first four
+   /// arguments with (pane, window, app) in place of the pane.
    pub run:     usize,
    pub command: u8,
+   /// The pane, window and app arrive together in the first argument.
+   pub grouped: bool,
 }
 
 /// Locates [`DeleteCommand`], once the menu's own Delete confirms its number
@@ -109,16 +211,101 @@ pub fn delete_command(ix: &Index<'_>) -> Found<DeleteCommand> {
       .iter()
       .position(|step| via.callee(step) == Some(runner.start))
       .ok_or("the delete command does not reach its runner")?;
-   if !steps[call.saturating_sub(ARGS)..call]
-      .iter()
-      .any(|step| step.writes & (1 << skip) != 0)
-   {
+   let args = &steps[call.saturating_sub(ARGS)..call];
+   if !args.iter().any(|step| step.writes & (1 << skip) != 0) {
       return Err("the delete command hands its runner no skip".to_owned());
    }
+   let grouped = matches!(ix.isa, Isa::X86_64 { win64: true })
+      && match crate::locate::stack_arity(ix, &runner) {
+         Some(6) => false,
+         None if grouped_command(ix.isa, args) => true,
+         None if stacked_context(ix.isa, args, skip) => false,
+         arity => {
+            return Err(format!(
+               "unknown message command arguments, stack arity {arity:?}"
+            ));
+         },
+      };
    Ok(DeleteCommand {
-      run:     runner.start,
+      run: runner.start,
       command: DELETE.to_le_bytes()[0],
+      grouped,
    })
+}
+
+/// On 101321 the runner reads both pointers in one MOVAPS, invisible to
+/// `stack_arity`. Confirm the two outgoing Win64 stack slots at the call.
+const fn stacked_context(isa: Isa, args: &[Step], skip: Reg) -> bool {
+   let [.., mask, app, window, modifier] = args else {
+      return false;
+   };
+   let Op::Move { dst, src } = modifier.op else {
+      return false;
+   };
+   dst == skip
+      && matches!(mask.op,
+         Op::Logic { op: LogicOp::And, dst, lhs, src: Value::Imm(1), size: 4 }
+         if dst == src && lhs == src
+      )
+      && matches!(window.op,
+         Op::Store { base, offset: 0x20, size: 8, value: Value::Reg(reg) }
+         if base == isa.sp() && reg == skip
+      )
+      && matches!(app.op,
+         Op::Store { base, offset: 0x28, size: 8, value: Value::Reg(reg) }
+         if base == isa.sp() && reg != skip
+      )
+}
+
+/// Windows 2.0.101989 groups the three context pointers on the stack.
+/// The menu still passes a single modifier bit in the fourth register.
+fn grouped_command(isa: Isa, args: &[Step]) -> bool {
+   const RBP: Reg = 5;
+   let (Some(ctx), Some(cmd), Some(id), Some(skip)) =
+      (isa.arg(0), isa.arg(1), isa.arg(2), isa.arg(3))
+   else {
+      return false;
+   };
+   let [
+      ..,
+      message,
+      modifiers,
+      shift,
+      mask,
+      frame,
+      pane,
+      window,
+      app,
+      command,
+   ] = args
+   else {
+      return false;
+   };
+   let field = |step: &Step, at| {
+      matches!(step.op,
+         Op::Store { base, offset, size: 8, value: Value::Reg(_) }
+         if base == ctx && offset == at
+      )
+   };
+   matches!(message.op, Op::Load { reg, size: 8, .. } if reg == id)
+      && matches!(modifiers.op, Op::Load { reg, size: 4, .. } if reg == skip)
+      && matches!(shift.native, Native::X86(iced_x86::Mnemonic::Shr))
+      && shift.writes == 1 << skip
+      && matches!(mask.op,
+         Op::Logic { op: LogicOp::And, dst, lhs, src: Value::Imm(1), size: 4 }
+         if dst == skip && lhs == skip
+      )
+      && matches!(frame.op,
+         Op::Offset { reg, base, .. } if reg == ctx && (base == isa.sp() || base == RBP)
+      )
+      && field(pane, 0)
+      && field(window, 8)
+      && field(app, 16)
+      && command.op
+         == Op::Imm {
+            reg:   cmd,
+            value: DELETE,
+         }
 }
 
 /// The function running every message command, and its busiest caller, the
@@ -276,7 +463,7 @@ fn item_id(ix: &Index<'_>, builder: &Func<'_>, at: usize) -> Option<Vec<u8>> {
    }
    let ctor = path.iter().position(|step| step.at == steps[at].at)?;
    let regs = crate::locate::regs_of(ix, &path);
-   path
+   let id = path
       .iter()
       .enumerate()
       .skip(ctor + 1)
@@ -297,7 +484,83 @@ fn item_id(ix: &Index<'_>, builder: &Func<'_>, at: usize) -> Option<Vec<u8>> {
             Val::Imm(number) => action_id(ix, callee, usize::try_from(number).ok()?),
             _ => None,
          }
-      })
+      });
+   id.or_else(|| borrowed_id(ix, builder, &steps, at, &path[ctor + 1..]))
+}
+
+/// Windows 2.0.101989 passes the action by reference. Both the item builder
+/// and the ID function switch on its first byte. Follow that same reference
+/// through the constructor's case to the first call in the shared tail.
+fn borrowed_id(
+   ix: &Index<'_>,
+   builder: &Func<'_>,
+   steps: &[Step],
+   at: usize,
+   tail: &[Step],
+) -> Option<Vec<u8>> {
+   if !matches!(ix.isa, Isa::X86_64 { win64: true }) {
+      return None;
+   }
+   let action = ix.isa.slot_arg(1)?;
+   let first = ix.isa.arg(0)?;
+   let jump = steps[..at].iter().position(flow::jumps_away)?;
+   let head = &steps[..=jump];
+   let table = tag_table(head, action)?;
+   let begin = steps[..at].iter().rposition(|step| {
+      flow::jumps_away(step) || matches!(step.op, Op::Jump(_) | Op::Branch(_) | Op::Ret)
+   })? + 1;
+   let call = tail.iter().position(flow::calls)?;
+   let Op::Call(id) = tail[call].op else {
+      return None;
+   };
+   let mut path = head.to_vec();
+   path.extend_from_slice(&steps[begin..=at]);
+   path.extend_from_slice(&tail[..=call]);
+   let mut same = false;
+   flow::follow(ix.isa, &path, action, |_, holds| same = holds(first));
+   if !same {
+      return None;
+   }
+   let id_func = ix.func(id).ok()?;
+   tag_table(&id_func.steps(), first)?;
+   let mut number = None;
+   for index in 0..=usize::from(u8::MAX) {
+      let entry = table.checked_add(4 * index)?;
+      let offset = i32::from_le_bytes(ix.image.read(entry, 4)?.try_into().ok()?);
+      let target = table.checked_add_signed(isize::try_from(offset).ok()?)?;
+      if !(builder.start..builder.end).contains(&target) {
+         break;
+      }
+      if target == steps[begin].at && number.replace(index).is_some() {
+         return None;
+      }
+   }
+   action_id(ix, id, number?)
+}
+
+fn tag_table(steps: &[Step], action: Reg) -> Option<usize> {
+   let jump = steps.iter().position(flow::jumps_away)?;
+   let [tag, table, entry, _] = steps.get(jump.checked_sub(4)?..jump)? else {
+      return None;
+   };
+   let Op::Load {
+      reg,
+      base,
+      offset: 0,
+      size: 1,
+   } = tag.op
+   else {
+      return None;
+   };
+   let Op::Addr { reg: addr, target } = table.op else {
+      return None;
+   };
+   (base == action
+      && matches!(entry.op,
+         Op::LoadIndexed { base, index, offset: 0, scale: 4, size: 4, .. }
+         if base == addr && index == reg
+      ))
+   .then_some(target)
 }
 
 /// What `func`, an action's id function, returns for action `number`: the

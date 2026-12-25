@@ -82,6 +82,8 @@ pub enum Job {
    Evaluated(ContributionId, Place, Outcome),
    Press(ContributionId, Place),
    Suggest,
+   /// Fits the message box to what is typed in it.
+   ArrangeComposer,
    Pick {
       input: i32,
       name:  String,
@@ -299,7 +301,7 @@ pub fn try_queue(job: Job) -> bool {
 /// The engine and the patch state are never held together.
 pub fn run(job: Job) -> Vec<Op> {
    match job {
-      Job::Refresh(target) => patches().redraw(target),
+      Job::Refresh(target) => patches().refreshed(target),
       Job::ConfirmDelete(id, on) => delete_confirm::answer(id, on),
       Job::Select {
          pager,
@@ -340,7 +342,7 @@ pub fn run(job: Job) -> Vec<Op> {
       },
       Job::ClosePage(id) => pages::close(id),
       Job::PagePress { page, index } => callback(|engine| page_press(engine, page, index)),
-      Job::RefreshHidden => patches().reconcile_hidden(),
+      Job::RefreshHidden => patches().refresh_hidden(),
       Job::Block {
          contribution,
          place,
@@ -354,6 +356,7 @@ pub fn run(job: Job) -> Vec<Op> {
       },
       Job::Press(contribution, place) => press(contribution, &place),
       Job::Suggest => patches().suggested(),
+      Job::ArrangeComposer => patches().arrange_composer(),
       Job::Pick { input, name } => patches().pick(input, &name),
       Job::Submit { input, text, frame } => commands::submit(input, &text, &frame),
       Job::InsertComposer { text, answer } => commands::insert_composer(&text, &answer),
@@ -465,12 +468,18 @@ fn evaluate(contribution: ContributionId, place: Place) -> Vec<Op> {
    let context = if action {
       press_context(&place)
    } else {
+      let message_id = match &place {
+         Place::Message(id) => Some(id.clone()),
+         // A message without text whose row names it nowhere.
+         Place::MessageNear { .. } => press_context(&place).message_id,
+         _ => None,
+      };
+      // Read apart: a guard held in the literal below would lock out
+      // `press_context`, which takes it too.
+      let channel_id = patches().channel.clone();
       UiContext {
-         channel_id:      patches().channel.clone(),
-         message_id:      match &place {
-            Place::Message(id) => Some(id.clone()),
-            _ => None,
-         },
+         channel_id,
+         message_id,
          user_id:         match &place {
             Place::User(id) => id.clone(),
             _ => None,
@@ -483,6 +492,12 @@ fn evaluate(contribution: ContributionId, place: Place) -> Vec<Op> {
       _ if action => wasm::visible(contribution, subject(&place, &context)),
       _ if target == Some(Target::Status) => wasm::visible(contribution, None),
       Place::Message(id) | Place::User(Some(id)) => wasm::render(contribution, id),
+      Place::MessageNear { .. } => {
+         let Some(id) = &context.message_id else {
+            return patches().evaluated(contribution, place, Outcome::Text(None));
+         };
+         wasm::render(contribution, id)
+      },
       _ => None,
    };
    let outcome = owned.or_else(|| {

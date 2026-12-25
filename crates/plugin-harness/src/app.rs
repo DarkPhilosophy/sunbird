@@ -35,7 +35,10 @@ use phoenix_runtime::{
    ShortcutSpec,
    SoundSource,
    Tweak,
-   arguments::Input,
+   arguments::{
+      Argument,
+      Input,
+   },
    discord::{
       self,
    },
@@ -48,6 +51,7 @@ use serde::{
 };
 
 use crate::{
+   RawRequest,
    discord::{
       Device,
       Discord,
@@ -710,9 +714,12 @@ pub struct Panel {
 pub enum Event {
    Ready,
    ReadySupplemental,
+   ChannelCreate,
    MessageCreate,
    MessageUpdate,
    MessageDelete,
+   GuildMemberUpdate,
+   VoiceStateUpdate,
 }
 
 impl Event {
@@ -720,9 +727,12 @@ impl Event {
       match self {
          Self::Ready => "READY",
          Self::ReadySupplemental => "READY_SUPPLEMENTAL",
+         Self::ChannelCreate => "CHANNEL_CREATE",
          Self::MessageCreate => "MESSAGE_CREATE",
          Self::MessageUpdate => "MESSAGE_UPDATE",
          Self::MessageDelete => "MESSAGE_DELETE",
+         Self::GuildMemberUpdate => "GUILD_MEMBER_UPDATE",
+         Self::VoiceStateUpdate => "VOICE_STATE_UPDATE",
       }
    }
 }
@@ -1353,6 +1363,23 @@ impl App {
       }
    }
 
+   /// The buttons the plugin has in the toolbar over a hovered message, oldest
+   /// first, none on a phone.
+   #[must_use]
+   pub fn message_buttons(&self) -> Vec<Action<'_>> {
+      RECORDER
+         .actions(MenuTarget::MessageToolbar)
+         .into_iter()
+         .map(|(id, label)| {
+            Action {
+               app: self,
+               id,
+               label,
+            }
+         })
+         .collect()
+   }
+
    /// The one row labeled `label` among those the plugin added to the
    /// message menu.
    ///
@@ -1798,9 +1825,31 @@ impl App {
    /// When the plugin has no such command.
    #[must_use]
    pub fn command(&self, name: &str, typed: &str) -> CommandOutcome {
+      self.run_command(name, Input::Typed(typed))
+   }
+
+   /// [`App::command`] with the options `picked` in Discord's command UI,
+   /// files as the picker hands them over.
+   #[must_use]
+   pub fn command_with(&self, name: &str, picked: Vec<Argument>) -> CommandOutcome {
+      self.run_command(name, Input::Picked(picked))
+   }
+
+   /// Runs [`App::command_with`] during the next web request, before its
+   /// answer reaches the plugin.
+   pub fn command_on_fetch(&self, name: &str, picked: Vec<Argument>) {
+      let name = name.to_owned();
+      RECORDER.on_fetch(Box::new(move || {
+         let open = RECORDER.discord(|discord| discord.open());
+         commands::run(&name, Input::Picked(picked), open)
+            .unwrap_or_else(|| panic!("the plugin has no /{name}"));
+      }));
+   }
+
+   fn run_command(&self, name: &str, input: Input<'_>) -> CommandOutcome {
       let open = RECORDER.discord(|discord| discord.open());
-      let outcome = commands::run(name, Input::Typed(typed), open)
-         .unwrap_or_else(|| panic!("the plugin has no /{name}"));
+      let outcome =
+         commands::run(name, input, open).unwrap_or_else(|| panic!("the plugin has no /{name}"));
       self.settle();
       outcome
    }
@@ -1895,9 +1944,15 @@ impl App {
 
    /// Clicks `message` holding `held`, and whether a plugin took the click
    /// from Discord, once what the plugin started from it has settled.
+   #[must_use]
    pub fn click(&self, message: &Message, held: HeldKeys) -> bool {
+      self.click_on(message, held, None)
+   }
+
+   /// Press a particular decoration, including a stale one, or the row itself.
+   pub fn click_on(&self, message: &Message, held: HeldKeys, decorator: Option<u64>) -> bool {
       RECORDER.hold(held);
-      let taken = phoenix_runtime::wasm_message_click(&message.json());
+      let taken = phoenix_runtime::wasm_message_click(&message.json(), decorator);
       RECORDER.hold(HeldKeys::default());
       self.session.wait().expect("the plugin settles");
       taken
@@ -2036,6 +2091,12 @@ impl App {
    /// Leaves the plugin's own settings page, which a setting's press opens.
    pub fn leave_settings(&self) {
       RECORDER.show_settings(false);
+   }
+
+   /// The channels the plugin opened the voice message recorder in.
+   #[must_use]
+   pub fn recorders(&self) -> Vec<u64> {
+      RECORDER.recorders()
    }
 
    /// The links the plugin opened in the browser.
@@ -2269,6 +2330,12 @@ impl App {
       phoenix_runtime::wasm_voice_join(channel.0)
    }
 
+   /// The line the plugin adds to the voice connection panel.
+   #[must_use]
+   pub fn voice_status(&self) -> Option<String> {
+      RECORDER.voice_status()
+   }
+
    /// The panel the plugin draws above the account's own, when it draws one.
    #[must_use]
    pub fn panel(&self) -> Option<Panel> {
@@ -2371,6 +2438,13 @@ impl App {
    #[must_use]
    pub fn requests(&self) -> Vec<Api> {
       RECORDER.requests()
+   }
+
+   /// Every request the plugin sent, to Discord's API and other sites, in
+   /// order, for tests of what one carries.
+   #[must_use]
+   pub fn raw_requests(&self) -> Vec<RawRequest> {
+      RECORDER.raw_requests()
    }
 
    /// The toasts the plugin showed, in order.
@@ -2928,11 +3002,17 @@ impl UserAction<'_> {
    /// Submenu row labels this action returns for `user`.
    #[must_use]
    pub fn children(&self, user: User) -> Vec<String> {
-      phoenix_runtime::wasm_menu_children(self.id, MenuTarget::User, user.0)
+      let registered = RECORDER.action_children(self.id);
+      let dynamic = phoenix_runtime::wasm_menu_children(self.id, MenuTarget::User, user.0)
          .expect("the plugin answers its submenu rows")
          .into_iter()
          .map(|choice| choice.label)
-         .collect()
+         .collect::<Vec<_>>();
+      if !dynamic.is_empty() && (registered.is_empty() || dynamic.len() == registered.len()) {
+         dynamic
+      } else {
+         registered
+      }
    }
 
    /// Presses submenu `row` in this action's menu on `user` and waits.
@@ -2998,11 +3078,17 @@ impl ChannelAction<'_> {
    /// Submenu row labels this action returns for `channel`.
    #[must_use]
    pub fn children(&self, channel: Channel) -> Vec<String> {
-      phoenix_runtime::wasm_menu_children(self.id, MenuTarget::Channel, channel.0)
+      let registered = RECORDER.action_children(self.id);
+      let dynamic = phoenix_runtime::wasm_menu_children(self.id, MenuTarget::Channel, channel.0)
          .expect("the plugin answers its submenu rows")
          .into_iter()
          .map(|choice| choice.label)
-         .collect()
+         .collect::<Vec<_>>();
+      if !dynamic.is_empty() && (registered.is_empty() || dynamic.len() == registered.len()) {
+         dynamic
+      } else {
+         registered
+      }
    }
 
    /// Presses submenu `row` in this action's menu on `channel` and waits.
@@ -3035,6 +3121,20 @@ pub fn run(test: &str, body: impl FnOnce(&App)) {
 ///
 /// For the same reasons as [`run`].
 pub fn run_with_storage(test: &str, storage: Option<&str>, body: impl FnOnce(&App)) {
+   run_with_settings(test, storage, &[], body);
+}
+
+/// Like [`run_with_storage`], with the user's choices in place before migration.
+///
+/// # Panics
+///
+/// For the same reasons as [`run`].
+pub fn run_with_settings(
+   test: &str,
+   storage: Option<&str>,
+   settings: &[(&str, Chosen)],
+   body: impl FnOnce(&App),
+) {
    // Without the test binary's own crate name, as the test harness spells it.
    let test = test.split_once("::").map_or(test, |(_, rest)| rest);
    let plugin = test
@@ -3045,7 +3145,7 @@ pub fn run_with_storage(test: &str, storage: Option<&str>, body: impl FnOnce(&Ap
 
    if let Some(host) = env::var(AS).ok().and_then(|host| host.parse::<Host>().ok()) {
       let paths = Paths::from_env(host).unwrap_or_else(|err| panic!("{err}"));
-      let session = Session::start_with_storage(&paths, host, &plugin, storage)
+      let session = Session::start_with_storage(&paths, host, &plugin, storage, settings)
          .unwrap_or_else(|err| panic!("{err}"));
       match session.state().unwrap_or_else(|err| panic!("{err}")) {
          PluginState::Unsupported { .. } => {},

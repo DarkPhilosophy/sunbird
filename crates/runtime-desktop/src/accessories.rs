@@ -120,7 +120,7 @@ pub struct RenderedAccessory {
    pub tint:       Option<u32>,
    /// Mixed into the body text's own color, its alpha the share. Only the body
    /// text takes it, and a tint wins over it.
-   pub text_color: Option<u32>,
+   pub text_color: Option<BodyColor>,
    /// Discord's own SVG icons with their colors, drawn in place of `text`
    /// where icons can be drawn.
    pub icons:      Vec<gpui::Icon>,
@@ -128,6 +128,8 @@ pub struct RenderedAccessory {
    pub side:       Side,
    /// Whether it draws in the message's header, and as what.
    pub header:     Header,
+   /// The text of the timeout icon's tooltip.
+   pub timeout:    Option<String>,
    /// `text` as Discord markup with the names it shows, drawn in its place
    /// under a message.
    pub markup:     Option<Arc<crate::markup::Prepared>>,
@@ -139,6 +141,9 @@ pub struct RenderedAccessory {
    pub bare:       bool,
    /// Draws the message's pictures in gray.
    pub gray:       bool,
+   /// The wasm decorator that drew it on a message, whose plugin alone
+   /// hears a click on it.
+   pub owner:      Option<u64>,
 }
 
 /// Where a channel decoration draws in its row.
@@ -166,11 +171,13 @@ impl RenderedAccessory {
          icons: rendered.icons().take(8).filter_map(icon_of).collect(),
          side,
          header: Header::No,
+         timeout: None,
          markup: None,
          edits: Vec::new(),
          row: None,
          bare: false,
          gray: false,
+         owner: None,
       }
    }
 
@@ -182,7 +189,21 @@ impl RenderedAccessory {
          Decoration::MessageText => {
             Self {
                priority: rendered.priority,
-               text_color: rendered.tint,
+               text_color: rendered.tint.map(|tint| {
+                  let mut stops = rendered
+                     .pieces
+                     .iter()
+                     .filter(|p| p.text.is_empty() && p.icons.is_empty())
+                     .filter_map(|p| p.color);
+                  BodyColor::Mix(tint, [stops.next(), stops.next()])
+               }),
+               ..Self::default()
+            }
+         },
+         Decoration::TimeoutTooltip => {
+            Self {
+               priority: rendered.priority,
+               timeout: Some(rendered.text()),
                ..Self::default()
             }
          },
@@ -228,6 +249,7 @@ impl RenderedAccessory {
                markup: (decoration == Decoration::MessageContentMarkup)
                   .then(|| crate::markup::prepare(&rendered.text(), message_id))
                   .flatten(),
+               owner: Some(rendered.decorator),
                ..Self::from_wasm(rendered, Side::Start)
             }
          },
@@ -240,6 +262,7 @@ impl RenderedAccessory {
          text:  piece.text.clone(),
          color: piece.color,
          icons: piece.icons.iter().take(8).filter_map(icon_of).collect(),
+         owner: None,
       }
    }
 
@@ -248,6 +271,7 @@ impl RenderedAccessory {
          text:  self.text.clone(),
          color: self.color,
          icons: self.icons.clone(),
+         owner: self.owner,
       }
    }
 }
@@ -326,9 +350,10 @@ pub fn active() -> bool {
 }
 
 /// The places wasm decorators draw on a message.
-const MESSAGE_PLACES: [Decoration; 9] = [
+const MESSAGE_PLACES: [Decoration; 10] = [
    Decoration::MessageContent,
    Decoration::MessageHeader,
+   Decoration::TimeoutTooltip,
    Decoration::MessageContentMarkup,
    Decoration::MessageText,
    Decoration::MessageMark,
@@ -626,6 +651,18 @@ pub fn cached_tint(message_id: u64) -> Option<u32> {
    CACHE.read().ok()?.get(message_id)?.shown().iter().rev().find_map(|item| item.tint)
 }
 
+/// What the timeout icon on `message_id` says, when a plugin answers for it.
+#[cfg(x86_desktop)]
+pub fn timeout_text(message_id: u64) -> Option<String> {
+   let cache = CACHE.read().ok()?;
+   cache
+      .get(message_id)?
+      .shown()
+      .iter()
+      .rev()
+      .find_map(|item| item.timeout.clone())
+}
+
 /// The earlier versions plugins keep of `message_id`, oldest first, for the
 /// body builder (called inside `MessageRow::render`).
 pub fn cached_edits(message_id: u64) -> Vec<String> {
@@ -667,11 +704,11 @@ pub fn gray_media(ids: impl IntoIterator<Item = u64>) -> bool {
 
 /// How plugins recolor a message's body text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BodyColor {
+pub enum BodyColor {
    /// A tint, in place of the text's color.
    Tint(u32),
    /// A text color, mixed into the text's color by its alpha.
-   Mix(u32),
+   Mix(u32, [Option<u32>; 2]),
 }
 
 impl BodyColor {
@@ -679,11 +716,13 @@ impl BodyColor {
    fn over(self, own: u32) -> u32 {
       match self {
          Self::Tint(argb) => argb_to_rgba(argb),
-         Self::Mix(argb) => {
-            let [r, g, b, share] = argb_to_rgba(argb).to_be_bytes();
+         Self::Mix(argb, stops) => {
             let own = Color::from_rgba_u32(own);
-            own.mix(Color::rgba(r, g, b, own.a), f32::from(share) / 255.0)
-               .to_rgba_u32()
+            let mix = |argb| {
+               let [r, g, b, share] = argb_to_rgba(argb).to_be_bytes();
+               own.mix(Color::rgba(r, g, b, own.a), f32::from(share) / 255.0)
+            };
+            crate::elements::gradient::text(mix(argb), stops.map(|stop| stop.map(mix)), None)
          },
       }
    }
@@ -694,10 +733,9 @@ impl BodyColor {
 fn cached_body_color(message_id: u64) -> Option<BodyColor> {
    let cache = CACHE.read().ok()?;
    let items = cache.get(message_id)?.shown();
-   let last = |color: fn(&RenderedAccessory) -> Option<u32>| items.iter().rev().find_map(color);
-   let color = last(|item| item.tint)
+   let color = items.iter().rev().find_map(|item| item.tint)
       .map(BodyColor::Tint)
-      .or_else(|| last(|item| item.text_color).map(BodyColor::Mix));
+      .or_else(|| items.iter().rev().find_map(|item| item.text_color));
    drop(cache);
    color
 }
@@ -784,6 +822,9 @@ impl RenderContext {
 std::thread_local! {
    /// The message the render on this thread is drawing, read by header hooks.
    static RENDERING: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+   /// The message of the row this thread rendered last.
+   #[cfg(x86_desktop)]
+   static RENDERED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// Whether chat rows are wrapped, which a press inside one needs to name its
@@ -796,6 +837,14 @@ pub fn wraps_chat_rows() -> bool {
 /// The message id currently being rendered on this thread.
 pub fn current_rendering_message_id() -> u64 {
    RENDERING.with(std::cell::Cell::get)
+}
+
+/// The message whose row was rendered last on this thread. GPUI lays a row out
+/// before it renders the next, so this is the message of a component that
+/// renders while its row is laid out.
+#[cfg(x86_desktop)]
+pub fn last_rendered_message_id() -> u64 {
+   RENDERED.with(std::cell::Cell::get)
 }
 
 /// Locates and hooks Discord's GPUI `MessageRow::render` from `DllMain`.
@@ -1043,6 +1092,8 @@ unsafe extern "C" fn render_row_detour(
       }
    }
    let prev = RENDERING.with(|slot| slot.replace(message_id));
+   #[cfg(x86_desktop)]
+   RENDERED.with(|slot| slot.set(message_id));
    // SAFETY: forwards all arguments verbatim to the original
    // `MessageRow::render`.
    let out = unsafe {
@@ -1098,6 +1149,7 @@ fn add_accessories(sret: *mut RawAnyElement, message_id: u64, render: RenderCont
             text:   item.text,
             color:  item.color,
             markup: item.markup,
+            owner:  item.owner,
          }
       })
       .collect::<Vec<_>>();
@@ -1283,12 +1335,12 @@ mod tests {
    fn text_color_mixes_into_the_theme_text_by_its_alpha() {
       let theme = 0xDBDE_E1FF;
       // 0x4D is 30% of 255: each channel moves 30% of the way to red.
-      assert_eq!(BodyColor::Mix(0x4DFF_0000).over(theme), 0xE69B_9DFF);
-      assert_eq!(BodyColor::Mix(0xFFFF_0000).over(theme), 0xFF00_00FF);
+      assert_eq!(BodyColor::Mix(0x4DFF_0000, [None; 2]).over(theme), 0xE69B_9DFF);
+      assert_eq!(BodyColor::Mix(0xFFFF_0000, [None; 2]).over(theme), 0xFF00_00FF);
       // No alpha counts as opaque, as for every plugin color.
-      assert_eq!(BodyColor::Mix(0x00FF_0000).over(theme), 0xFF00_00FF);
+      assert_eq!(BodyColor::Mix(0x00FF_0000, [None; 2]).over(theme), 0xFF00_00FF);
       // The text keeps its own alpha.
-      assert_eq!(BodyColor::Mix(0xFF00_FF00).over(0x1020_3080), 0x00FF_0080);
+      assert_eq!(BodyColor::Mix(0xFF00_FF00, [None; 2]).over(0x1020_3080), 0x00FF_0080);
       // A tint ignores the theme's color.
       assert_eq!(BodyColor::Tint(0xFF00_FF00).over(theme), 0x00FF_00FF);
    }
