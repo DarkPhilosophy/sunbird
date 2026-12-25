@@ -1266,6 +1266,15 @@ impl Message {
       self
    }
 
+   fn cache(&self) {
+      let key = crate::cache::key_in(
+         self.channel_id.parse().expect("channel id"),
+         self.id.parse().expect("message id"),
+      );
+      let json = self.json().into_bytes();
+      RECORDER.discord(|discord| discord.cached.insert(key, json));
+   }
+
    fn json(&self) -> String {
       serde_json::to_string(self).expect("a message's fields are strings and a bool")
    }
@@ -2193,11 +2202,16 @@ impl App {
    ///
    /// When either id is not a snowflake.
    pub fn cache_message(&self, message: &Message) {
-      let key = crate::cache::key_in(
-         message.channel_id.parse().expect("channel id"),
-         message.id.parse().expect("message id"),
-      );
-      RECORDER.discord(|discord| discord.cached.insert(key, message.json().into_bytes()));
+      message.cache();
+   }
+
+   /// Simulates Discord saving a message just after the next message query.
+   ///
+   /// # Panics
+   ///
+   /// When either id is not a snowflake.
+   pub fn cache_message_late(&self, message: Message) {
+      RECORDER.on_query([Box::new(|| {}), Box::new(move || message.cache())]);
    }
 
    /// How often the plugin queried the messages table.
