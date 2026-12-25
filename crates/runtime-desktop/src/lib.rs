@@ -113,7 +113,7 @@ mod recovery;
 mod redraw;
 #[cfg(windows)]
 mod restart;
-#[cfg(x86_desktop)]
+#[cfg(any(x86_desktop, all(target_os = "macos", target_arch = "aarch64")))]
 mod role_colors;
 mod roles;
 mod rows;
@@ -622,7 +622,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("message_toolbar", || message_toolbar::install(&image, &ix));
    #[cfg(x86_desktop)]
    feature("message_folds", || folds::install(&image, &ix));
-   #[cfg(x86_desktop)]
+   #[cfg(any(x86_desktop, all(target_os = "macos", target_arch = "aarch64")))]
    feature("role_colors", || role_colors::install(&image, &ix));
    feature("profile_roles", || roles::install(&ix));
    feature("members", || members::install(&image, &ix));
@@ -746,9 +746,15 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
                // SAFETY: `found` is of this client, whose threads have not
                // started, and `hook` returns the trampoline.
                unsafe {
-                  phoenix_runtime::pending_delete::install(found, |target, detour| {
+                  phoenix_runtime::pending_delete::install(&found, |target, detour| {
                      hook::<usize>(&image, target, detour, "pending delete hook failed")
                   });
+                  #[cfg(all(windows, x86_desktop))]
+                  if let pending::Replay::Inline(sites) = &found.replay {
+                     phoenix_runtime::pending_delete::install_replay(sites, |site, detour| {
+                        hook_call::<usize>(&image, site, detour, "pending replay hook failed")
+                     });
+                  }
                }
             },
             Err(err) => {
@@ -1226,6 +1232,18 @@ impl Platform for Desktop {
 
    fn remove_shortcut(&self, id: u64) {
       shortcuts::release_wasm(id);
+   }
+
+   fn voice_status(&self) -> Result<(), UiRefusal> {
+      if elements::supports_voice_status() {
+         Ok(())
+      } else {
+         Err(UiRefusal::NotFoundInThisBuild)
+      }
+   }
+
+   fn show_voice_status(&self, id: u64, text: Option<&str>) {
+      elements::voice_status(id, text);
    }
 
    #[cfg(target_os = "windows")]
@@ -2123,12 +2141,12 @@ impl Platform for Desktop {
       info
    }
 
-   fn choose(
+   fn open_choice(
       &self,
       title: Option<&str>,
       message: Option<&str>,
       options: &[ChoiceSpec],
-   ) -> Result<Option<u32>, UiRefusal> {
+   ) -> Result<phoenix_runtime::OpenChoice, UiRefusal> {
       let body = message.map(|text| {
          modal::ModalSection::Text {
             title: None,
@@ -2145,8 +2163,15 @@ impl Platform for Desktop {
          })
          .collect();
       let title = title.unwrap_or("Sunbird").to_owned();
-      let picked = modal::ask(title, body, items, Duration::from_secs(600));
-      Ok(u32::try_from(picked).ok())
+      let choice = modal::open_choice(title, body, items);
+      let dialog = Arc::clone(&choice);
+      Ok(phoenix_runtime::OpenChoice {
+         wait:    Box::new(move || {
+            let picked = modal::wait_for_choice(&choice, Duration::from_secs(600));
+            Ok(u32::try_from(picked).ok())
+         }),
+         dismiss: Box::new(move || modal::dismiss_choice(&dialog)),
+      })
    }
 
    fn page_control(&self, control: PageControl) -> Result<(), UiRefusal> {
@@ -2753,7 +2778,7 @@ fn open_url(url: &str) -> Result<(), UiRefusal> {
          .map_err(|_| UiRefusal::Failed);
    }
    phoenix_ui_desktop::open_url(url).map_err(|err| {
-      log::warn!("open {url}: {err}");
+      log::warn!("open URL: {err}");
       UiRefusal::Failed
    })
 }
