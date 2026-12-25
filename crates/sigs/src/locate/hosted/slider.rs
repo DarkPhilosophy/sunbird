@@ -16,6 +16,8 @@ use crate::{
       Native,
       Op,
       Reg,
+      Step,
+      Value,
       flow::{
          self,
          Val,
@@ -268,7 +270,8 @@ fn dangling(ix: &Index<'_>, new: usize) -> Found<usize> {
 /// The `cx.new` that makes a `SliderState` from nothing but a value, and the
 /// state's layout read off the `SliderState::new` it calls.
 fn state_new(ix: &Index<'_>) -> Found<(usize, StateLayout)> {
-   let (Some(app), Some(value)) = (ix.isa.slot_arg(0), ix.isa.slot_arg(1)) else {
+   let args = [0, 1, 2].map(|arg| ix.isa.slot_arg(arg));
+   let [Some(app), Some(value), Some(more)] = args else {
       return Err("no cx.new argument registers".to_owned());
    };
    // The name sits inside a longer literal, loaded from its start.
@@ -298,6 +301,7 @@ fn state_new(ix: &Index<'_>) -> Found<(usize, StateLayout)> {
          let steps = func.flat_steps();
          if !fields::bumps(ix, &steps[..steps.len().min(24)], app)
             || !reads_only_value(ix, &steps, value)
+            || takes(&steps, more)
          {
             return None;
          }
@@ -321,7 +325,7 @@ fn state_new(ix: &Index<'_>) -> Found<(usize, StateLayout)> {
 
 /// Whether `steps` read the pointer argument in `value` only at offset 0,
 /// the `&f32` a closure capturing nothing else gets.
-fn reads_only_value(ix: &Index<'_>, steps: &[crate::index::Step], value: Reg) -> bool {
+fn reads_only_value(ix: &Index<'_>, steps: &[Step], value: Reg) -> bool {
    let mut held = 1u32 << value;
    let mut reads = 0;
    for step in steps {
@@ -355,10 +359,23 @@ fn reads_only_value(ix: &Index<'_>, steps: &[crate::index::Step], value: Reg) ->
    reads == 1
 }
 
+/// Whether `steps` keep the argument in `reg` past their first call, as a
+/// closure capturing the range's end too keeps its second pointer.
+fn takes(steps: &[Step], reg: Reg) -> bool {
+   steps
+      .iter()
+      .take_while(|step| !flow::calls(step) && step.writes & 1 << reg == 0)
+      .any(|step| match step.op {
+         Op::Move { src, .. } => src == reg,
+         Op::Store { value, .. } => value == Value::Reg(reg),
+         _ => false,
+      })
+}
+
 /// `(base, offset)` of each 4-byte float field a step reads or writes,
 /// which `Op` leaves out: x86 `movss` and arm64 `ldr`, `str`, `ldur`, `stur`,
 /// `ldp` and `stp` of `s` registers.
-pub(crate) fn floats(ix: &Index<'_>, step: &crate::index::Step) -> Vec<(Reg, isize)> {
+pub(crate) fn floats(ix: &Index<'_>, step: &Step) -> Vec<(Reg, isize)> {
    use iced_x86::{
       Decoder,
       DecoderOptions,
@@ -467,7 +484,27 @@ fn layout(ix: &Index<'_>, func: usize) -> Option<StateLayout> {
 
 #[cfg(test)]
 mod tests {
-   use super::verified;
+   use super::{
+      takes,
+      verified,
+   };
+   use crate::index::test_image::{
+      BASE,
+      arm64,
+   };
+
+   #[test]
+   fn an_argument_is_taken_only_as_the_caller_left_it() {
+      const BL: u32 = 0x9400_1000;
+      const RET: u32 = 0xD65F_03C0;
+      let third =
+         |words: &[u32]| arm64(words, |ix| takes(&ix.func(BASE).unwrap().flat_steps(), 2));
+      // `mov x21, x2`
+      assert!(third(&[0xAA02_03F5, BL, RET]));
+      assert!(!third(&[BL, 0xAA02_03F5, RET]));
+      // `mov x2, #-2` and `str x2, [sp]`, a frame's state on Windows.
+      assert!(!third(&[0x9280_0022, 0xF900_03E2, BL, RET]));
+   }
 
    #[test]
    fn only_one_distinct_constructor_may_pass_the_layout_checks() {
