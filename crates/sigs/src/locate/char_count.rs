@@ -11,12 +11,14 @@
 //! Asking the sibling whenever the first returns `None` draws the count all
 //! the time. The count's element, the function that loads `length-count`,
 //! writes the number with `fn(value, buf, 19) -> &str` into a 19-byte buffer,
-//! and that call can write `used/limit` instead.
+//! and that call can write `used/limit` instead. From Linux 2.0.102204 the
+//! message box's element has the call in a function of its own.
 
 use crate::{
    Found,
    index::{
       Func,
+      Funcs,
       Index,
       Isa,
       Op,
@@ -39,6 +41,9 @@ const STATE_REACH: usize = 60;
 const MOST: usize = 0x60;
 /// The digit buffer's size, a `u64`'s 20 digits less one as Discord sizes it.
 const DIGITS: u64 = 0x13;
+/// Callers from the message box's element up to the one that asks for the
+/// count: three on Linux 2.0.101652, four on 2.0.102204.
+const ABOVE: usize = 4;
 
 /// The count state and the sibling that always shows a count, both
 /// `fn(out, ptr, len, limit) -> out`, and the call writing the count's digits.
@@ -90,7 +95,12 @@ pub fn char_count(ix: &Index<'_>) -> Found<CharCount> {
       .collect();
    let (state, (always, layout)) =
       crate::only(found, "character count state and its always shown sibling")?;
-   let digits = digit_sites(ix.isa, ix.literal(b"length-count").iter().map(Func::steps))?;
+   let elements = ix.literal(b"length-count");
+   let writers = elements
+      .iter()
+      .map(Func::steps)
+      .chain(writer(ix, &elements, state));
+   let digits = digit_sites(ix.isa, writers)?;
    Ok(CharCount {
       state,
       always,
@@ -99,6 +109,38 @@ pub fn char_count(ix: &Index<'_>) -> Found<CharCount> {
       used: layout.used,
       digits,
    })
+}
+
+/// What the element under the message box writes its number through when it
+/// has no site itself: a copy of `i64::to_string` that only count elements
+/// call. Windows 2.0.101989 has one copy for all of Discord's numbers, which
+/// must stay as they are.
+fn writer<'ix>(ix: &'ix Index<'ix>, elements: &Funcs<'ix>, state: usize) -> Option<Vec<Step>> {
+   let asks = ix.func(state).ok()?.callers();
+   let element = ix
+      .funcs(elements.iter().map(|element| element.start))
+      .filter(|element| {
+         let mut above = element.callers();
+         (0..ABOVE).any(|_| {
+            let callers = above.callers();
+            !std::mem::replace(&mut above, callers).and(&asks).is_empty()
+         })
+      })
+      .one("message box's count element")
+      .ok()?;
+   if digit_sites(ix.isa, [element.steps()]).is_ok() {
+      return None;
+   }
+   let writer = ix
+      .funcs(element.calls())
+      .filter(|callee| {
+         let callers = callee.callers();
+         let all = callers.len();
+         callers.and(elements).len() == all && digit_sites(ix.isa, [callee.steps()]).is_ok()
+      })
+      .one("message box's count writer")
+      .ok()?;
+   Some(writer.steps())
 }
 
 /// From 2.0.101989 a 19-byte string can pass the same length. The formatter
@@ -194,7 +236,13 @@ fn layout(ix: &Index<'_>, steps: &[Step]) -> Option<Layout> {
 #[cfg(test)]
 mod tests {
    use super::*;
-   use crate::index::Native;
+   use crate::index::{
+      Native,
+      test_image::{
+         BASE,
+         macho,
+      },
+   };
 
    const WIN64: Isa = Isa::X86_64 { win64: true };
    const BUFFER: Op = Op::Offset {
@@ -246,6 +294,45 @@ mod tests {
          Op::Call(3),
       ]);
       assert_eq!(digit_sites(WIN64, [steps]), Ok(vec![9, 12]));
+   }
+
+   #[test]
+   fn the_message_boxs_writer_is_one_only_count_elements_call() {
+      let found = |shared: bool| {
+         let (mut code, mut starts) = (Vec::new(), Vec::new());
+         let mut func = |body: &[u8], calls: &[usize]| {
+            let start = BASE + code.len();
+            starts.push(start);
+            code.extend_from_slice(body);
+            for &callee in calls {
+               let next = i32::try_from(BASE + code.len() + 5).unwrap();
+               code.push(0xE8);
+               code.extend_from_slice(&(i32::try_from(callee).unwrap() - next).to_le_bytes());
+            }
+            code.push(0xC3);
+            start
+         };
+         let formatter = func(&[], &[]);
+         // lea rsi, [rsp + 8]; mov edx, 19
+         let body = [0x48, 0x8D, 0x74, 0x24, 0x08, 0xBA, 0x13, 0, 0, 0];
+         let to_string = func(&body, &[formatter]);
+         let element = func(&[], &[to_string]);
+         let state = func(&[], &[]);
+         func(&[], &[state, element]);
+         if shared {
+            func(&[], &[to_string]);
+         }
+         let mut last = BASE - 1;
+         let starts = starts
+            .into_iter()
+            .map(|start| u8::try_from(start - std::mem::replace(&mut last, start)).unwrap())
+            .collect::<Vec<_>>();
+         let image = macho(code, &starts);
+         let ix = Index::new(&image, Isa::X86_64 { win64: false });
+         writer(&ix, &ix.funcs([element]), state).is_some()
+      };
+      assert!(found(false));
+      assert!(!found(true));
    }
 
    #[test]
