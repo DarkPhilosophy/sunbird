@@ -893,7 +893,8 @@ fn plugin_version(version: &str) -> Option<semver::Version> {
 }
 
 /// Unparseable versions leave legacy site and repository updates to the CRC.
-pub(crate) fn newer_version(listed: &str, running: &str) -> Option<bool> {
+#[must_use]
+pub fn newer_version(listed: &str, running: &str) -> Option<bool> {
    let listed = plugin_version(listed)?;
    let running = plugin_version(running)?;
    Some(listed.cmp_precedence(&running).is_gt())

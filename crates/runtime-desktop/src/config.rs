@@ -26,6 +26,8 @@ pub struct LauncherConfig {
    pub start_minimized:    bool,
    /// The launcher downloads a newer loader before each start.
    pub auto_update:        bool,
+   /// Check themes installed from HTTPS links at startup.
+   pub update_themes:      bool,
    /// The loader rewrites `build_expiry`'s state so the build never reads
    /// as expired. On by default; an alpha install outlives its build stamp.
    pub patch_build_expiry: bool,
@@ -46,6 +48,7 @@ impl Default for LauncherConfig {
          auto_start:         true,
          start_minimized:    false,
          auto_update:        true,
+         update_themes:      false,
          patch_build_expiry: true,
          developer_mode:     false,
          tray_icon:          true,
@@ -77,6 +80,7 @@ impl LauncherConfig {
             "auto_start" => config.auto_start = value,
             "start_minimized" => config.start_minimized = value,
             "auto_update" => config.auto_update = value,
+            "update_themes" => config.update_themes = value,
             "patch_build_expiry" => config.patch_build_expiry = value,
             "developer_mode" => config.developer_mode = value,
             "tray_icon" => config.tray_icon = value,
@@ -89,11 +93,12 @@ impl LauncherConfig {
    #[must_use]
    pub fn render(self) -> String {
       let mut text = format!(
-         "onboarded={}\nauto_start={}\nstart_minimized={}\nauto_update={}\npatch_build_expiry={}\ndeveloper_mode={}\ntray_icon={}\n",
+         "onboarded={}\nauto_start={}\nstart_minimized={}\nauto_update={}\nupdate_themes={}\npatch_build_expiry={}\ndeveloper_mode={}\ntray_icon={}\n",
          self.onboarded,
          self.auto_start,
          self.start_minimized,
          self.auto_update,
+         self.update_themes,
          self.patch_build_expiry,
          self.developer_mode,
          self.tray_icon
@@ -241,6 +246,7 @@ mod tests {
             && defaults.auto_start
             && !defaults.start_minimized
             && defaults.auto_update
+            && !defaults.update_themes
             && defaults.patch_build_expiry
             && !defaults.developer_mode
             && defaults.tray_icon
@@ -255,6 +261,7 @@ mod tests {
          auto_start:         false,
          start_minimized:    true,
          auto_update:        false,
+         update_themes:      true,
          patch_build_expiry: false,
          developer_mode:     true,
          tray_icon:          false,
