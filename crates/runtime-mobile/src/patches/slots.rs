@@ -583,13 +583,7 @@ impl Patches {
          Outcome::Unsaved => {
             let tries = self.waited.entry(key.clone()).or_default();
             *tries += 1;
-            if *tries < SAVE_TRIES {
-               if self.unsaved.is_empty() {
-                  thread::spawn(|| {
-                     thread::sleep(SAVE_WAIT);
-                     queue(Job::AskUnsaved);
-                  });
-               }
+            if *tries < SAVE_TRIES && (!self.unsaved.is_empty() || ask_unsaved_later()) {
                self.unsaved.push(key);
                return Vec::new();
             }
@@ -692,6 +686,19 @@ impl Patches {
       }
       out
    }
+}
+
+/// Has the worker ask again about messages not saved yet, in a moment. Returns
+/// whether it will.
+fn ask_unsaved_later() -> bool {
+   let spawned = thread::Builder::new().spawn(|| {
+      thread::sleep(SAVE_WAIT);
+      queue(Job::AskUnsaved);
+   });
+   if let Err(err) = &spawned {
+      log::warn!("patches: no thread to wait for a save: {err}");
+   }
+   spawned.is_ok()
 }
 
 /// The row a mark sits in within the gutter of a message without a header: at
