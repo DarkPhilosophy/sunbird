@@ -2530,7 +2530,12 @@ impl<T: Send> stores::HostWithStore<T> for HasSelf<Guest> {
          return Some(drawn);
       }
       let files = crate::state()?.files_dir();
-      let message = off_thread(&owner(accessor), move || crate::store::message(&files, id))
+      let message = off_thread(&owner(accessor), move || {
+         crate::store::message(&files, id).or_else(|| {
+            let fetched = crate::platform()?.fetched_message(id)?;
+            serde_json::from_str(&fetched).ok()
+         })
+      })
          .await
          .flatten()?;
       let root = Lease::new(&Doc::shared(message), false).root();
@@ -3022,6 +3027,42 @@ impl Guest {
          Some(uri) if !self.plugin.permissions.image(uri) => Err(ui::UiError::Refused),
          _ => Ok(()),
       }
+   }
+}
+
+pub struct VoiceStatus(u64);
+
+impl Drop for VoiceStatus {
+   fn drop(&mut self) {
+      if let Some(platform) = crate::platform() {
+         platform.show_voice_status(self.0, None);
+      }
+   }
+}
+
+impl ui::HostVoiceStatus for Guest {
+   fn update(&mut self, held: Resource<VoiceStatus>, text: Option<String>) {
+      if let Ok(VoiceStatus(id)) = self.table.get(&held)
+         && let Some(platform) = crate::platform()
+      {
+         let line = text
+            .as_deref()
+            .and_then(|text| text.lines().next())
+            .filter(|line| !line.is_empty())
+            .map(|line| {
+               let end = line
+                  .char_indices()
+                  .nth(64)
+                  .map_or(line.len(), |(i, _)| i);
+               &line[..end]
+            });
+         platform.show_voice_status(*id, line);
+      }
+   }
+
+   fn drop(&mut self, held: Resource<VoiceStatus>) -> wasmtime::Result<()> {
+      self.table.delete(held)?;
+      Ok(())
    }
 }
 
@@ -3753,6 +3794,17 @@ impl ui::Host for Guest {
          .map_err(|_| ui::UiError::NotOnThisPlatform)
    }
 
+   fn add_voice_status(&mut self) -> Result<Resource<VoiceStatus>, ui::UiError> {
+      crate::platform()
+         .ok_or(ui::UiError::NotOnThisPlatform)?
+         .voice_status()
+         .map_err(refusal)?;
+      self
+         .table
+         .push(VoiceStatus(next_id()))
+         .map_err(|_| ui::UiError::Failed)
+   }
+
    fn add_user_panel(
       &mut self,
       panel: Option<ui::Panel>,
@@ -3843,6 +3895,10 @@ impl ui::Host for Guest {
 
    fn clicked_on(&mut self) -> ui::ClickSpot {
       self.clicked
+   }
+
+   fn clicked_decoration(&mut self) -> Option<ui::ClickedPiece> {
+      self.clicked_piece
    }
 
    fn add_message_click(&mut self, tag: u32) -> Result<Resource<Mounted>, ui::UiError> {
@@ -4127,7 +4183,10 @@ impl ui::Host for Guest {
    }
 
    fn open_url(&mut self, url: String) -> Result<(), ui::UiError> {
-      if !self.plugin.permissions.link(&url) {
+      let permissions = &self.plugin.permissions;
+      let allowed = permissions.link(&url)
+         || (matches!(self.clicked, ui::ClickSpot::Decoration) && permissions.magnet(&url));
+      if !allowed {
          return Err(ui::UiError::Refused);
       }
       crate::platform()
