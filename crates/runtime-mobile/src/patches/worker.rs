@@ -849,11 +849,11 @@ fn unsaved(place: &Place) -> bool {
                         substr(a.k, 1, 20) || ';') AS n FROM messages a WHERE a.k LIKE ? LIMIT 1";
    /// Whether one is not much older than the newest saved in any channel. Ten
    /// seconds in an id make up for messages that came out of order.
-   const RECENT: &str = "SELECT coalesce(max(CAST(substr(k, 22) AS INTEGER)) - (10000 << 22) < \
+   const RECENT: &str = "SELECT coalesce(max(CAST(substr(k, 22) AS INTEGER)) - (10000 << 22) <= \
                          CAST(? AS INTEGER), 1) AS n FROM messages";
    let (anchor, offset) = match place {
       Place::Message(id) => (id, 0),
-      Place::MessageNear { anchor, offset } if *offset > 0 => (anchor, *offset),
+      Place::MessageNear { anchor, offset } => (anchor, *offset),
       _ => return false,
    };
    let database =
