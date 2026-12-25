@@ -2134,12 +2134,12 @@ impl Platform for Desktop {
       info
    }
 
-   fn choose(
+   fn open_choice(
       &self,
       title: Option<&str>,
       message: Option<&str>,
       options: &[ChoiceSpec],
-   ) -> Result<Option<u32>, UiRefusal> {
+   ) -> Result<phoenix_runtime::OpenChoice, UiRefusal> {
       let body = message.map(|text| {
          modal::ModalSection::Text {
             title: None,
@@ -2156,8 +2156,15 @@ impl Platform for Desktop {
          })
          .collect();
       let title = title.unwrap_or("Sunbird").to_owned();
-      let picked = modal::ask(title, body, items, Duration::from_secs(600));
-      Ok(u32::try_from(picked).ok())
+      let choice = modal::open_choice(title, body, items);
+      let dialog = Arc::clone(&choice);
+      Ok(phoenix_runtime::OpenChoice {
+         wait:    Box::new(move || {
+            let picked = modal::wait_for_choice(&choice, Duration::from_secs(600));
+            Ok(u32::try_from(picked).ok())
+         }),
+         dismiss: Box::new(move || modal::dismiss_choice(&dialog)),
+      })
    }
 
    fn page_control(&self, control: PageControl) -> Result<(), UiRefusal> {

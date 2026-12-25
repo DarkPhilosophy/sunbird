@@ -43,7 +43,7 @@ use crate::patches::{
    menu::{
       Answer,
       MenuItem,
-      show,
+      open,
    },
    remove,
    retarget,
@@ -409,11 +409,11 @@ fn items(options: &[ChoiceSpec]) -> Vec<MenuItem> {
       .collect()
 }
 
-pub fn choose(
+pub fn open_choice(
    title: Option<&str>,
    message: Option<&str>,
    options: &[ChoiceSpec],
-) -> Result<Option<u32>, UiRefusal> {
+) -> Result<phoenix_runtime::OpenChoice, UiRefusal> {
    let body = message.map(|text| {
       crate::patches::menu::SheetBody {
          text:      text.to_owned(),
@@ -421,8 +421,15 @@ pub fn choose(
          highlight: false,
       }
    });
-   let picked = show(title.map(str::to_owned), body, items(options)).ok_or(UiRefusal::Failed)?;
-   Ok(u32::try_from(picked).ok())
+   let (answer, dismiss) =
+      open(title.map(str::to_owned), body, items(options)).ok_or(UiRefusal::Failed)?;
+   Ok(phoenix_runtime::OpenChoice {
+      wait:    Box::new(move || {
+         let picked = answer.recv().map_err(|_| UiRefusal::Failed)?;
+         Ok(u32::try_from(picked).ok())
+      }),
+      dismiss: Box::new(dismiss),
+   })
 }
 
 /// What the wasm decorator behind `contribution` draws for item `id`, or
