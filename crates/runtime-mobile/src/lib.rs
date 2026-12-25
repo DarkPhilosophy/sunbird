@@ -15,6 +15,7 @@ mod favorite_media;
 #[cfg(target_os = "android")] mod gate;
 #[cfg(target_os = "ios")] mod foundation;
 mod front;
+mod history;
 #[cfg(target_os = "ios")] mod objc;
 mod host;
 mod icons;
@@ -317,6 +318,10 @@ impl Platform for Mobile {
       patches::commands::queue_insert_composer(text)
    }
 
+   fn fetched_message(&self, id: u64) -> Option<std::sync::Arc<str>> {
+      history::message(id)
+   }
+
    fn composer_text(&self) -> Option<String> {
       patches::commands::composer_text()
    }
@@ -445,7 +450,7 @@ impl Platform for Mobile {
 
    fn open_url(&self, url: &str) -> Result<(), UiRefusal> {
       picker::open(url).map_err(|err| {
-         log::warn!("open {url}: {err}");
+         log::warn!("open URL: {err}");
          UiRefusal::Failed
       })
    }
@@ -598,13 +603,13 @@ impl Platform for Mobile {
       patches::tree::close(id);
    }
 
-   fn choose(
+   fn open_choice(
       &self,
       title: Option<&str>,
       message: Option<&str>,
       options: &[ChoiceSpec],
-   ) -> Result<Option<u32>, UiRefusal> {
-      patches::wasm::choose(title, message, options)
+   ) -> Result<phoenix_runtime::OpenChoice, UiRefusal> {
+      patches::wasm::open_choice(title, message, options)
    }
 
    fn action_added(&self, action: &WasmAction) -> Result<(), UiRefusal> {
