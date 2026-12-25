@@ -881,10 +881,15 @@ fn handler_check<'ix>(ix: &'ix Index<'_>, after: &[Step]) -> Option<(Func<'ix>, 
       })?;
    let handler = ix.function(handler).filter(|func| func.start == handler)?;
    let head = decode_head(ix.image, ix.isa, handler.start, handler.end, PROLOGUE);
-   let cmp = head
-      .iter()
-      .position(|step| matches!(step.native, Native::X86(iced_x86::Mnemonic::Cmp)))?;
-   let (reg, base, offset) = field_compare(ix, &head[cmp])?;
+   let (cmp, reg, base, offset) = if ix.isa == Isa::Aarch64 {
+      loaded_compare(&head)?
+   } else {
+      let cmp = head
+         .iter()
+         .position(|step| matches!(step.native, Native::X86(iced_x86::Mnemonic::Cmp)))?;
+      let (reg, base, offset) = field_compare(ix, &head[cmp])?;
+      (cmp, reg, base, offset)
+   };
    (reg == wparam && base == this && head[..cmp].iter().all(|step| step.writes & 1 << this == 0))
       .then_some((handler, head[cmp].at, moved + offset))
 }
@@ -914,6 +919,35 @@ fn field_compare(ix: &Index<'_>, step: &Step) -> Option<(Reg, Reg, usize)> {
       gpr(base)?,
       usize::try_from(check.memory_displacement64()).ok()?,
    ))
+}
+
+/// arm64's `ldr field, [base, #offset]` and the `cmp reg, field` after it, as
+/// the compare's index, its register, the base and the offset.
+fn loaded_compare(steps: &[Step]) -> Option<(usize, Reg, Reg, usize)> {
+   steps.iter().enumerate().find_map(|(load, step)| {
+      let Op::Load {
+         reg,
+         base,
+         offset,
+         size: 8,
+      } = step.op
+      else {
+         return None;
+      };
+      let (at, compared) = steps
+         .iter()
+         .enumerate()
+         .skip(load + 1)
+         .take(3)
+         .take_while(|(_, step)| step.writes & 1 << reg == 0)
+         .find_map(|(at, step)| {
+            match step.native {
+               Native::Arm64(Insn::CmpReg { rn, rm, wide: true }) if rm == reg => Some((at, rn)),
+               _ => None,
+            }
+         })?;
+      Some((at, compared, base, usize::try_from(offset).ok()?))
+   })
 }
 
 /// The one message `mask` lets through whose case, in the first jump table in
@@ -999,8 +1033,9 @@ fn checked(found: &[ForceUpdate]) -> Found<ForceUpdate> {
 
 /// [`force_update`] on Windows arm64: `sub index, msg, #0x401`, the bound,
 /// `lsl bit, #1, index` tested against the mask, then `ldr field, [rc,
-/// #offset]` and `cmp wparam, field`. The messages' cases follow as a chain of
-/// `cmp msg, #message` and conditional branches.
+/// #offset]` and `cmp wparam, field`, which 2.0.102170 moved into the handler
+/// as on x86-64. The messages' cases follow as a chain of `cmp msg, #message`
+/// and conditional branches.
 fn force_update_arm64(ix: &Index<'_>) -> Found<ForceUpdate> {
    const REACH: usize = 10;
    let proc = window_proc(ix)?;
@@ -1030,35 +1065,24 @@ fn force_update_arm64(ix: &Index<'_>) -> Found<ForceUpdate> {
          continue;
       };
       // 2.0.101056 schedules frame address arithmetic between the two.
-      let after = &near[shift + 1..];
-      let check = after.iter().enumerate().find_map(|(load, step)| {
-         let Op::Load {
-            reg,
-            base,
-            offset,
-            size: 8,
-         } = step.op
-         else {
-            return None;
-         };
-         after[load + 1..]
-            .iter()
-            .take(3)
-            .take_while(|step| step.writes & 1 << reg == 0)
-            .any(|step| {
-               matches!(step.native,
-                  Native::Arm64(Insn::CmpReg { rm, wide: true, .. }) if rm == reg)
-            })
-            .then_some((base, offset))
-      });
-      let (Some(bound), Some((base, offset))) = (bound, check) else {
+      let inline = loaded_compare(&near[shift + 1..])
+         .filter(|&(_, _, base, _)| base != 31 && base != 29)
+         .map(|(.., offset)| (proc, step.at, msg, offset));
+      let past = at + 2 + shift;
+      let handled = || {
+         let (handler, compare, offset) =
+            handler_check(ix, &steps[past..steps.len().min(past + REACH)])?;
+         Some((handler, compare, ix.isa.arg(2)?, offset))
+      };
+      let (Some(bound), Some((holder, from, msg, validation))) =
+         (bound, inline.or_else(handled))
+      else {
          continue;
       };
-      if base == 31 || base == 29 {
-         continue;
-      }
-      let mut forced = steps[at..]
+      let cases = holder.steps();
+      let mut forced = cases
          .windows(2)
+         .filter(|pair| pair[0].at >= from)
          .filter_map(|pair| {
             let Op::Cmp { reg, value } = pair[0].op else {
                return None;
@@ -1071,14 +1095,14 @@ fn force_update_arm64(ix: &Index<'_>) -> Found<ForceUpdate> {
                1 => pair[1].at + 4,
                _ => return None,
             };
-            (reg == msg && (0x401..=0x401 + bound).contains(&value) && forces(ix, case, proc.end))
+            (reg == msg && (0x401..=0x401 + bound).contains(&value) && forces(ix, case, holder.end))
                .then_some(value)
          })
          .collect::<Vec<u64>>();
       forced.sort_unstable();
       forced.dedup();
       if let [message] = forced[..]
-         && let (Ok(message), Ok(validation)) = (u32::try_from(message), usize::try_from(offset))
+         && let Ok(message) = u32::try_from(message)
       {
          found.push(ForceUpdate {
             message,
