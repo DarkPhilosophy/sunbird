@@ -717,10 +717,12 @@ pub struct Panel {
 pub enum Event {
    Ready,
    ReadySupplemental,
+   ChannelCreate,
    MessageCreate,
    MessageUpdate,
    MessageDelete,
    GuildMemberUpdate,
+   VoiceStateUpdate,
 }
 
 impl Event {
@@ -728,10 +730,12 @@ impl Event {
       match self {
          Self::Ready => "READY",
          Self::ReadySupplemental => "READY_SUPPLEMENTAL",
+         Self::ChannelCreate => "CHANNEL_CREATE",
          Self::MessageCreate => "MESSAGE_CREATE",
          Self::MessageUpdate => "MESSAGE_UPDATE",
          Self::MessageDelete => "MESSAGE_DELETE",
          Self::GuildMemberUpdate => "GUILD_MEMBER_UPDATE",
+         Self::VoiceStateUpdate => "VOICE_STATE_UPDATE",
       }
    }
 }
@@ -2439,6 +2443,12 @@ impl App {
       phoenix_runtime::wasm_voice_join(channel.0)
    }
 
+   /// The line the plugin adds to the voice connection panel.
+   #[must_use]
+   pub fn voice_status(&self) -> Option<String> {
+      RECORDER.voice_status()
+   }
+
    /// The panel the plugin draws above the account's own, when it draws one.
    #[must_use]
    pub fn panel(&self) -> Option<Panel> {
@@ -3105,11 +3115,17 @@ impl UserAction<'_> {
    /// Submenu row labels this action returns for `user`.
    #[must_use]
    pub fn children(&self, user: User) -> Vec<String> {
-      phoenix_runtime::wasm_menu_children(self.id, MenuTarget::User, user.0)
+      let registered = RECORDER.action_children(self.id);
+      let dynamic = phoenix_runtime::wasm_menu_children(self.id, MenuTarget::User, user.0)
          .expect("the plugin answers its submenu rows")
          .into_iter()
          .map(|choice| choice.label)
-         .collect()
+         .collect::<Vec<_>>();
+      if !dynamic.is_empty() && (registered.is_empty() || dynamic.len() == registered.len()) {
+         dynamic
+      } else {
+         registered
+      }
    }
 
    /// Presses submenu `row` in this action's menu on `user` and waits.
@@ -3175,11 +3191,17 @@ impl ChannelAction<'_> {
    /// Submenu row labels this action returns for `channel`.
    #[must_use]
    pub fn children(&self, channel: Channel) -> Vec<String> {
-      phoenix_runtime::wasm_menu_children(self.id, MenuTarget::Channel, channel.0)
+      let registered = RECORDER.action_children(self.id);
+      let dynamic = phoenix_runtime::wasm_menu_children(self.id, MenuTarget::Channel, channel.0)
          .expect("the plugin answers its submenu rows")
          .into_iter()
          .map(|choice| choice.label)
-         .collect()
+         .collect::<Vec<_>>();
+      if !dynamic.is_empty() && (registered.is_empty() || dynamic.len() == registered.len()) {
+         dynamic
+      } else {
+         registered
+      }
    }
 
    /// Presses submenu `row` in this action's menu on `channel` and waits.
