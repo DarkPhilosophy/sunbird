@@ -447,10 +447,12 @@ pub unsafe fn observe(transport: *const c_void, req: *mut c_void, fields: &super
    OBSERVED.notify_all();
 }
 
+/// The credential a request with `headers` goes out with: of those with one
+/// name [`discord_order`] keeps the last.
 fn credential(headers: &[(String, String)]) -> Option<&str> {
    headers
       .iter()
-      .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+      .rfind(|(name, _)| name.eq_ignore_ascii_case("authorization"))
       .map(|(_, value)| value.as_str())
 }
 
@@ -1172,7 +1174,7 @@ fn start(runtime: &Runtime, job: Job) -> Option<Flight> {
    };
    let logged = traffic::start(
       STANDARD_METHODS[usize::from(request.method)],
-      &request.path,
+      &request.url,
       &request.headers,
       &request.body,
    );
@@ -1408,6 +1410,16 @@ mod tests {
       drop(ArcRef { inner: at, vtable: table });
       assert_eq!(DROPPED.load(Ordering::SeqCst), 1);
       assert_eq!(inner[1].load(Ordering::SeqCst), 0);
+   }
+
+   #[test]
+   fn the_credential_checked_is_the_one_that_goes_out() {
+      let headers = [("Authorization", "observed"), ("authorization", "another")]
+         .map(|(name, value)| (name.to_owned(), value.to_owned()))
+         .to_vec();
+      let checked = credential(&headers).map(str::to_owned);
+      assert_eq!(checked.as_deref(), Some("another"));
+      assert_eq!(credential(&discord_order(headers)), checked.as_deref());
    }
 
    #[test]

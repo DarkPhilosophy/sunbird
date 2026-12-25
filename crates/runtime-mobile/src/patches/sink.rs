@@ -270,6 +270,7 @@ impl Patches {
             &mut touched,
          );
          extra_deletes.extend(self.replace_names(&ops, &mut mine, &mut touched));
+         extra_deletes.extend(self.settle_textless(&ops, &mut mine, &mut touched));
       }
 
       let composer_slash = self
@@ -284,7 +285,7 @@ impl Patches {
          self.suggest(&mut extra);
       }
 
-      let hidden_ops = self.reconcile_hidden();
+      let settled = self.refresh_hidden();
       let slot_parents = self
          .slots
          .iter()
@@ -293,7 +294,7 @@ impl Patches {
       if touched.is_empty()
          && extra_deletes.is_empty()
          && extra.is_empty()
-         && hidden_ops.is_empty()
+         && settled.is_empty()
          && patch_ops.is_empty()
          && list_updates.is_empty()
          && !restored
@@ -331,7 +332,7 @@ impl Patches {
             ids: splice.extra_deletes,
          });
       }
-      out.extend(hidden_ops);
+      out.extend(settled);
       out.extend(extra);
       for pager in splice.left {
          out.extend(self.leave_tab(pager, None));

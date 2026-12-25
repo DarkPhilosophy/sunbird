@@ -11,6 +11,8 @@ members  = [
   "canary",
   "character-counter",
   "clear-urls",
+  "client-theme",
+  "clip-upload",
   "collapse-channels",
   "copy-user-urls",
   "ctrl-enter-send",
@@ -81,11 +83,13 @@ members  = [
   "text-replace",
   "translate",
   "typing-indicator",
+  "unindent",
   "unsuppress-embeds",
   "valid-user",
   "view-icons",
   "view-raw",
   "voice-indicator",
+  "voice-message-button",
 ]
 resolver = "3"
 

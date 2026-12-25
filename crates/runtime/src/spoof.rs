@@ -751,6 +751,33 @@ pub(crate) fn answered(sign_in: SigningIn, status: i32, body: &[u8]) {
 #[error("its X-Super-Properties can't present the platform the account signed in as")]
 pub struct Unpresentable;
 
+/// [`rewrite_headers`] for a request whose token a plugin wrote.
+///
+/// One no sign-in here is known by goes out as the plugin wrote it, and is
+/// not remembered: it would take the place of the account's own, or the
+/// platform of a sign-in under way.
+pub fn rewrite_plugin_headers(
+   method: &str,
+   url: &str,
+   headers: &mut [(String, String)],
+   body: &[u8],
+) -> Result<(), Unpresentable> {
+   let known = |token: &str| {
+      sign_in_of(token).is_some_and(|(_, number)| {
+         lock().sign_ins.iter().any(|sign_in| sign_in.token == number)
+      })
+   };
+   let own = headers
+      .iter()
+      .filter(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+      .all(|(_, token)| known(token));
+   if own {
+      rewrite_headers(method, url, headers, body)
+   } else {
+      Ok(())
+   }
+}
+
 /// Puts what [`request`] answers into `headers`, a request for `url` with
 /// `body`. When that is not possible they stay as they are, and must not go
 /// out.
@@ -1057,6 +1084,31 @@ mod tests {
       STANDARD.encode(format!(
          r#"{{"os":"{os}","browser":"{browser}","release_channel":"stable","client_build_number":7}}"#
       ))
+   }
+
+   #[test]
+   fn a_token_only_a_plugin_wrote_is_not_remembered() {
+      let url = "https://discord.com/api/v9/users/@me";
+      let native = properties("Linux", "Discord Client");
+      let sent = |token: &str| {
+         let mut headers = [("Authorization", token), ("X-Super-Properties", &native)]
+            .map(|(name, value)| (name.to_owned(), value.to_owned()));
+         rewrite_plugin_headers("GET", url, &mut headers, &[]).unwrap();
+         let [_, (_, properties)] = headers;
+         properties
+      };
+
+      let foreign = token(880, "a");
+      assert_eq!(sent(&foreign), native);
+      let state = lock();
+      assert!(state.spoken(880).is_none());
+      assert!(!state.sign_ins.iter().any(|sign_in| sign_in.token == number(&foreign)));
+      drop(state);
+
+      // One an account here signed in with goes out as that did.
+      let own = token(881, "a");
+      lock().keep(number(&own), Some(platform("Playstation", "Discord Embedded")));
+      assert_eq!(sent(&own), properties("Playstation", "Discord Embedded"));
    }
 
    #[test]

@@ -92,12 +92,12 @@ extern "C" fn entered(_: usize, regs: &Regs) {
             (id, arg(GROUP_GUILD + 1))
          };
          let role = std::str::from_utf8(id).ok()?.parse().ok()?;
-         super::Label::Role(guild, role).color()
+         super::Label::Role(guild, role).color().map(|color| super::text(color, None))
       });
    ROLE.set(color);
 }
 
 unsafe extern "C" fn color_detour(node: *mut c_void, own: u32) -> *mut c_void {
    // SAFETY: the setter's own arguments.
-   unsafe { (HOOK.wait().color)(node, ROLE.take().map_or(own, super::opaque)) }
+   unsafe { (HOOK.wait().color)(node, ROLE.take().unwrap_or(own)) }
 }

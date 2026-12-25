@@ -74,7 +74,7 @@ unsafe extern "C" fn pick_detour(
          frame
             .offset(found.color)
             .cast::<u32>()
-            .write_unaligned(super::opaque(color));
+            .write_unaligned(color);
          (*state).colored = &raw const COLORED;
       }
       orig(out, node, state)
