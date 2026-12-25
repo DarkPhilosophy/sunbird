@@ -2418,6 +2418,14 @@ impl Plugin for Translate {
          _ => return,
       };
       pick(key, id, on);
+      // With no place listed your messages go out translated in every chat,
+      // which is not what stopping one asks for.
+      let last = !on && chosen(SERVERS).is_empty() && chosen(CHANNELS).is_empty();
+      if last && Prefs::load().auto_out {
+         keep_switch(AUTO_OUT, false);
+         toast(&format!("{done}. No place is left, so your messages go out as typed"));
+         return;
+      }
       toast(done);
    }
 

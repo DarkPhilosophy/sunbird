@@ -574,6 +574,32 @@ scenario!(
    }
 );
 
+scenario!(sends_as_typed_once_the_last_place_is_taken_off, |app| {
+   if !has_menus(app) {
+      return;
+   }
+   google(app, "Salut", "en");
+   app.setting("translateSent").switch(true);
+   let (server, other) = (app.server(), app.server());
+   on_server(app, TRANSLATE_NEW, server);
+   on_server(app, TRANSLATE_NEW, other);
+   let _ = server.channel().open();
+
+   on_server(app, STOP, other);
+   assert!(app.setting("translateSent").is_on());
+   on_server(app, STOP, server);
+
+   assert!(!app.setting("translateSent").is_on());
+   assert_eq!(
+      app.toasts().last().map(String::as_str),
+      Some(
+         "Stopped translating this server. No place is left, so your messages go out as typed"
+      )
+   );
+   let posted = app.post(Draft::new("hello")).expect("the message goes out");
+   assert_eq!(posted.content(), "hello");
+});
+
 scenario!(
    every_channel_is_about_incoming_messages_not_yours,
    |app| {
