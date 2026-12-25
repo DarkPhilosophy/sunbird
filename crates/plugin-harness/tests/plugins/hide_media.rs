@@ -59,7 +59,7 @@ scenario!(startup_hides_a_late_cache_row_without_a_draw, |app| {
    app.turn(false);
    app.gateway(Event::MessageCreate, &post());
    let before = app.message_queries();
-   app.cache_message_late(post());
+   app.cache_message_late(&post());
    app.turn(true);
 
    app.wait_until("a second look at the cache", |app| {
