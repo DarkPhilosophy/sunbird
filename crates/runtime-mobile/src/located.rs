@@ -44,13 +44,13 @@ use serde_json::{
 
 const FILE: &str = "locators.json";
 /// The startup locators that free the shared index once they have run: emoji
-/// and staff on Android, with the pending delete and the channel marks on
-/// arm64, and emoji only on iOS, which hooks none of the others. The viewer
-/// star is located later, on demand.
+/// and staff on Android, with the pending delete, the channel marks and the
+/// saved messages on arm64, and emoji only on iOS, which hooks none of the
+/// others. The viewer star is located later, on demand.
 const STARTUP: usize = if cfg!(target_os = "ios") {
    1
 } else if cfg!(target_arch = "aarch64") {
-   4
+   5
 } else {
    2
 };

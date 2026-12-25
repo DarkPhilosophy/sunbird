@@ -401,6 +401,8 @@ pub static MARK_READ: Locator<MarkRead> = Locator::new("menu::mark_read", |ix| m
 #[cfg(x86_desktop)]
 pub static CHANNEL_MARKS: Locator<locate::marks::Marks> =
    Locator::new("marks::marks", |ix| locate::marks::marks_of(ix));
+pub static SAVED_ROW: Locator<locate::marks::Row> =
+   Locator::new("marks::row", |ix| locate::marks::row(ix));
 pub static VOICE_CONTROLS: Locator<locate::voice_controls::VoiceControls> =
    Locator::new("voice_controls::voice_controls", |ix| {
       locate::voice_controls::voice_controls(ix)
@@ -551,6 +553,10 @@ pub static NAME_STYLE: Locator<locate::header::NameStyle> =
    Locator::new("header::name_style", |ix| {
       locate::header::name_style(ix, &HEADER.get(ix)?)
    });
+#[cfg(x86_desktop)]
+pub static ZOOM: Locator<locate::header::Zoom> = Locator::new("header::zoom", |ix| {
+   locate::header::zoom(ix, NAME_STYLE.get(ix)?.scale)
+});
 pub static MESSAGE_ROW: Locator<MessageRow> =
    Locator::new("message::message_row", |ix| message::message_row(ix));
 pub static SCALE_FADE: Locator<ScaleFade> =
@@ -646,6 +652,7 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &MARK_READ,
       #[cfg(x86_desktop)]
       &CHANNEL_MARKS,
+      &SAVED_ROW,
       &VOICE_CONTROLS,
       #[cfg(all(windows, x86_desktop))]
       &GO_LIVE_CONTROLS,
@@ -696,6 +703,8 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &NAME_STYLE,
       #[cfg(x86_desktop)]
       &TIMEOUT_ICON,
+      #[cfg(x86_desktop)]
+      &ZOOM,
       // Reads the server list entry's body, which `server_list` hooks.
       &FOLDER_GRID,
       &FOLDER_OPEN,

@@ -50,15 +50,10 @@ type OnDispatchFn = unsafe extern "C" fn(
    usize,
 );
 
-/// `filter(self)`, the names of the events the observer takes, as the pointer
-/// and length of a slice. No slice stands for every event.
-type FilterFn = unsafe extern "C" fn(*const u8) -> *const c_void;
-
 /// Words copied from an observer's vtable, past its four methods on 2498 so a
 /// method added later is still copied.
 const VTABLE_WORDS: usize = 16;
 const ALIGN_SLOT: usize = 2;
-const FILTER_SLOT: usize = 3;
 const WORD: usize = mem::size_of::<usize>();
 
 static REGISTER: OnceLock<RegisterFn> = OnceLock::new();
@@ -74,26 +69,8 @@ static UNKNOWN: AtomicBool = AtomicBool::new(false);
 struct Observers {
    /// Each vtable Discord registered with, and its copy.
    vtables:   Vec<(usize, &'static [usize; VTABLE_WORDS])>,
-   observers: Vec<Observer>,
-}
-
-struct Observer {
-   /// Its `self`.
-   this:        usize,
-   /// Its own, which the copy of its vtable no longer has.
-   on_dispatch: OnDispatchFn,
-   /// Whether it takes every event, as only Discord's saved store does.
-   saves:       bool,
-}
-
-impl Observers {
-   /// The observer `this`'s own `on_dispatch`, and whether it may save what it
-   /// hears, as any may while none takes every event.
-   fn find(&self, this: usize) -> Option<(OnDispatchFn, bool)> {
-      let observer = self.observers.iter().find(|known| known.this == this)?;
-      let saves = observer.saves || !self.observers.iter().any(|known| known.saves);
-      Some((observer.on_dispatch, saves))
-   }
+   /// Each registered observer's `self` and its own `on_dispatch`.
+   observers: Vec<(usize, OnDispatchFn)>,
 }
 
 pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) {
@@ -177,14 +154,6 @@ unsafe fn wrap(inner: *const u8, vtable: *const usize) -> Option<*const usize> {
    // `OnDispatchFn` spells out.
    let on_dispatch =
       unsafe { mem::transmute::<usize, OnDispatchFn>(original[ON_DISPATCH_SLOT / WORD]) };
-   // SAFETY: the slot holds the observer's `filter`, which only reads the live
-   // value.
-   let saves = unsafe {
-      mem::transmute::<usize, FilterFn>(original[FILTER_SLOT])(this as *const u8).is_null()
-   };
-   if saves {
-      log::info!("dispatch observers: {this:#x} takes every event, to save them");
-   }
    let mut observers = OBSERVERS.write().unwrap_or_else(PoisonError::into_inner);
    let copy = if let Some(&(_, copy)) = observers.vtables.iter().find(|&&(from, _)| from == at) {
       copy
@@ -196,12 +165,10 @@ unsafe fn wrap(inner: *const u8, vtable: *const usize) -> Option<*const usize> {
       observers.vtables.push((at, copy));
       copy
    };
-   observers.observers.retain(|observer| observer.this != this);
-   observers.observers.push(Observer {
-      this,
-      on_dispatch,
-      saves,
-   });
+   observers
+      .observers
+      .retain(|&(observer, _)| observer != this);
+   observers.observers.push((this, on_dispatch));
    drop(observers);
    Some(copy.as_ptr())
 }
@@ -216,11 +183,14 @@ unsafe extern "C" fn on_dispatch_detour(
    effects: *const c_void,
    effects_len: usize,
 ) {
-   let found = OBSERVERS
+   let original = OBSERVERS
       .read()
       .unwrap_or_else(PoisonError::into_inner)
-      .find(this as usize);
-   let Some((original, saves)) = found else {
+      .observers
+      .iter()
+      .find(|&&(observer, _)| observer == this as usize)
+      .map(|&(_, on_dispatch)| on_dispatch);
+   let Some(original) = original else {
       if !UNKNOWN.swap(true, Ordering::Relaxed) {
          log::error!("dispatch observers: an unregistered observer at {this:p} was skipped");
       }
@@ -234,8 +204,10 @@ unsafe extern "C" fn on_dispatch_detour(
       observer_action(unsafe { slice::from_raw_parts(event, event_len) }, data)
    })
    .unwrap_or(ObserverAction::Pass);
-   let Some((data, data_len)) = heard(&action, saves, (data, data_len)) else {
-      return;
+   let (data, data_len) = match &action {
+      ObserverAction::Drop => return,
+      ObserverAction::Replace(json) => (json.as_ptr(), json.len()),
+      ObserverAction::Pass => (data, data_len),
    };
    // SAFETY: Discord's own arguments, with the payload swapped for a rewrite
    // that `action` keeps alive through the call.
@@ -250,84 +222,5 @@ unsafe extern "C" fn on_dispatch_detour(
          effects,
          effects_len,
       );
-   }
-}
-
-/// The payload an observer hears of an event `sent` with another, if any.
-fn heard(
-   action: &ObserverAction,
-   saves: bool,
-   sent: (*const u8, usize),
-) -> Option<(*const u8, usize)> {
-   match action {
-      ObserverAction::Pass => Some(sent),
-      ObserverAction::Drop => None,
-      ObserverAction::Unsaved(_) if saves => None,
-      ObserverAction::Replace(json) | ObserverAction::Unsaved(json) => {
-         Some((json.as_ptr(), json.len()))
-      },
-   }
-}
-
-#[cfg(test)]
-mod tests {
-   use super::*;
-
-   unsafe extern "C" fn every_event(_this: *const u8) -> *const c_void {
-      std::ptr::null()
-   }
-
-   unsafe extern "C" fn some_events(this: *const u8) -> *const c_void {
-      this.cast()
-   }
-
-   unsafe extern "C" fn on_dispatch(
-      _this: *const u8,
-      _event: *const u8,
-      _event_len: usize,
-      _data: *const u8,
-      _data_len: usize,
-      _store: *const c_void,
-      _effects: *const c_void,
-      _effects_len: usize,
-   ) {
-   }
-
-   /// Registers a new observer, and returns its `self`.
-   fn register(filter: FilterFn) -> usize {
-      let mut vtable = [0; VTABLE_WORDS];
-      vtable[ALIGN_SLOT] = WORD;
-      vtable[FILTER_SLOT] = filter as *const () as usize;
-      vtable[ON_DISPATCH_SLOT / WORD] = on_dispatch as *const () as usize;
-      let vtable = Box::leak(Box::new(vtable));
-      let _ = SEGMENTS.set(vec![(0, usize::MAX)]);
-      let inner = Box::leak(Box::new([1_usize, 1, 0]));
-      // SAFETY: `inner` is two counters and the value, which `vtable` is of.
-      assert!(unsafe { wrap(inner.as_ptr().cast(), vtable.as_ptr()) }.is_some());
-      (&raw const inner[2]).addr()
-   }
-
-   #[test]
-   fn only_the_store_misses_a_message_shown_here() {
-      let hears = |this: usize, action: &ObserverAction| {
-         let (_, saves) = OBSERVERS.read().unwrap().find(this).expect("registered");
-         heard(action, saves, (std::ptr::null(), 0)).map(|(_, len)| len)
-      };
-      let shown_here = ObserverAction::Unsaved("a message".into());
-      let rewritten = ObserverAction::Replace("a message".into());
-
-      let sounds = register(some_events);
-      assert_eq!(hears(sounds, &rewritten), Some(9));
-      assert_eq!(
-         hears(sounds, &shown_here),
-         None,
-         "it may be the one that saves"
-      );
-
-      let store = register(every_event);
-      assert_eq!(hears(sounds, &shown_here), Some(9));
-      assert_eq!(hears(store, &shown_here), None);
-      assert_eq!(hears(store, &rewritten), Some(9));
-      assert_eq!(hears(store, &ObserverAction::Pass), Some(0));
    }
 }
