@@ -1389,6 +1389,23 @@ impl App {
       }
    }
 
+   /// The buttons the plugin has in the toolbar over a hovered message, oldest
+   /// first, none on a phone.
+   #[must_use]
+   pub fn message_buttons(&self) -> Vec<Action<'_>> {
+      RECORDER
+         .actions(MenuTarget::MessageToolbar)
+         .into_iter()
+         .map(|(id, label)| {
+            Action {
+               app: self,
+               id,
+               label,
+            }
+         })
+         .collect()
+   }
+
    /// The one row labeled `label` among those the plugin added to the
    /// message menu.
    ///
@@ -2123,6 +2140,12 @@ impl App {
    /// Leaves the plugin's own settings page, which a setting's press opens.
    pub fn leave_settings(&self) {
       RECORDER.show_settings(false);
+   }
+
+   /// The channels the plugin opened the voice message recorder in.
+   #[must_use]
+   pub fn recorders(&self) -> Vec<u64> {
+      RECORDER.recorders()
    }
 
    /// The links the plugin opened in the browser.

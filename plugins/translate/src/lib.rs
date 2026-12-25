@@ -97,6 +97,7 @@ use sunbird::plugin::{
       UiError,
       add_menu_action,
       add_message_action,
+      add_message_button,
       add_message_click,
       decorate,
       mount,
@@ -141,7 +142,7 @@ struct Options {
                      desktop, Translate new messages in a channel's menu adds it here",
       default = ""
    )]
-   channels:   String,
+   channels:     String,
    #[setting(
       key = "servers",
       title = "Servers",
@@ -150,7 +151,7 @@ struct Options {
                      A few are translated at a time, and the rest of a busy server's are skipped",
       default = ""
    )]
-   servers:    String,
+   servers:      String,
    #[setting(
       key = "target",
       title = "Target language",
@@ -174,6 +175,13 @@ struct Options {
       secret
    )]
    kagi_token:     String,
+   #[setting(
+      key = "hoverButton",
+      title = "Hover button",
+      description = "Also show Translate in the toolbar over a hovered message (Desktop)",
+      default = false
+   )]
+   hover_button:   bool,
    #[setting(
       key = "replace",
       title = "Show the translation in place",
@@ -962,6 +970,7 @@ thread_local! {
    static HEADER_DECORATOR: RefCell<Option<Decorator>> = const { RefCell::new(None) };
    static HOOKS: RefCell<Vec<Subscription>> = const { RefCell::new(Vec::new()) };
    static ACTION: RefCell<Option<Action>> = const { RefCell::new(None) };
+   static BUTTON: RefCell<Option<Action>> = const { RefCell::new(None) };
    static ORIGINAL_ACTION: RefCell<Option<Action>> = const { RefCell::new(None) };
    /// Messages drawn in either of two versions.
    static ORIGINALS: RefCell<Vec<Versions>> = const { RefCell::new(Vec::new()) };
@@ -2189,13 +2198,43 @@ async fn translate_new(message: &Message, channel: u64, guild: Option<u64>) {
    drop(running);
 }
 
+/// The Translate row, with a submenu of `languages`. Without one it is also the
+/// hover button, with its tooltip and icon.
+fn translate_action(languages: Vec<UiChoice>) -> MessageAction {
+   MessageAction {
+      row:         UiChoice {
+         label:  "Translate".to_owned(),
+         icon:   Some(Icon::Mana("Language".to_owned())),
+         danger: false,
+      },
+      priority:    0,
+      conditional: true,
+      children:    languages,
+   }
+}
+
+/// Adds or removes the hover button. Phones have none, so a refusal only logs.
+fn show_button(on: bool) {
+   if !on {
+      BUTTON.set(None);
+      return;
+   }
+   if BUTTON.with_borrow(Option::is_some) {
+      return;
+   }
+   match add_message_button(0, &translate_action(vec![])) {
+      Ok(button) => BUTTON.set(Some(button)),
+      Err(err) => write(Level::Warn, &format!("no hover button: {err:?}")),
+   }
+}
+
 struct Translate;
 
 #[sunbird_sdk::plugin(
    settings: Options,
    grants: [gateway, rewrite, http, discord_write],
    description: "Translates messages from the message menu, or every message in selected servers and channels, using Kagi or Google",
-   version: "0.4.2",
+   version: "0.5.0",
    author: "amaanq",
    // The first loader with settings.set, which the menus write through.
    min_sunbird: "2026.12.22.1726",
@@ -2230,25 +2269,17 @@ impl Plugin for Translate {
          conditional: true,
          children:    vec![],
       })?;
-      let action = add_message_action(0, &MessageAction {
-         row:         UiChoice {
-            label:  "Translate".to_owned(),
-            icon:   None,
-            danger: false,
-         },
-         priority:    0,
-         conditional: true,
-         children:    LANGUAGES
-            .iter()
-            .map(|(_, name)| {
-               UiChoice {
-                  label:  (*name).to_owned(),
-                  icon:   None,
-                  danger: false,
-               }
-            })
-            .collect(),
-      })?;
+      let languages = LANGUAGES
+         .iter()
+         .map(|(_, name)| {
+            UiChoice {
+               label:  (*name).to_owned(),
+               icon:   None,
+               danger: false,
+            }
+         })
+         .collect();
+      let action = add_message_action(0, &translate_action(languages))?;
       DECORATOR.set(Some(decorator));
       HOOKS.set(subscriptions);
       ACTION.set(Some(action));
@@ -2296,6 +2327,7 @@ impl Plugin for Translate {
          .filter_map(|(tag, target, label)| menu_row(tag, target, label))
          .collect(),
       );
+      show_button(Options::load().hover_button);
       Ok(())
    }
 
@@ -2340,6 +2372,7 @@ impl Plugin for Translate {
          OptionsKey::SentTarget => store_text(OUTGOING, options.sent_target.trim()),
          OptionsKey::TranslateSent => store_flag(AUTO_OUT, options.translate_sent),
          OptionsKey::Replace => store_flag(IN_PLACE, options.replace),
+         OptionsKey::HoverButton => return show_button(options.hover_button),
          _ => {},
       }
       look_again();
