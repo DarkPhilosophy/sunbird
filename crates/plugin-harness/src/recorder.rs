@@ -361,9 +361,20 @@ impl Recorder {
       self.with(|state| state.lookup = Some(deliver));
    }
 
-   /// Runs `deliver` before the next web request is answered.
+   /// Runs `deliver` before the next web request is answered, after what is
+   /// already to run then.
    pub fn on_fetch(&self, deliver: Delivery) {
-      self.with(|state| state.fetch = Some(deliver));
+      self.with(|state| {
+         state.fetch = Some(match state.fetch.take() {
+            Some(first) => {
+               Box::new(move || {
+                  first();
+                  deliver();
+               })
+            },
+            None => deliver,
+         });
+      });
    }
 
    pub fn draw(&self, id: u64, message: String) {

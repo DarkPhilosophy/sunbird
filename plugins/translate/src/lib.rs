@@ -2178,6 +2178,13 @@ async fn translate_message(message: &Message, automatic: bool, to: Option<&str>)
       if fetching.edit().is_none_or(|edit| edit == content) {
          break translated;
       }
+      // The new text is only the service's while the chat still is.
+      if automatic
+         && let Some(channel) = message.channel()
+         && !translated_here(channel, message.guild()).await
+      {
+         return true;
+      }
    };
    let translation = match translated {
       Ok(translation) => {

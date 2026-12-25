@@ -777,6 +777,19 @@ scenario!(translates_the_new_text_of_a_message_edited_meanwhile, |app| {
    assert_eq!(given(app), [(900, "adios".to_owned())]);
 });
 
+scenario!(asks_nothing_about_an_edit_once_the_chat_is_left_alone, |app| {
+   google(app, "hello", "es");
+   app.setting("everywhere").switch(true);
+
+   app.setting("everywhere").switch_on_fetch(false);
+   app.gateway_on_fetch(Event::MessageUpdate, &Message::new(900).saying("adios"));
+   app.gateway(Event::MessageCreate, &Message::new(900).saying("hola"));
+
+   assert!(asked_with(app, "query.text=hola"));
+   assert!(!asked_with(app, "query.text=adios"));
+   assert_eq!(given(app), []);
+});
+
 scenario!(keeps_the_version_that_shows_when_discord_puts_the_other_back, |app| {
    google(app, "hello", "es");
    app.setting("replace").switch(true);
