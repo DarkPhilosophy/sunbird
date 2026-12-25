@@ -5,6 +5,7 @@ use std::cell::{
 
 use exports::sunbird::plugin::ui_handler::Event;
 use sunbird::plugin::{
+   host::current_user,
    log::{
       Level,
       write,
@@ -13,6 +14,8 @@ use sunbird::plugin::{
       LocalMessage,
       PreviewError,
       composer_draft,
+      sent_as,
+      show_local,
    },
    types::{
       Icon,
@@ -24,6 +27,7 @@ use sunbird::plugin::{
       Component,
       Mounted,
       Node,
+      current_place,
       mount,
       toast,
    },
@@ -99,6 +103,21 @@ fn place(wanted: ShowWith) -> Result<(), String> {
    place_in(Slot::ComposerActions)
 }
 
+/// Shows `text` as a made-up bot's message, for builds where Discord would hear
+/// of one of the user's own. A bot's never counts as read by them.
+async fn as_a_bot(
+   place: Place,
+   user: Option<u64>,
+   text: String,
+) -> Result<LocalMessage, PreviewError> {
+   let sent = sent_as(place, text).await.ok_or(PreviewError::KeptBack)?;
+   // Slow hooks can finish after a switch to another channel or account.
+   if place.channel != current_place().channel || current_user() != user {
+      return Err(PreviewError::Unavailable);
+   }
+   show_local(place, &sent, "Preview").ok_or(PreviewError::Unavailable)
+}
+
 struct PreviewMessage;
 
 #[sunbird_sdk::plugin(
@@ -120,10 +139,11 @@ impl Plugin for PreviewMessage {
       }
    }
 
-   async fn ui_event(_tag: u32, event: Event, _place: Place) {
+   async fn ui_event(_tag: u32, event: Event, place: Place) {
       if !matches!(event, Event::Press) {
          return;
       }
+      let user = current_user();
       let press = PRESS.get().wrapping_add(1);
       PRESS.set(press);
       drop(PREVIEW.take());
@@ -139,7 +159,10 @@ impl Plugin for PreviewMessage {
          });
          return;
       }
-      let preview = draft.preview().await;
+      let preview = match draft.preview().await {
+         Err(PreviewError::Unavailable) => as_a_bot(place, user, draft.text()).await,
+         preview => preview,
+      };
       // Slow hooks can finish after a newer press, which has its own preview.
       if PRESS.get() != press {
          return;

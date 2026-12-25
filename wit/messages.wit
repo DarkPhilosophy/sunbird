@@ -14,7 +14,8 @@ interface messages {
       /// It is a command, or sending it would post no new message: it changes another message, or
       /// Discord refuses it.
       no-message,
-      /// Its account is not in front any more, or this build can't add to its chat.
+      /// Its account is not in front any more, or this build can't add to its chat or keep the
+      /// message from Discord.
       unavailable,
    }
 
@@ -61,8 +62,8 @@ interface messages {
    /// Nothing is sent. None when a plugin would keep it from going out, and without a channel.
    /// It gives the text alone: a reply, files and whatever else a hook sets are left out.
    sent-as: async func(place: place, text: string) -> option<string>;
-   /// Shows `text` as a message from a made-up bot named `author`. Kept so plugins built with it
-   /// still load: a draft's `preview` shows the message that would go out.
+   /// Shows `text` as a message from a made-up bot named `author`. A draft's `preview` shows the
+   /// message that would go out, on the builds that can keep it from Discord.
    show-local: func(place: place, text: string, author: string) -> option<local-message>;
 }
 

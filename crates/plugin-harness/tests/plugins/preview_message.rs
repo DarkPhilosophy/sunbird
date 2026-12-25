@@ -80,6 +80,23 @@ scenario!(shows_it_from_the_account_that_types_it, |app| {
    assert!(preview.only_you_see_it());
 });
 
+scenario!(
+   shows_a_bots_message_where_discord_would_hear_of_yours,
+   |app| {
+      let _channel = app.dm().open();
+      app.tells_of_local();
+      app.type_message("**bold** and <@42>");
+      app.button(MountSlot::ComposerActions).press();
+
+      let preview = app.added().expect("the preview is in the chat");
+      assert_eq!(preview.content(), "**bold** and <@42>");
+      assert_ne!(preview.author(), Some(ME));
+      assert_eq!(preview.author_name(), Some("Preview"));
+      let said = on_a_phone(&app).then_some(MAY_LACK_FILES);
+      assert_eq!(app.toasts(), said.as_slice());
+   }
+);
+
 scenario!(shows_the_message_it_answers, |app| {
    let _channel = app.dm().open();
    app.type_message("on it");
