@@ -1605,7 +1605,7 @@ unsafe extern "C" fn submit_detour(
 
 /// Has the message box's submit compose `text` into `out`, which sends
 /// nothing, and says whether that came to a command. None runs. `None` where
-/// the submit isn't hooked.
+/// the submit, or the executor that tells a command, isn't hooked.
 ///
 /// # Safety
 ///
@@ -1613,6 +1613,7 @@ unsafe extern "C" fn submit_detour(
 /// for the submit's answer.
 pub unsafe fn ask(out: *mut u8, client: *const c_void, channel: u64, text: &str) -> Option<bool> {
    let submit = *SUBMIT.get()?;
+   EXECUTE.get()?;
    let before = ASKED.replace(Some(false));
    let client = Word::new(client.expose_provenance());
    // SAFETY: forwarded from the caller, past the detour that notes a submit.

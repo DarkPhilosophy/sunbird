@@ -79,6 +79,7 @@ impl Draft {
          .ok_or(PreviewError::Unavailable)?;
       let (text, flags, reply) = match &self.held.sent {
          Some(Outgoing::Other) => return Err(PreviewError::NoMessage),
+         Some(Outgoing::Unknown) => return Err(PreviewError::Unavailable),
          Some(Outgoing::Message { content, flags }) => {
             (content.clone(), Some(*flags), self.reply(&database)?)
          },
@@ -106,7 +107,7 @@ impl Draft {
             match platform.outgoing(self.held.channel, &text) {
                Some(Outgoing::Message { content, flags }) => (content, flags),
                Some(Outgoing::Other) => return Err(PreviewError::NoMessage),
-               None => return Err(PreviewError::Unavailable),
+               Some(Outgoing::Unknown) | None => return Err(PreviewError::Unavailable),
             }
          },
       };
@@ -158,17 +159,24 @@ impl Draft {
       const LATE: Duration = Duration::from_secs(2);
       const RETRY: Duration = Duration::from_millis(200);
 
-      let reply = self.reply(database)?;
-      // The bar over a phone's box also tells of a message being edited.
-      if matches!(self.held.reply, DraftReply::Stored) && reply.is_none() {
-         return Err(PreviewError::NoMessage);
+      if matches!(self.held.reply, DraftReply::Stored) {
+         // What changed just before the read is saved by then.
+         thread::sleep(self.saved().saturating_duration_since(Instant::now()));
       }
       loop {
          let now = Instant::now();
-         let text = store::draft_text(database, self.held.channel).map_err(|err| unread(&err))?;
+         let (text, saved) =
+            store::draft_whole(database, self.held.channel).map_err(|err| unread(&err))?;
          if let Some(text) = text
             && (text == self.held.text || now >= self.saved() && shows_as(&text, &self.held.text))
          {
+            let reply = match &self.held.reply {
+               DraftReply::None => None,
+               DraftReply::To(reply) => Some(reply.clone()),
+               // The bar over a phone's box also tells of a message being
+               // edited.
+               DraftReply::Stored => Some(saved.ok_or(PreviewError::NoMessage)?),
+            };
             return Ok((text, reply));
          }
          if now >= self.saved() + LATE {

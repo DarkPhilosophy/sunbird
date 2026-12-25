@@ -107,6 +107,17 @@ scenario!(shows_the_message_it_answers, |app| {
    assert!(quiet.mentions().is_empty());
 });
 
+scenario!(leaves_out_the_reply_of_another_channel, |app| {
+   let _first = app.dm().open();
+   app.answer(900, 42, true);
+   let _second = app.server().channel().open();
+   app.type_message("elsewhere");
+   app.button(MountSlot::ComposerActions).press();
+
+   let preview = app.added().expect("the preview is in the chat");
+   assert_eq!(preview.answers(), None);
+});
+
 scenario!(keeps_the_preview_from_discord, |app| {
    let _channel = app.dm().open();
    app.type_message("1+1=2");

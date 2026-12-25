@@ -176,14 +176,34 @@ pub(crate) fn draft_reply(
    draft(database, format!("{channel}:reply"))
 }
 
-/// The text in `channel`'s message box, as the draft store last saved it, with
-/// the mentions and custom emoji a phone's box shows by name.
-pub(crate) fn draft_text(database: &Path, channel: u64) -> Result<Option<String>, StoreError> {
+/// The text in `channel`'s message box and the reply, as the draft store last
+/// saved them, read at once so they belong together. The text has the mentions
+/// and custom emoji a phone's box shows by name.
+pub(crate) fn draft_whole(
+   database: &Path,
+   channel: u64,
+) -> Result<(Option<String>, Option<PendingReply>), StoreError> {
    #[derive(Deserialize)]
    struct Text {
       draft: String,
    }
-   Ok(draft::<Text>(database, format!("{channel}:0"))?.map(|text| text.draft))
+   let rows = query(
+      database,
+      "SELECT (SELECT v FROM drafts WHERE k = ?) AS text, (SELECT v FROM drafts WHERE k = ?) AS \
+       reply",
+      &[format!("{channel}:0"), format!("{channel}:reply")],
+   )?;
+   let read = |column: &str| rows.first(column).and_then(Cell::text);
+   let bad = |err: serde_json::Error| StoreError::Backend(Box::new(err));
+   let text = read("text")
+      .map(serde_json::from_str::<Text>)
+      .transpose()
+      .map_err(bad)?;
+   let reply = read("reply")
+      .map(serde_json::from_str)
+      .transpose()
+      .map_err(bad)?;
+   Ok((text.map(|text| text.draft), reply))
 }
 
 fn draft<T: DeserializeOwned>(database: &Path, key: String) -> Result<Option<T>, StoreError> {

@@ -2215,11 +2215,16 @@ impl App {
       RECORDER.type_message(text);
    }
 
-   /// Starts a reply to `message` of `author` in the message box, pinging them
-   /// or not.
+   /// Starts a reply to `message` of `author` in the open channel's message
+   /// box, pinging them or not.
+   ///
+   /// # Panics
+   ///
+   /// When no channel is open.
    pub fn answer(&self, message: u64, author: u64, ping: bool) {
       RECORDER.discord(|discord| {
-         discord.reply = Some(crate::cache::DraftReply {
+         let channel = discord.open().expect("a channel is open to reply in");
+         discord.replies.insert(channel, crate::cache::DraftReply {
             message_id:     message.to_string(),
             author_id:      author.to_string(),
             should_mention: ping,

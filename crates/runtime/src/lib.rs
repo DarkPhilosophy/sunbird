@@ -775,7 +775,7 @@ pub fn wasm_sticker_pick(sticker: u64, channel: Option<u64>) -> bool {
 #[must_use]
 pub fn wasm_double_tap(message: &str, modifiers: Option<TapModifiers>) -> Option<Gesture> {
    // Discord has no message to act on behind one shown only here.
-   if local::named_in(message, b"") {
+   if local::made_up_message(message) {
       return None;
    }
    wasm::actions::double_tapped(message, modifiers)
@@ -804,7 +804,7 @@ pub use wasm::actions::wasm_decorator_clicks;
 #[must_use]
 pub fn wasm_message_click(message: &str, hit: Option<DecorationHit>) -> bool {
    // Discord has no message to act on behind one shown only here.
-   if local::named_in(message, b"") {
+   if local::made_up_message(message) {
       return false;
    }
    wasm::actions::clicked(message, hit)

@@ -48,15 +48,18 @@ thread_local! {
 }
 
 /// Shows `text` as a made-up bot's message, for builds where Discord would hear
-/// of one of the user's own. A bot's never counts as read by them.
+/// of one of the user's own. A bot's never counts as read by them. `current`
+/// says whether the press still counts, which slow hooks can outlast.
 async fn as_a_bot(
    place: Place,
-   user: Option<u64>,
    text: String,
+   current: impl Fn() -> bool,
 ) -> Result<LocalMessage, PreviewError> {
+   if !current() {
+      return Err(PreviewError::Unavailable);
+   }
    let sent = sent_as(place, text).await.ok_or(PreviewError::KeptBack)?;
-   // Slow hooks can finish after a switch to another channel or account.
-   if place.channel != current_place().channel || current_user() != user {
+   if !current() {
       return Err(PreviewError::Unavailable);
    }
    show_local(place, &sent, "Preview").ok_or(PreviewError::Unavailable)
@@ -68,7 +71,7 @@ struct PreviewMessage;
    grants: [messages],
    description: "Adds a button that shows how the message you are typing will look, as your other plugins would send it",
    version: "1.1.0",
-   min_sunbird: "2026.12.23.2114",
+   min_sunbird: "2026.12.25.2234",
    author: "DarkPhilosophy",
 )]
 impl Plugin for PreviewMessage {
@@ -94,6 +97,7 @@ impl Plugin for PreviewMessage {
          return;
       }
       let user = current_user();
+      let here = || place.channel == current_place().channel && current_user() == user;
       let press = PRESS.get().wrapping_add(1);
       PRESS.set(press);
       drop(PREVIEW.take());
@@ -109,8 +113,12 @@ impl Plugin for PreviewMessage {
          });
          return;
       }
+      // A press can wait while another channel opens, whose draft this is then.
+      let from_here = here();
       let preview = match draft.preview().await {
-         Err(PreviewError::Unavailable) => as_a_bot(place, user, draft.text()).await,
+         Err(PreviewError::Unavailable) if from_here => {
+            as_a_bot(place, draft.text(), || PRESS.get() == press && here()).await
+         },
          preview => preview,
       };
       // Slow hooks can finish after a newer press, which has its own preview.

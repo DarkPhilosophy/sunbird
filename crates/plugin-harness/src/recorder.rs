@@ -648,7 +648,11 @@ impl Recorder {
 
 /// What the harness's Discord does with a text sent from its message box.
 fn posted(text: &str) -> Outgoing {
-   Outgoing::guess(&text.replace(":)", "🙂"))
+   if text.trim_start().starts_with('/') {
+      Outgoing::Other
+   } else {
+      Outgoing::posting(&text.replace(":)", "🙂"))
+   }
 }
 
 impl Platform for Recorder {
@@ -1242,7 +1246,11 @@ impl Platform for Recorder {
             account: Some(state.front),
             channel: state.discord.open()?,
             text:    state.discord.draft.clone(),
-            reply:   match &state.discord.reply {
+            reply:   match state
+               .discord
+               .open()
+               .and_then(|channel| state.discord.replies.get(&channel))
+            {
                None => DraftReply::None,
                Some(reply) if desktop => {
                   DraftReply::To(PendingReply {

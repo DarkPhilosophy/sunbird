@@ -14,8 +14,8 @@ interface messages {
       /// It is a command, or sending it would post no new message: it changes another message, or
       /// Discord refuses it.
       no-message,
-      /// Its account is not in front any more, or this build can't add to its chat or keep the
-      /// message from Discord.
+      /// Its account is not in front any more, or this build can't add to its chat, tell what
+      /// Discord would send or keep the message from it.
       unavailable,
    }
 
@@ -31,9 +31,8 @@ interface messages {
       /// Shows the message sending this draft would put in its channel, on this device only: from
       /// its account, with that account's name and avatar there, the message it replies to, and
       /// the text as Discord and every plugin's send and request hooks would leave it. Nothing
-      /// reaches Discord. On a Desktop build that can't ask Discord, smileys and names typed by
-      /// hand stay as typed, and any text after a slash is a command. Phones always count that as
-      /// one, and wait up to five seconds for Discord to save what was just typed.
+      /// reaches Discord. Phones count any text after a slash as a command, and wait up to five
+      /// seconds for Discord to save what was just typed.
       preview: async func() -> result<local-message, preview-error>;
    }
 
