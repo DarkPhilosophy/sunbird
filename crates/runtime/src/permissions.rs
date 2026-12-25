@@ -516,29 +516,44 @@ impl Permissions {
    /// `res://ic_mana_id` and inline SVG paths load nothing.
    #[must_use]
    pub fn image(&self, uri: &str) -> bool {
-      /// Longer than the address of any of Discord's images. Each `https:` in
-      /// an address is read to its end, so a run of them costs its length
-      /// squared.
-      const LONGEST: usize = 4 << 10;
-      // URL parsers drop leading C0 controls and spaces, and tabs and
-      // newlines anywhere in a URL, so `\u{1}h\nttps://` is still a web
-      // image, and its hosts are read from the same cleaned string.
-      let cleaned = uri
-         .trim_start_matches(|c: char| c <= ' ' || c.is_whitespace())
-         .replace(['\t', '\n', '\r'], "");
-      if !["http:", "https:", "//"].iter().any(|scheme| {
-         cleaned
-            .get(..scheme.len())
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(scheme))
-      }) {
+      // Only the scan for embedded links copies a suffix per scheme.
+      const MAX_SCAN: usize = 4 << 10;
+      if self.points_anywhere() {
          return true;
       }
-      if cleaned.len() > LONGEST {
-         return self.points_anywhere();
+      // URL parsers ignore leading C0 controls and spaces, and tabs and
+      // newlines anywhere. Borrow ordinary image and data URIs unchanged.
+      let uri = uri.trim_start_matches(|c: char| c <= ' ' || c.is_whitespace());
+      let cleaned;
+      let uri = if uri.contains(['\t', '\n', '\r']) {
+         cleaned = uri.replace(['\t', '\n', '\r'], "");
+         &cleaned
+      } else {
+         uri
+      };
+      let rest = if uri.starts_with("//") {
+         uri
+      } else if let Some((scheme, rest)) = uri.split_once(':')
+         && (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+      {
+         rest
+      } else {
+         return true;
+      };
+      let hosts = readings(rest);
+      if hosts.is_empty() || self.refused(&hosts).is_some() {
+         return false;
+      }
+      // A plain CDN path needs no link map, however long its query.
+      if !rest.contains(':') && !rest.contains(BADGE) {
+         return true;
+      }
+      if rest.len() > MAX_SCAN {
+         return false;
       }
       let mut links = Links::default();
-      links.plain(&cleaned);
-      !links.0.is_empty() && links.0.values().all(|found| self.refused(found).is_none())
+      links.plain(rest);
+      links.0.values().all(|found| self.refused(found).is_none())
    }
 
    /// Whether the plugin may open `url` in the browser: Discord's own links,
@@ -638,6 +653,8 @@ mod tests {
       assert!(!none.image("h\nttps://example.org/cover.png"));
       assert!(!none.image("ht\ttp://example.org/cover.png"));
       assert!(!none.image("/\r\n/example.org/cover.png"));
+      assert!(!none.image("//example.org/icon.png#https://discord.com/"));
+      assert!(none.image("/\r\n/cdn.discordapp.com/icon.png"));
       // They also drop leading C0 controls and spaces.
       assert!(!none.image("\u{1}https://example.org/cover.png"));
       assert!(!none.image("\u{1f} //example.org/cover.png"));
@@ -650,11 +667,11 @@ mod tests {
    }
 
    #[test]
-   fn a_long_image_address_is_not_searched_for_hosts() {
-      let run = "https:".repeat(4096 / 6 + 1);
+   fn long_cdn_images_skip_the_embedded_link_scan() {
+      let run = format!("https://discord.com/{}", "https:".repeat(700));
       let own = format!(
          "https://cdn.discordapp.com/icons/1/2.png?{}",
-         "a".repeat(2 << 10)
+         "a".repeat(8 << 10)
       );
       let none = Permissions::Declared(BTreeSet::new());
       assert!(!none.image(&run));

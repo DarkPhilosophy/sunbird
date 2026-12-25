@@ -327,7 +327,11 @@ mod tests {
 
       assert_eq!(uri(foreign, &none), None);
       assert_eq!(uri(foreign, &http).as_deref(), Some(foreign));
+      let relative = "//example.org/icon.png";
+      assert_eq!(uri(relative, &none), None);
+      assert_eq!(uri(relative, &http).as_deref(), Some(relative));
       for own in [
+         "//cdn.discordapp.com/emojis/1.webp",
          "res://ic_mana_check",
          "data:image/png;base64,AAAA",
          "https://cdn.discordapp.com/emojis/1.webp",
