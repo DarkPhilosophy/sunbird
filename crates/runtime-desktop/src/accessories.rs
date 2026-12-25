@@ -1165,10 +1165,11 @@ fn bodiless(json: &str) -> bool {
    let Ok(message) = serde_json::from_str::<serde_json::Value>(json) else {
       return false;
    };
-   // Others are system messages, whose text is Discord's: 19 is a reply.
+   // Others are system messages, whose text is Discord's, or replies, which
+   // leave their text no room.
    let plain = matches!(
       message.get("type").and_then(serde_json::Value::as_u64),
-      None | Some(0 | 19)
+      None | Some(0)
    );
    let empty = |key: &str| {
       match message.get(key) {
@@ -1399,13 +1400,14 @@ mod tests {
    #[test]
    fn only_a_message_with_nothing_to_show_is_bodiless() {
       assert!(bodiless(r#"{"type":0,"content":"","attachments":[],"embeds":[],"poll":null}"#));
-      assert!(bodiless(r#"{"type":19,"content":""}"#));
+      assert!(bodiless(r#"{"content":""}"#));
       for shown in [
          r#"{"type":0,"content":"hi"}"#,
          r#"{"type":0,"content":"","attachments":[{"id":"1"}]}"#,
          r#"{"type":0,"content":"","reactions":[{"count":1}]}"#,
          r#"{"type":0,"content":"","poll":{"question":{}}}"#,
          r#"{"type":7,"content":""}"#,
+         r#"{"type":19,"content":""}"#,
          "not json",
       ] {
          assert!(!bodiless(shown), "{shown}");
