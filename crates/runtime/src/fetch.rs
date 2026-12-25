@@ -34,13 +34,7 @@ impl FetchError {
          Self::TooLarge { .. } => format!("larger than {LIMIT} bytes"),
          Self::NotHttp { .. } => "not an HTTP URL".to_owned(),
          Self::NotStarted { .. } => "phoenix has not started".to_owned(),
-         Self::Redirected { to, .. } => {
-            let host = crate::permissions::url_host(to);
-            format!(
-               "redirected to {}, which the plugin may not reach",
-               host.as_deref().unwrap_or("another address")
-            )
-         },
+         Self::Redirected { .. } => "redirect not allowed".to_owned(),
          Self::Backend(err) => err.to_string(),
       }
    }
@@ -293,7 +287,7 @@ mod tests {
             status: 500,
          },
          FetchError::Platform {
-            url: url(),
+            url:     url(),
             message: format!("Failed to reach {}", url()),
          },
          FetchError::TooLarge { url: url() },
@@ -302,14 +296,6 @@ mod tests {
       ] {
          assert!(!err.reason().contains("secret"), "{}", err.reason());
       }
-      let redirected = FetchError::Redirected {
-         url: url(),
-         to:  "https://me:secret@elsewhere.example/login?token=secret".to_owned(),
-      };
-      assert_eq!(
-         redirected.reason(),
-         "redirected to elsewhere.example, which the plugin may not reach"
-      );
    }
 
    fn reply(location: Option<&str>) -> Response {
@@ -365,6 +351,7 @@ mod tests {
 
       for refused in [
          "//other.example/a",
+         "https://PrivateText.example/login?token=secret",
          "https://cdn.example.other.example/",
          "https://cdn.example@other.example/",
          "https://other.example@cdn.example/",
@@ -375,10 +362,10 @@ mod tests {
       ] {
          let (sent, result) = redirects(Some(&allowed), &[next, refused]);
          assert_eq!(sent, [PAGE, next], "{refused}");
-         assert!(
-            matches!(result, Err(FetchError::Redirected { .. })),
-            "{refused}"
-         );
+         let Err(err @ FetchError::Redirected { .. }) = result else {
+            panic!("expected a refused redirect for {refused}");
+         };
+         assert_eq!(err.reason(), "redirect not allowed");
       }
    }
 
