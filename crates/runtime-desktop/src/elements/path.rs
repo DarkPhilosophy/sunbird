@@ -113,7 +113,7 @@ impl<'a> Stack<'a> {
    }
 
    /// Every aligned word of the entries, for a number an ID carries.
-   #[cfg(x86_desktop)]
+   #[cfg(any(x86_desktop, all(target_os = "macos", target_arch = "aarch64")))]
    pub fn words(&self) -> impl Iterator<Item = u64> + 'a {
       self
          .bytes
@@ -121,31 +121,6 @@ impl<'a> Stack<'a> {
          .0
          .iter()
          .map(|&word| u64::from_ne_bytes(word))
-   }
-
-   /// The number of the deepest entry that has one beside its name.
-   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
-   pub fn last_number(&self) -> Option<u64> {
-      (0..self.len()).rev().find_map(|index| self.number_at(index))
-   }
-
-   /// The number beside the name `name`, the deepest there is.
-   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
-   pub fn number(&self, name: &[u8]) -> Option<u64> {
-      let named = |&index: &usize| self.name(index) == Some(name);
-      (0..self.len()).rev().filter(named).find_map(|index| self.number_at(index))
-   }
-
-   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
-   fn number_at(&self, index: usize) -> Option<u64> {
-      const WORD: usize = size_of::<u64>();
-      let entry = self.bytes.get(index * self.entry..(index + 1) * self.entry)?;
-      let (tag, name) = self.names.variants[1];
-      // The tag has the first word, the name three, and the number what is left.
-      let name = name..name + size_of::<SharedString>();
-      let at = (WORD..self.entry).step_by(WORD).find(|at| !name.contains(at))?;
-      let number = entry.get(at..at + WORD)?.try_into().ok()?;
-      (entry[0] == tag).then(|| u64::from_ne_bytes(number))
    }
 
    pub fn names(&self, from: usize) -> impl Iterator<Item = &'a [u8]> + '_ {

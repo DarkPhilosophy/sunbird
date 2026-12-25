@@ -893,7 +893,8 @@ fn plugin_version(version: &str) -> Option<semver::Version> {
 }
 
 /// Unparseable versions leave legacy site and repository updates to the CRC.
-pub(crate) fn newer_version(listed: &str, running: &str) -> Option<bool> {
+#[must_use]
+pub fn newer_version(listed: &str, running: &str) -> Option<bool> {
    let listed = plugin_version(listed)?;
    let running = plugin_version(running)?;
    Some(listed.cmp_precedence(&running).is_gt())
@@ -1331,8 +1332,8 @@ fn install_update(
    }
    crate::native::pin(name);
    match fetched {
-      Fetched::Js(source) => crate::save_source_locked(name, source, true),
-      Fetched::Wasm(bytes) => crate::save_wasm_locked(name, &bytes),
+      Fetched::Js(source) => crate::save_source_locked(name, source, true, false),
+      Fetched::Wasm(bytes) => crate::save_wasm_locked(name, &bytes, false),
    }
    .map_err(|err| err.to_string())?;
    drop(guard);

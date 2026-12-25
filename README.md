@@ -113,7 +113,7 @@ The bundled plugins live in [`plugins/`](plugins/). CI packs the Rust plugins in
 | Plugin | What it does |
 |---|---|
 | [`always-expand-roles`](plugins/always-expand-roles) | Always expands the role list in profile popouts (Desktop) |
-| [`audio-spectrum`](plugins/audio-spectrum) | Draws audio files and voice messages on their players while they play, as a spectrum, a wave or both (Windows and Linux x86-64) |
+| [`audio-spectrum`](plugins/audio-spectrum) | Draws voice messages on their players while they play, as a spectrum, a wave or both (Windows and Linux x86-64) |
 | [`better-folders`](plugins/better-folders) | Shows open folders in a sidebar, opens or closes them as you switch servers, and offers plain or custom folder icons (Desktop) |
 | [`character-counter`](plugins/character-counter) | Always shows the message box's character count as used/limit (Desktop) |
 | [`client-theme`](plugins/client-theme) | Tints all of Discord with a color you pick (Desktop) |
@@ -270,10 +270,11 @@ Declare only what a plugin uses. Settings, storage, logging, commands, and high-
 - `gateway`: gateway events, and the message cache through `stores`
 - `discord`: Discord API requests made as you, and request and response interceptors
 - `http`: `fetch` to any host, and images and links from any host
+- `files`: writing new files where the user says, through `files` (desktop)
 - `messages`: reading and rewriting message and composer text through `messages`
 - `gateway-send`: changing or dropping the gateway frames the client sends, like presence and voice state, through `gateway.onSend`
 - `global-shortcuts`: shortcuts pressed in any app through `ui.addGlobalShortcut`, and recording one with `ui.recordShortcut` while the plugin's settings page is open (Windows only)
-- `hooks`: host modules through `bridge` and the raw view tree. It includes the permissions above except `global-shortcuts`.
+- `hooks`: host modules through `bridge` and the raw view tree. It includes the permissions above except `files` and `global-shortcuts`.
 
 Each plugin page in Settings lists what the plugin can reach. An update that asks for more than the copy you have is refused until you remove the plugin and install it again.
 

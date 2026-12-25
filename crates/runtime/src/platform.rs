@@ -170,6 +170,14 @@ pub struct PanelSpec {
 /// The wait for the shortcut [`Platform::record_shortcut`] started recording.
 pub type ShortcutWait = Box<dyn FnOnce() -> Option<ShortcutSpec> + Send>;
 
+pub type ChoiceWait = Box<dyn FnOnce() -> Result<Option<u32>, UiRefusal>>;
+
+/// A choice that can be dismissed while its caller waits off the UI thread.
+pub struct OpenChoice {
+   pub wait:    ChoiceWait,
+   pub dismiss: Box<dyn FnOnce() + Send>,
+}
+
 /// Why the platform could not do what a wasm plugin asked.
 #[derive(Clone, Copy, Debug)]
 pub enum UiRefusal {
@@ -239,6 +247,10 @@ pub enum Tweak {
    StreamCodecs(crate::codecs::Preferences),
    /// Away this many minutes without input, Discord goes idle; 0 never.
    IdleTimeout(u16),
+   /// The bars of a voice message that plays are as tall as each pitch is loud.
+   VoiceMessageSpectrum,
+   /// The wave of a voice message that plays is a line over its bars.
+   VoiceMessageWave,
 }
 
 /// What a [`Tweak::Folders`] does to server folders.
@@ -363,6 +375,8 @@ impl FromStr for Tweak {
          "folder-close-others" => Self::Folders(FolderAct::CloseOthers),
          "folder-close-selected" => Self::Folders(FolderAct::CloseSelected),
          "folder-force-open" => Self::Folders(FolderAct::ForceOpen),
+         "voice-message-spectrum" => Self::VoiceMessageSpectrum,
+         "voice-message-wave" => Self::VoiceMessageWave,
          _ => {
             if let Some(look) = name.strip_prefix(HORIZONTAL_SERVERS) {
                return look.parse().map(Self::HorizontalServers);
@@ -392,7 +406,7 @@ pub enum SoundSource {
 }
 
 /// Where a wasm plugin's decorator draws, and what an item's id names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Decoration {
    /// Under a message's content, by message id.
    MessageContent,
@@ -404,6 +418,9 @@ pub enum Decoration {
    /// pointer is over it. Phones draw it after the timestamp, or beside the
    /// text of a message that shows none.
    MessageMark,
+   /// The tooltip of the icon on a timed out author, whose text a drawing
+   /// replaces, by message id.
+   TimeoutTooltip,
    /// A message's body text, which a decorator's tint mixes into, by message
    /// id.
    MessageText,
@@ -452,9 +469,18 @@ pub struct Glyph {
 /// One run of what a wasm decorator drew. Colors are 32-bit ARGB.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Piece {
+   /// Position in the plugin's list before empty runs were skipped.
+   pub index: u32,
    pub text:  String,
    pub color: Option<u32>,
    pub icons: Vec<Glyph>,
+}
+
+/// A press on a piece of a registered message decorator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DecorationHit {
+   pub decorator: u64,
+   pub piece:     u32,
 }
 
 /// What one wasm decorator drew for one item.
@@ -1176,27 +1202,6 @@ pub struct ImageLens {
    pub nearest:  bool,
 }
 
-/// The sounds plugins have drawn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Sound {
-   /// Audio attachments and voice messages, in their players.
-   Played,
-   /// A voice message, in its recorder.
-   Recorded,
-}
-
-/// What a sound shows of itself, as it is heard.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Visualizer {
-   /// Its wave, as a line.
-   pub oscilloscope:       bool,
-   /// How loud each pitch is, as a row of bars.
-   pub spectrograph:       bool,
-   /// `0xRRGGBB`, the theme's color when none.
-   pub oscilloscope_color: Option<u32>,
-   pub spectrograph_color: Option<u32>,
-}
-
 /// Keys held down in Discord's window, as a click on a message saw them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[expect(clippy::struct_excessive_bools, reason = "each field is one key")]
@@ -1366,6 +1371,42 @@ pub trait Platform: Sync {
       cfg!(any(target_os = "android", target_os = "ios"))
    }
 
+   /// The store, by address, that gateway handlers get for the client signed
+   /// in as `user`. None before its first event and wherever the platform
+   /// can't be sure, since a guess would reach another account.
+   fn account_store(&self, _user: u64) -> Option<usize> {
+      None
+   }
+
+   /// Whether the message box on screen is `user`'s. Desktop can show another
+   /// account in a window of its own without bringing it to the front.
+   fn composes_as(&self, user: u64) -> bool {
+      self.only_account(user)
+   }
+
+   /// Every account a client runs signed in as, the one in front first.
+   /// Where the platform keeps one account, that one.
+   fn signed_in(&self) -> Vec<u64> {
+      crate::account::current_user().into_iter().collect()
+   }
+
+   /// [`Platform::discord`] as `user`, in front or not, on a platform that
+   /// keeps several accounts signed in. Elsewhere only the account in front.
+   fn discord_as(
+      &self,
+      user: u64,
+      method: &str,
+      path: &str,
+      headers: Vec<(String, String)>,
+      body: Vec<u8>,
+   ) -> Result<Response, DiscordError> {
+      if crate::account::current_user() == Some(user) {
+         self.discord(method, path, headers, body)
+      } else {
+         Err(DiscordError::NoSession)
+      }
+   }
+
    /// The OS and CPU plugins are matched against, as `std::env::consts`
    /// names them.
    fn host(&self) -> (&'static str, &'static str) {
@@ -1515,6 +1556,13 @@ pub trait Platform: Sync {
 
    fn remove_shortcut(&self, _id: u64) {}
 
+   /// Whether the voice connection panel can show an extra line.
+   fn voice_status(&self) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   fn show_voice_status(&self, _id: u64, _text: Option<&str>) {}
+
    /// Like [`Self::add_shortcut`] for wasm shortcut `id`, but in any app and
    /// also without Ctrl or Alt, and the focused app still gets the key.
    fn add_global_shortcut(&self, _id: u64, _shortcut: ShortcutSpec) -> Result<(), UiRefusal> {
@@ -1592,7 +1640,8 @@ pub trait Platform: Sync {
       Err(UiRefusal::NotOnThisPlatform)
    }
 
-   /// What the open channel's message box holds, or `None` without one to read.
+   /// What the open channel's message box holds, or `None` without one to read
+   /// and when it may be another account's than the one in front.
    fn composer_text(&self) -> Option<String> {
       None
    }
@@ -1685,11 +1734,6 @@ pub trait Platform: Sync {
       Err(UiRefusal::NotOnThisPlatform)
    }
 
-   /// Draws `sound` as it is heard, or stops.
-   fn visualize(&self, _sound: Sound, _look: Option<Visualizer>) -> Result<(), UiRefusal> {
-      Err(UiRefusal::NotOnThisPlatform)
-   }
-
    /// Turns single clicks on messages on or off. On, each reaches
    /// [`crate::wasm_message_click`].
    fn message_clicks(&self, _on: bool) -> Result<(), UiRefusal> {
@@ -1768,6 +1812,12 @@ pub trait Platform: Sync {
       None
    }
 
+   /// Message `id` as JSON, as the client fetched it, for messages its cache
+   /// does not store. Asked once the cache has none.
+   fn fetched_message(&self, _id: u64) -> Option<Arc<str>> {
+      None
+   }
+
    /// Asks every visible window for a frame, for a native library drawing
    /// something that moves.
    fn request_frames(&self) {}
@@ -1796,10 +1846,20 @@ pub trait Platform: Sync {
    /// Discord's UI threads.
    fn choose(
       &self,
+      title: Option<&str>,
+      message: Option<&str>,
+      options: &[ChoiceSpec],
+   ) -> Result<Option<u32>, UiRefusal> {
+      (self.open_choice(title, message, options)?.wait)()
+   }
+
+   /// Publish the dialog before returning, without waiting for an answer.
+   fn open_choice(
+      &self,
       _title: Option<&str>,
       _message: Option<&str>,
       _options: &[ChoiceSpec],
-   ) -> Result<Option<u32>, UiRefusal> {
+   ) -> Result<OpenChoice, UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
    }
 

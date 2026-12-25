@@ -14,6 +14,7 @@ mod favorite_media;
 #[cfg(target_os = "android")] mod fonts;
 #[cfg(target_os = "android")] mod gate;
 #[cfg(target_os = "ios")] mod foundation;
+mod history;
 #[cfg(target_os = "ios")] mod objc;
 mod host;
 mod icons;
@@ -52,6 +53,7 @@ use phoenix_runtime::update::{
 use phoenix_runtime::{
    ButtonSpec,
    ChoiceSpec,
+   Decoration,
    Error,
    Here,
    Holding,
@@ -138,6 +140,17 @@ impl Platform for Mobile {
       body: Vec<u8>,
    ) -> Result<Response, DiscordError> {
       discord::send(method, path, headers, body)
+   }
+
+   fn discord_as(
+      &self,
+      user: u64,
+      method: &str,
+      path: &str,
+      headers: Vec<(String, String)>,
+      body: Vec<u8>,
+   ) -> Result<Response, DiscordError> {
+      discord::send_as(user, method, path, headers, body)
    }
 
    fn authorize(&self, request: &Authorization) -> Result<String, DiscordError> {
@@ -282,6 +295,10 @@ impl Platform for Mobile {
       patches::commands::queue_insert_composer(text)
    }
 
+   fn fetched_message(&self, id: u64) -> Option<std::sync::Arc<str>> {
+      history::message(id)
+   }
+
    fn composer_text(&self) -> Option<String> {
       patches::commands::composer_text()
    }
@@ -410,7 +427,7 @@ impl Platform for Mobile {
 
    fn open_url(&self, url: &str) -> Result<(), UiRefusal> {
       picker::open(url).map_err(|err| {
-         log::warn!("open {url}: {err}");
+         log::warn!("open URL: {err}");
          UiRefusal::Failed
       })
    }
@@ -563,13 +580,13 @@ impl Platform for Mobile {
       patches::tree::close(id);
    }
 
-   fn choose(
+   fn open_choice(
       &self,
       title: Option<&str>,
       message: Option<&str>,
       options: &[ChoiceSpec],
-   ) -> Result<Option<u32>, UiRefusal> {
-      patches::wasm::choose(title, message, options)
+   ) -> Result<phoenix_runtime::OpenChoice, UiRefusal> {
+      patches::wasm::open_choice(title, message, options)
    }
 
    fn action_added(&self, action: &WasmAction) -> Result<(), UiRefusal> {
@@ -583,6 +600,13 @@ impl Platform for Mobile {
    fn place_action(&self, id: u64, side: MenuSide, row: &str) -> Result<(), UiRefusal> {
       side.on_mobile(row)?;
       patches::wasm::action_to_top(id)
+   }
+
+   fn supports_decoration(&self, decoration: Decoration) -> Result<(), UiRefusal> {
+      if decoration == Decoration::TimeoutTooltip {
+         return Err(UiRefusal::NotOnThisPlatform);
+      }
+      Ok(())
    }
 
    fn decorator_added(&self, decorator: &WasmDecorator) {

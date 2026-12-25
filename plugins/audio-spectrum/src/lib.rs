@@ -5,76 +5,47 @@ use sunbird::plugin::{
       Level,
       write,
    },
-   ui::{
-      Mounted,
-      Visualizer,
-      visualize_players,
+   tweaks::{
+      Held,
+      take,
    },
 };
-
-thread_local! {
-   static DRAWN: RefCell<Option<Mounted>> = const { RefCell::new(None) };
-}
-
-#[derive(Clone, Copy, sunbird_sdk::Choice)]
-enum Show {
-   #[choice(value = "spectrum", label = "Spectrum")]
-   Spectrum,
-   #[choice(value = "oscilloscope", label = "Oscilloscope")]
-   Oscilloscope,
-   #[choice(value = "both", label = "Both")]
-   Both,
-}
+use sunbird_sdk::Tweak;
 
 #[derive(sunbird_sdk::Settings)]
 struct Options {
    #[setting(
-      key = "show",
-      title = "Show",
-      description = "The pitches of what you hear as bars, its wave as a line, or both",
-      default = Show::Spectrum
+      key = "spectrum",
+      title = "Spectrum",
+      description = "Each bar is as tall as its pitch is loud, low ones on the left",
+      default = true
    )]
-   show:                Show,
+   spectrum: bool,
    #[setting(
-      key = "customSpectrumColor",
-      title = "Custom spectrum color",
+      key = "wave",
+      title = "Wave",
+      description = "A line over the bars",
       default = false
    )]
-   custom_spectrum:     bool,
-   #[setting(
-      key = "spectrumColor",
-      title = "Spectrum color",
-      default = "#5865f2",
-      color
-   )]
-   spectrum_color:      String,
-   #[setting(
-      key = "customOscilloscopeColor",
-      title = "Custom oscilloscope color",
-      default = false
-   )]
-   custom_oscilloscope: bool,
-   #[setting(
-      key = "oscilloscopeColor",
-      title = "Oscilloscope color",
-      default = "#5865f2",
-      color
-   )]
-   oscilloscope_color:  String,
+   wave:     bool,
 }
 
-fn draw(options: &Options) -> Result<(), String> {
-   let rgb = |custom: bool, color: &str| {
-      let digits = color.strip_prefix('#').filter(|_| custom)?;
-      u32::from_str_radix(digits, 16).ok()
-   };
-   let drawn = visualize_players(Visualizer {
-      oscilloscope:       !matches!(options.show, Show::Spectrum),
-      spectrograph:       !matches!(options.show, Show::Oscilloscope),
-      oscilloscope_color: rgb(options.custom_oscilloscope, &options.oscilloscope_color),
-      spectrograph_color: rgb(options.custom_spectrum, &options.spectrum_color),
-   });
-   DRAWN.set(Some(drawn.map_err(|err| err.name().to_owned())?));
+thread_local! {
+   static HELD: RefCell<Vec<Held>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Takes what `options` say. The holds before stay when that fails.
+fn apply(options: &Options) -> Result<(), String> {
+   let looks = [
+      (options.spectrum, Tweak::VoiceMessageSpectrum),
+      (options.wave, Tweak::VoiceMessageWave),
+   ];
+   let chosen = looks.into_iter().filter(|(on, _)| *on);
+   let held = chosen
+      .map(|(_, look)| take(look.name()))
+      .collect::<Result<_, _>>()
+      .map_err(|err| format!("voice messages: {}", err.name()))?;
+   HELD.set(held);
    Ok(())
 }
 
@@ -83,20 +54,20 @@ struct AudioSpectrum;
 #[sunbird_sdk::plugin(
    settings: Options,
    grants: [],
-   description: "Draws audio files and voice messages on their players while they play, as a spectrum, a wave or both",
+   description: "Draws voice messages on their players while they play, as a spectrum, a wave or both",
    version: "0.1.0",
    platform: ["windows-x86_64", "linux-x86_64"],
-   min_sunbird: "2026.12.25.0313",
+   min_sunbird: "2026.12.25.2229",
    author: "DarkPhilosophy",
 )]
 impl Plugin for AudioSpectrum {
    async fn init() -> Result<(), String> {
-      draw(&Options::load())
+      apply(&Options::load())
    }
 
    async fn setting_changed(_key: OptionsKey, options: Options) {
-      if let Err(err) = draw(&options) {
-         write(Level::Warn, &format!("players stay as they are: {err}"));
+      if let Err(err) = apply(&options) {
+         write(Level::Warn, &err);
       }
    }
 }

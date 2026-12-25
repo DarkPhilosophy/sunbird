@@ -18,6 +18,7 @@ use phoenix_runtime::{
    Chosen,
    CommandOutcome,
    Decoration,
+   DecorationHit,
    DmListLayoutSpec,
    DmSectionEvent,
    Gesture,
@@ -33,10 +34,8 @@ use phoenix_runtime::{
    PluginState,
    Rendered,
    ShortcutSpec,
-   Sound,
    SoundSource,
    Tweak,
-   Visualizer,
    arguments::{
       Argument,
       Input,
@@ -716,9 +715,12 @@ pub struct Panel {
 pub enum Event {
    Ready,
    ReadySupplemental,
+   ChannelCreate,
    MessageCreate,
    MessageUpdate,
    MessageDelete,
+   GuildMemberUpdate,
+   VoiceStateUpdate,
 }
 
 impl Event {
@@ -726,9 +728,12 @@ impl Event {
       match self {
          Self::Ready => "READY",
          Self::ReadySupplemental => "READY_SUPPLEMENTAL",
+         Self::ChannelCreate => "CHANNEL_CREATE",
          Self::MessageCreate => "MESSAGE_CREATE",
          Self::MessageUpdate => "MESSAGE_UPDATE",
          Self::MessageDelete => "MESSAGE_DELETE",
+         Self::GuildMemberUpdate => "GUILD_MEMBER_UPDATE",
+         Self::VoiceStateUpdate => "VOICE_STATE_UPDATE",
       }
    }
 }
@@ -1259,6 +1264,14 @@ impl Message {
    pub fn nonce(mut self, nonce: u64) -> Self {
       self.nonce = Some(nonce.to_string());
       self
+   }
+
+   fn cache_entry(&self) -> (String, Vec<u8>) {
+      let key = crate::cache::key_in(
+         self.channel_id.parse().expect("channel id"),
+         self.id.parse().expect("message id"),
+      );
+      (key, self.json().into_bytes())
    }
 
    fn json(&self) -> String {
@@ -1946,9 +1959,29 @@ impl App {
    }
 
    /// Press a particular decoration, including a stale one, or the row itself.
+   #[must_use]
    pub fn click_on(&self, message: &Message, held: HeldKeys, decorator: Option<u64>) -> bool {
+      self.click_piece(
+         message,
+         held,
+         decorator.map(|decorator| {
+            DecorationHit {
+               decorator,
+               piece: 0,
+            }
+         }),
+      )
+   }
+
+   /// Press a particular piece, or the message itself.
+   pub fn click_piece(
+      &self,
+      message: &Message,
+      held: HeldKeys,
+      hit: Option<DecorationHit>,
+   ) -> bool {
       RECORDER.hold(held);
-      let taken = phoenix_runtime::wasm_message_click(&message.json(), decorator);
+      let taken = phoenix_runtime::wasm_message_click(&message.json(), hit);
       RECORDER.hold(HeldKeys::default());
       self.session.wait().expect("the plugin settles");
       taken
@@ -1959,12 +1992,6 @@ impl App {
    #[must_use]
    pub fn lens(&self) -> Option<ImageLens> {
       RECORDER.lens().map(|(_, lens)| lens)
-   }
-
-   /// How plugins have `sound` drawn.
-   #[must_use]
-   pub fn visualizer(&self, sound: Sound) -> Option<Visualizer> {
-      RECORDER.visualizer(sound)
    }
 
    /// Ends a press on the media viewer's picture whose wheel left the lens at
@@ -2174,11 +2201,18 @@ impl App {
    ///
    /// When either id is not a snowflake.
    pub fn cache_message(&self, message: &Message) {
-      let key = crate::cache::key_in(
-         message.channel_id.parse().expect("channel id"),
-         message.id.parse().expect("message id"),
-      );
-      RECORDER.discord(|discord| discord.cached.insert(key, message.json().into_bytes()));
+      let (key, value) = message.cache_entry();
+      RECORDER.discord(|discord| discord.cached.insert(key, value));
+   }
+
+   /// Simulates Discord saving a message just after the next message query.
+   ///
+   /// # Panics
+   ///
+   /// When either id is not a snowflake.
+   pub fn cache_message_late(&self, message: &Message) {
+      let entry = message.cache_entry();
+      RECORDER.discord(|discord| discord.late_message = Some(entry));
    }
 
    /// How often the plugin queried the messages table.
@@ -2330,6 +2364,12 @@ impl App {
    #[must_use]
    pub fn joins_voice(&self, channel: Channel) -> bool {
       phoenix_runtime::wasm_voice_join(channel.0)
+   }
+
+   /// The line the plugin adds to the voice connection panel.
+   #[must_use]
+   pub fn voice_status(&self) -> Option<String> {
+      RECORDER.voice_status()
    }
 
    /// The panel the plugin draws above the account's own, when it draws one.
@@ -2998,11 +3038,17 @@ impl UserAction<'_> {
    /// Submenu row labels this action returns for `user`.
    #[must_use]
    pub fn children(&self, user: User) -> Vec<String> {
-      phoenix_runtime::wasm_menu_children(self.id, MenuTarget::User, user.0)
+      let registered = RECORDER.action_children(self.id);
+      let dynamic = phoenix_runtime::wasm_menu_children(self.id, MenuTarget::User, user.0)
          .expect("the plugin answers its submenu rows")
          .into_iter()
          .map(|choice| choice.label)
-         .collect()
+         .collect::<Vec<_>>();
+      if !dynamic.is_empty() && (registered.is_empty() || dynamic.len() == registered.len()) {
+         dynamic
+      } else {
+         registered
+      }
    }
 
    /// Presses submenu `row` in this action's menu on `user` and waits.
@@ -3068,11 +3114,17 @@ impl ChannelAction<'_> {
    /// Submenu row labels this action returns for `channel`.
    #[must_use]
    pub fn children(&self, channel: Channel) -> Vec<String> {
-      phoenix_runtime::wasm_menu_children(self.id, MenuTarget::Channel, channel.0)
+      let registered = RECORDER.action_children(self.id);
+      let dynamic = phoenix_runtime::wasm_menu_children(self.id, MenuTarget::Channel, channel.0)
          .expect("the plugin answers its submenu rows")
          .into_iter()
          .map(|choice| choice.label)
-         .collect()
+         .collect::<Vec<_>>();
+      if !dynamic.is_empty() && (registered.is_empty() || dynamic.len() == registered.len()) {
+         dynamic
+      } else {
+         registered
+      }
    }
 
    /// Presses submenu `row` in this action's menu on `channel` and waits.

@@ -12,14 +12,6 @@ use std::{
       PoisonError,
    },
 };
-#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
-use std::{
-   sync::Condvar,
-   time::{
-      Duration,
-      Instant,
-   },
-};
 
 use phoenix_sigs::locate::gpui::{
    AppBorrow,
@@ -30,11 +22,6 @@ use phoenix_sigs::locate::gpui::{
 
 const MAX_REGISTRATIONS: usize = 256;
 const MAX_PENDING: usize = 256;
-/// How long a painting of [`paced_frame`] stays: a little less than two frames
-/// of a 60 Hz screen, so that the next one is ready for the second.
-#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
-const PACE: Duration = Duration::from_millis(28);
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(C)]
 pub struct EntityId {
@@ -57,6 +44,8 @@ pub enum Target {
    Overlays,
    #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
    Lens,
+   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+   VoiceMessage,
 }
 
 /// Work for [`with_app`], handed the live `&mut App`.
@@ -78,6 +67,11 @@ enum Enqueue {
 
 impl Queue {
    fn register(&mut self, key: Target, entity: EntityId) {
+      // One message plays at a time, and those before it need no redraw.
+      #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+      if key == Target::VoiceMessage {
+         self.registrations.retain(|&(target, _)| target != key);
+      }
       if self
          .registrations
          .iter()
@@ -100,11 +94,7 @@ impl Queue {
          .registrations
          .iter()
          .filter_map(|&(target, id)| matches(target).then_some(id))
-         .collect();
-      self.enqueue_views(entities)
-   }
-
-   fn enqueue_views(&mut self, entities: HashSet<EntityId>) -> Enqueue {
+         .collect::<HashSet<_>>();
       if entities.is_empty()
          || self.pending.len() + entities.difference(&self.pending).count() > MAX_PENDING
       {
@@ -150,9 +140,6 @@ struct Layout {
 }
 
 static LAYOUT: OnceLock<Layout> = OnceLock::new();
-/// `fn(&Window, generation, idx)`, which notifies that entity in the next frame.
-#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
-static SCHEDULE: OnceLock<Notify> = OnceLock::new();
 static QUEUE: OnceLock<Mutex<Queue>> = OnceLock::new();
 static APP: OnceLock<App> = OnceLock::new();
 static WAKE: OnceLock<transport::Wake> = OnceLock::new();
@@ -183,15 +170,6 @@ pub fn install(image: &phoenix_hook::image::Image<'static>, ix: &crate::located:
       }
    };
    let _ = LAYOUT.set(layout);
-   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
-   match crate::located::NEXT_FRAME.get(ix) {
-      Ok(found) => {
-         // SAFETY: the locator checked that it boxes the closure
-         // `request_animation_frame` does from a Window and an entity.
-         let _ = SCHEDULE.set(unsafe { mem::transmute::<usize, Notify>(found.schedule) });
-      },
-      Err(err) => log::warn!("frames of a painting: {err}"),
-   }
    #[cfg(target_os = "linux")]
    transport::install(image, ix);
 }
@@ -336,115 +314,6 @@ pub unsafe fn capture(target: Target, window: *mut c_void) {
    if let Some(entity) = unsafe { read_current_view(window) } {
       register(target, entity);
    }
-}
-
-/// Has the view being painted drawn again in the next frame, as
-/// [`crate::modal::request_animation_frame`] does where the `App` is at hand.
-///
-/// # Safety
-///
-/// Called on GPUI's UI thread with the live Window being painted.
-#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
-pub unsafe fn next_frame(window: *mut c_void) {
-   // SAFETY: the caller's live Window on its UI thread.
-   let view = unsafe { read_current_view(window) };
-   if let (Some(schedule), Some(view)) = (SCHEDULE.get(), view) {
-      // SAFETY: as above. The queue is borrowed only while something is
-      // pushed to it, or runs, and neither is under way in a painting.
-      unsafe { schedule(window, view.generation, view.idx) };
-   }
-}
-
-/// [`next_frame`] for what changes too little to be worth every frame: about
-/// 30 a second, or as many as Discord itself draws.
-///
-/// # Safety
-///
-/// As for [`next_frame`].
-#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
-pub unsafe fn paced_frame(window: *mut c_void) {
-   static WORKER: OnceLock<bool> = OnceLock::new();
-   // SAFETY: the caller's live Window on its UI thread.
-   let Some(view) = (unsafe { read_current_view(window) }) else {
-      return;
-   };
-   let paced = APP.get().is_some()
-      && WAKE.get().is_some()
-      && *WORKER.get_or_init(|| {
-         std::thread::Builder::new()
-            .name("sunbird-frames".to_owned())
-            .spawn(pace)
-            .is_ok()
-      });
-   if paced {
-      PACED
-         .lock()
-         .unwrap_or_else(PoisonError::into_inner)
-         .put(view, Instant::now() + PACE);
-      PACED_WAKE.notify_one();
-   } else {
-      // SAFETY: forwarded from the caller.
-      unsafe { next_frame(window) };
-   }
-}
-
-/// The views [`paced_frame`] has drawn again and when, the soonest first.
-#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
-struct Paced(Vec<(EntityId, Instant)>);
-
-#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
-impl Paced {
-   /// A view that was painted again meanwhile waits from then on.
-   fn put(&mut self, view: EntityId, at: Instant) {
-      self.0.retain(|&(one, _)| one != view);
-      self.0.push((view, at));
-   }
-
-   fn due(&mut self, now: Instant) -> HashSet<EntityId> {
-      let due = self.0.extract_if(.., |&mut (_, at)| at <= now);
-      due.map(|(view, _)| view).collect()
-   }
-}
-
-#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
-static PACED: Mutex<Paced> = Mutex::new(Paced(Vec::new()));
-#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
-static PACED_WAKE: Condvar = Condvar::new();
-
-#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
-fn pace() {
-   let mut paced = PACED.lock().unwrap_or_else(PoisonError::into_inner);
-   loop {
-      let now = Instant::now();
-      let due = paced.due(now);
-      if !due.is_empty() {
-         drop(paced);
-         if !invalidate_with(|queue| queue.enqueue_views(due)) {
-            crate::accessories::invalidate_discord_windows();
-         }
-         paced = PACED.lock().unwrap_or_else(PoisonError::into_inner);
-         continue;
-      }
-      paced = match paced.0.first() {
-         Some(&(_, at)) => {
-            PACED_WAKE
-               .wait_timeout(paced, at - now)
-               .unwrap_or_else(PoisonError::into_inner)
-               .0
-         },
-         None => {
-            PACED_WAKE
-               .wait(paced)
-               .unwrap_or_else(PoisonError::into_inner)
-         },
-      };
-   }
-}
-
-/// Whether [`next_frame`] can.
-#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
-pub fn animates() -> bool {
-   LAYOUT.get().is_some() && SCHEDULE.get().is_some()
 }
 
 /// Runs `task` with the live `&mut App` on GPUI's UI thread, inside an
@@ -1099,22 +968,6 @@ mod tests {
       assert_eq!(mem::take(&mut queue.pending), HashSet::from([entity(3)]));
       assert!(!queue.complete());
       assert!(matches!(queue.enqueue(&[KEY]), Enqueue::Post));
-   }
-
-   /// What Discord paints in between is not drawn once more on top.
-   #[test]
-   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
-   fn paces_each_view_from_its_last_paint() {
-      let start = Instant::now();
-      let after = |ms| start + Duration::from_millis(ms);
-      let mut paced = Paced(Vec::new());
-      paced.put(entity(1), after(28));
-      paced.put(entity(2), after(30));
-      paced.put(entity(1), after(44));
-      assert!(paced.due(after(29)).is_empty());
-      assert_eq!(paced.due(after(31)), HashSet::from([entity(2)]));
-      assert_eq!(paced.due(after(44)), HashSet::from([entity(1)]));
-      assert!(paced.due(after(99)).is_empty());
    }
 
    #[test]
