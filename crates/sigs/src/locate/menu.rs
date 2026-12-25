@@ -1901,19 +1901,23 @@ fn stored_constants(
          else {
             return None;
          };
-         let field = usize::try_from(offset).ok().filter(|&field| {
+         let dest = regs[at][usize::from(base)];
+         let field = match (item, dest) {
+            // arm64 from 2.0.102170 on stores the color, past `strb`'s reach
+            // from `sp`, through another address in the frame. An icon stored
+            // like that is left out, since none was tried on arm64.
+            (Some(Val::Stack(item)), Val::Stack(dest)) if size == 1 => dest - item + offset,
+            _ if constructor && out[at] & (1 << base) != 0 => offset,
+            _ if item == Some(dest) && dest != Val::Unknown => offset,
+            _ => return None,
+         };
+         let field = usize::try_from(field).ok().filter(|&field| {
             wide == size
                && field >= 8
                && field
                   .checked_add(usize::from(wide))
                   .is_some_and(|end| end <= limit)
          })?;
-         let dest = regs[at][usize::from(base)];
-         if !(constructor && out[at] & (1 << base) != 0)
-            && (item != Some(dest) || dest == Val::Unknown)
-         {
-            return None;
-         }
          Some((field, constant(ix, &regs[at], value)?))
       })
       .collect()
