@@ -195,6 +195,9 @@ pub enum Outcome {
    },
    /// The plugin was busy, so it is asked again instead of remembered.
    Busy,
+   /// Phoenix draws a new message a few seconds before it saves it, and only
+   /// then can the plugin be told which it is. It is asked again later.
+   Unsaved,
 }
 
 /// A piece of a profile tab's page. `handler` indexes the callbacks the
@@ -484,6 +487,8 @@ struct Patches {
    users:          HashMap<Place, Option<String>>,
    /// Member slots that take the room a stretched name had, by parent.
    grown:          HashSet<i32>,
+   /// Questions about messages Phoenix had not saved yet.
+   unsaved:        Vec<(ContributionId, Place)>,
    /// Ops for Phoenix's own nodes, sent after the batch that creates them.
    late:           Vec<Op>,
    /// Message text color plugins asked for, by message id.

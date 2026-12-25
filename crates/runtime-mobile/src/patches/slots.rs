@@ -1,6 +1,10 @@
 //! Slots: plugin nodes kept under Phoenix's parents, drawn and redrawn.
 
-use std::collections::HashSet;
+use std::{
+   collections::HashSet,
+   thread,
+   time::Duration,
+};
 
 use phoenix_ui_mobile::{
    Op,
@@ -38,6 +42,10 @@ use crate::patches::{
 /// waits up to 20 ms for the plugin, so this outlasts the 250 ms plugins were
 /// seen busy with READY on a phone, while the worker's other jobs go between.
 const BUSY_TRIES: u8 = 16;
+/// How often and how far apart it is asked about a message Phoenix has yet to
+/// save, which took it up to 2.5 seconds.
+const SAVE_TRIES: u8 = 5;
+const SAVE_WAIT: Duration = Duration::from_secs(1);
 
 impl Patches {
    /// Forgets the slots and anchors under or at `deleted` nodes. Returns the
@@ -540,6 +548,13 @@ impl Patches {
       ops
    }
 
+   /// Asks again what could not be asked about messages not saved yet.
+   pub fn ask_unsaved(&mut self) {
+      for (contribution, place) in self.unsaved.drain(..) {
+         queue(Job::Evaluate(contribution, place));
+      }
+   }
+
    /// Records a plugin's answer and redraws the slots it was for.
    pub fn evaluated(
       &mut self,
@@ -564,6 +579,21 @@ impl Patches {
                .filter(|_| !matches!(key.1, Place::MessageNear { .. }))
                .cloned()
                .unwrap_or(Outcome::Text(None))
+         },
+         Outcome::Unsaved => {
+            let tries = self.busy.entry(key.clone()).or_default();
+            *tries += 1;
+            if *tries < SAVE_TRIES {
+               if self.unsaved.is_empty() {
+                  thread::spawn(|| {
+                     thread::sleep(SAVE_WAIT);
+                     queue(Job::AskUnsaved);
+                  });
+               }
+               self.unsaved.push(key);
+               return Vec::new();
+            }
+            Outcome::Text(None)
          },
          outcome => outcome,
       };
@@ -942,6 +972,45 @@ mod tests {
       assert!(gone.is_empty(), "the other message had no line yet");
       assert_eq!(place(&patches), None);
       assert_eq!(patches.merged(13), [14, 17, 16]);
+   }
+
+   #[test]
+   fn a_message_not_saved_yet_is_asked_about_again() {
+      let place = Place::MessageNear {
+         anchor: "100000000000000001".to_owned(),
+         offset: 1,
+      };
+      let mut patches = Patches::default();
+      let id = ContributionId::next();
+      patches.contributions.push(Contribution {
+         id,
+         plugin: "hide-media".to_owned(),
+         target: Target::Content,
+         label: String::new(),
+         icon: None,
+         tint: None,
+         danger: false,
+         priority: 0,
+         conditional: false,
+      });
+      let key = (id, place.clone());
+
+      patches.evaluated(id, place.clone(), Outcome::Unsaved);
+      assert_eq!(asked(id, &place), 0, "not before it had time to be saved");
+      assert!(!patches.results.contains_key(&key), "nothing is known yet");
+      patches.ask_unsaved();
+      assert_eq!(asked(id, &place), 1);
+      patches.evaluated(id, place.clone(), Outcome::Text(None));
+      assert!(patches.results.contains_key(&key));
+
+      // One that is never saved is not asked about forever.
+      let mut asks = 0;
+      for _ in 0..SAVE_TRIES {
+         patches.evaluated(id, place.clone(), Outcome::Unsaved);
+         patches.ask_unsaved();
+         asks += asked(id, &place);
+      }
+      assert_eq!(asks, usize::from(SAVE_TRIES) - 1);
    }
 
    /// How often `id` was asked about `place` since the last look.

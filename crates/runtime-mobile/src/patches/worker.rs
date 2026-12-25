@@ -80,6 +80,8 @@ pub enum Job {
    ConfirmDelete(i32, Place),
    Evaluate(ContributionId, Place),
    Evaluated(ContributionId, Place, Outcome),
+   /// Ask again about messages Phoenix had not saved.
+   AskUnsaved,
    Press(ContributionId, Place),
    Suggest,
    /// Fits the message box to what is typed in it.
@@ -302,6 +304,10 @@ pub fn try_queue(job: Job) -> bool {
 pub fn run(job: Job) -> Vec<Op> {
    match job {
       Job::Refresh(target) => patches().refreshed(target),
+      Job::AskUnsaved => {
+         patches().ask_unsaved();
+         Vec::new()
+      },
       Job::ConfirmDelete(id, on) => delete_confirm::answer(id, on),
       Job::Select {
          pager,
@@ -489,12 +495,18 @@ fn evaluate(contribution: ContributionId, place: Place) -> Vec<Op> {
       }
    };
    let owned = match &place {
+      _ if action && context.message.is_none() && unsaved(&place) => Some(Outcome::Unsaved),
       _ if action => wasm::visible(contribution, subject(&place, &context)),
       _ if target == Some(Target::Status) => wasm::visible(contribution, None),
       Place::Message(id) | Place::User(Some(id)) => wasm::render(contribution, id),
       Place::MessageNear { .. } => {
          let Some(id) = &context.message_id else {
-            return patches().evaluated(contribution, place, Outcome::Text(None));
+            let outcome = if unsaved(&place) {
+               Outcome::Unsaved
+            } else {
+               Outcome::Text(None)
+            };
+            return patches().evaluated(contribution, place, outcome);
          };
          wasm::render(contribution, id)
       },
@@ -531,6 +543,9 @@ fn decorate(contribution: ContributionId, place: Place) -> Vec<Op> {
          },
          Place::MessageNear { .. } | Place::Guild(_) | Place::Screen => None,
       };
+      if user.is_none() && unsaved(&place) {
+         return patches().evaluated(contribution, place, Outcome::Unsaved);
+      }
       let mut state = patches();
       if state.users.len() >= RESULTS_CAP {
          state.users.clear();
@@ -792,6 +807,37 @@ pub fn press_context(place: &Place) -> UiContext {
       patches().channel.clone_from(&context.channel_id);
    }
    context
+}
+
+/// Whether the message at `place` is newer than what Phoenix has saved.
+fn unsaved(place: &Place) -> bool {
+   /// The messages saved after one in its channel, whose keys start with it.
+   const AFTER: &str = "SELECT (SELECT count(*) FROM messages m WHERE m.k > a.k AND m.k < \
+                        substr(a.k, 1, 20) || ';') AS n FROM messages a WHERE a.k LIKE ? LIMIT 1";
+   const NEWEST: &str = "SELECT max(substr(k, 22)) < ? AS n FROM messages";
+   let (anchor, offset) = match place {
+      Place::Message(id) => (id, 0),
+      Place::MessageNear { anchor, offset } if *offset > 0 => (anchor, *offset),
+      _ => return false,
+   };
+   let database =
+      phoenix_runtime::state().and_then(|state| store::database(&state.files_dir()).ok());
+   let Some(database) = database else {
+      return false;
+   };
+   let number = |sql: &str, arg: String| {
+      let rows = store::query(&database, sql, &[arg])
+         .inspect_err(|err| log::warn!("patches: {sql}: {err}"))
+         .ok()?;
+      match rows.first("n")? {
+         store::Cell::Integer(n) => Some(*n),
+         _ => None,
+      }
+   };
+   match number(AFTER, format!("%:{anchor:0>20}")) {
+      Some(after) => after < i64::from(offset),
+      None => number(NEWEST, format!("{anchor:0>20}")) == Some(1),
+   }
 }
 
 impl Patches {
