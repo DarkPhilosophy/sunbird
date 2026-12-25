@@ -69,6 +69,7 @@ use phoenix_runtime::{
    spoof::{
       Unpresentable,
       rewrite_headers,
+      rewrite_plugin_headers,
    },
 };
 use phoenix_wire::{
@@ -647,11 +648,19 @@ pub fn send(
    headers: Vec<(String, String)>,
    body: Vec<u8>,
 ) -> Result<Response, DiscordError> {
+   let brings_token = headers
+      .iter()
+      .any(|(name, _)| name.eq_ignore_ascii_case("authorization"));
    let (url, mut merged) = session_request(Account::Latest, path, headers)?;
    // As the platform the account's token signed in as, like Phoenix's own
    // requests go.
    if crate::PRESENTS_PLATFORMS {
-      rewrite_headers(method, &url, &mut merged, &body).map_err(|err| {
+      let present = if brings_token {
+         rewrite_plugin_headers
+      } else {
+         rewrite_headers
+      };
+      present(method, &url, &mut merged, &body).map_err(|err| {
          DiscordError::Network {
             path:    path.to_owned(),
             message: err.to_string(),
