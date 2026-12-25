@@ -332,6 +332,7 @@ interface ui {
 
    /// An icon a decoration draws, its shape filled with `color`. Phones draw `uri` instead
    /// of SVG and apply `color` to content and mark icons.
+   /// A URI outside the plugin's image grants is omitted.
    record glyph {
       art: glyph-art,
       color: option<argb>,

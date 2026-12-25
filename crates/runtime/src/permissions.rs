@@ -516,18 +516,25 @@ impl Permissions {
    /// `res://ic_mana_id` and inline SVG paths load nothing.
    #[must_use]
    pub fn image(&self, uri: &str) -> bool {
+      /// Longer than the address of any of Discord's images. Each `https:` in
+      /// an address is read to its end, so a run of them costs its length
+      /// squared.
+      const LONGEST: usize = 4 << 10;
       // URL parsers drop leading C0 controls and spaces, and tabs and
       // newlines anywhere in a URL, so `\u{1}h\nttps://` is still a web
       // image, and its hosts are read from the same cleaned string.
       let cleaned = uri
          .trim_start_matches(|c: char| c <= ' ' || c.is_whitespace())
          .replace(['\t', '\n', '\r'], "");
-      let lower = cleaned.to_ascii_lowercase();
-      if !["http:", "https:", "//"]
-         .iter()
-         .any(|scheme| lower.starts_with(scheme))
-      {
+      if !["http:", "https:", "//"].iter().any(|scheme| {
+         cleaned
+            .get(..scheme.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(scheme))
+      }) {
          return true;
+      }
+      if cleaned.len() > LONGEST {
+         return self.points_anywhere();
       }
       let mut links = Links::default();
       links.plain(&cleaned);
@@ -640,6 +647,20 @@ mod tests {
       let http = Permissions::Declared(BTreeSet::from([Permission::Http]));
       assert!(http.image("https://example.org/cover.png"));
       assert!(http.image("h\nttps://example.org/cover.png"));
+   }
+
+   #[test]
+   fn a_long_image_address_is_not_searched_for_hosts() {
+      let run = "https:".repeat(4096 / 6 + 1);
+      let own = format!(
+         "https://cdn.discordapp.com/icons/1/2.png?{}",
+         "a".repeat(2 << 10)
+      );
+      let none = Permissions::Declared(BTreeSet::new());
+      assert!(!none.image(&run));
+      assert!(none.image(&own));
+      let http = Permissions::Declared(BTreeSet::from([Permission::Http]));
+      assert!(http.image(&run));
    }
 
    #[test]
