@@ -884,6 +884,7 @@ impl Host {
       let previous = lock(&self.plugins).insert(name.to_owned(), Arc::clone(&plugin));
       if let Some(previous) = previous {
          previous.stop(Lifecycle::Off);
+         crate::native::cancel_questions(name);
       }
       let Some(pre) = pre else {
          return false;

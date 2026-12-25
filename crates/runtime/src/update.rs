@@ -1331,8 +1331,8 @@ fn install_update(
    }
    crate::native::pin(name);
    match fetched {
-      Fetched::Js(source) => crate::save_source_locked(name, source, true),
-      Fetched::Wasm(bytes) => crate::save_wasm_locked(name, &bytes),
+      Fetched::Js(source) => crate::save_source_locked(name, source, true, false),
+      Fetched::Wasm(bytes) => crate::save_wasm_locked(name, &bytes, false),
    }
    .map_err(|err| err.to_string())?;
    drop(guard);

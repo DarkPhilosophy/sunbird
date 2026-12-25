@@ -580,13 +580,13 @@ impl Platform for Mobile {
       patches::tree::close(id);
    }
 
-   fn choose(
+   fn open_choice(
       &self,
       title: Option<&str>,
       message: Option<&str>,
       options: &[ChoiceSpec],
-   ) -> Result<Option<u32>, UiRefusal> {
-      patches::wasm::choose(title, message, options)
+   ) -> Result<phoenix_runtime::OpenChoice, UiRefusal> {
+      patches::wasm::open_choice(title, message, options)
    }
 
    fn action_added(&self, action: &WasmAction) -> Result<(), UiRefusal> {
