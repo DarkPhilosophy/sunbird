@@ -600,6 +600,17 @@ fn on_profiles_target(ix: &Index<'_>, found: impl FnOnce() -> Found<String>) -> 
    }
 }
 
+/// `found` as text on the builds whose names are drawn in role colors, and a
+/// note elsewhere.
+#[cfg(desktop_locators)]
+fn on_role_colors_target(ix: &Index<'_>, found: impl FnOnce() -> Found<String>) -> Found<String> {
+   if (ix.isa, ix.image.format) == (Isa::Aarch64, phoenix_hook::image::Format::MachO) {
+      found()
+   } else {
+      on_profiles_target(ix, found)
+   }
+}
+
 /// `found` as text where element rules run, and a note elsewhere.
 #[cfg(desktop_locators)]
 fn on_elements_target(ix: &Index<'_>, found: impl FnOnce() -> Found<String>) -> Found<String> {
@@ -969,7 +980,10 @@ pub const LOCATORS: &[Locator] = &[
       name:     "mention style",
       families: DESKTOP,
       run:      |ix| {
-         on_profiles_target(ix, || {
+         on_role_colors_target(ix, || {
+            if ix.isa == Isa::Aarch64 {
+               return role_colors::mention_runs(ix).map(|found| format!("{found:x?}"));
+            }
             role_colors::mention_style(ix).map(|found| format!("{found:x?}"))
          })
       },
@@ -992,7 +1006,7 @@ pub const LOCATORS: &[Locator] = &[
       name:     "member list role header",
       families: DESKTOP,
       run:      |ix| {
-         on_profiles_target(ix, || {
+         on_role_colors_target(ix, || {
             let text = header::node_text(ix, &header::message_header(ix)?)?;
             role_colors::member_group(ix, text.color).map(|found| format!("{found:x?}"))
          })
@@ -1003,7 +1017,7 @@ pub const LOCATORS: &[Locator] = &[
       name:     "voice user name",
       families: DESKTOP,
       run:      |ix| {
-         on_profiles_target(ix, || {
+         on_role_colors_target(ix, || {
             role_colors::voice_name(ix).map(|found| format!("{found:x?}"))
          })
       },
@@ -1013,7 +1027,7 @@ pub const LOCATORS: &[Locator] = &[
       name:     "reactor name",
       families: DESKTOP,
       run:      |ix| {
-         on_profiles_target(ix, || {
+         on_role_colors_target(ix, || {
             role_colors::reactor_name(ix).map(|found| format!("{found:x?}"))
          })
       },
@@ -1023,7 +1037,7 @@ pub const LOCATORS: &[Locator] = &[
       name:     "poll voter name",
       families: DESKTOP,
       run:      |ix| {
-         on_profiles_target(ix, || {
+         on_role_colors_target(ix, || {
             role_colors::voter_name(ix).map(|found| format!("{found:x?}"))
          })
       },

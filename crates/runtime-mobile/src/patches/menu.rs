@@ -2,11 +2,14 @@
 
 use std::{
    sync::{
+      Arc,
+      OnceLock,
       atomic::{
          AtomicU64,
          Ordering,
       },
       mpsc::{
+         Receiver,
          Sender,
          channel,
       },
@@ -49,7 +52,7 @@ pub struct MenuItem {
 /// Who takes a menu sheet's chosen row.
 pub enum Answer {
    /// A thread waiting in [`show`].
-   Wait(Sender<i32>),
+   Wait(Sender<i32>, Arc<OnceLock<Option<u32>>>),
    /// Wasm action `action`, pressed on `on`, whose child row is chosen.
    Submenu { action: u64, on: Subject },
    /// Select `key` of wasm page `page`, whose entries have `values`.
@@ -70,7 +73,7 @@ impl Answer {
    /// Hands over the chosen row, or -1 when the sheet was swiped away.
    pub fn send(self, index: i32) {
       match self {
-         Self::Wait(sender) => {
+         Self::Wait(sender, _) => {
             let _ = sender.send(index);
          },
          Self::Submenu { action, on } => {
@@ -151,18 +154,32 @@ pub struct SheetBody {
 /// swiped away, or `None` before Phoenix's view tree is up. Also `None` on
 /// the worker, which can't draw the sheet while it waits here.
 pub fn show(title: Option<String>, body: Option<SheetBody>, items: Vec<MenuItem>) -> Option<i32> {
+   open(title, body, items)?.0.recv().ok()
+}
+
+pub fn open(
+   title: Option<String>,
+   body: Option<SheetBody>,
+   items: Vec<MenuItem>,
+) -> Option<(Receiver<i32>, impl FnOnce() + Send + 'static)> {
    if thread::current().name() == Some(WORKER_THREAD) {
       log::warn!("patches: a menu was asked for from a plugin callback, it can't open there");
       return None;
    }
    let (answer, receiver) = channel();
+   let slot = Arc::new(OnceLock::new());
    queue(Job::Menu {
       title,
       body,
       items,
-      answer: Answer::Wait(answer),
+      answer: Answer::Wait(answer, Arc::clone(&slot)),
    });
-   receiver.recv().ok()
+   // The worker records the menu ID, or cancellation claims the slot first.
+   Some((receiver, move || {
+      if let Some(menu) = *slot.get_or_init(|| None) {
+         queue(Job::CloseMenu { menu, index: -1 });
+      }
+   }))
 }
 
 impl Patches {
@@ -181,6 +198,11 @@ impl Patches {
       let Some(host) = self.mirror.root() else {
          return Vec::new();
       };
+      if let Answer::Wait(_, slot) = &answer
+         && slot.set(Some(menu)).is_err()
+      {
+         return Vec::new();
+      }
       let rows = items
          .into_iter()
          .enumerate()
@@ -248,6 +270,26 @@ impl Patches {
 #[cfg(test)]
 mod tests {
    use super::*;
+
+   #[test]
+   fn a_cancelled_menu_never_reaches_the_screen() {
+      use crate::patches::worker::queued;
+
+      let mut patches = Patches::default();
+      patches.mirror.apply(
+         &[Op::Root { id: 1 }, Op::Children { id: 1, ids: vec![2] }],
+         true,
+      );
+      assert_eq!(patches.mirror.root(), Some(1));
+      let (answer, dismiss) = open(None, None, Vec::new()).unwrap();
+      dismiss();
+      let Some(Job::Menu { items, answer: pending, .. }) = queued().pop() else {
+         panic!("no queued menu");
+      };
+      assert_eq!(patches.open_menu(None, None, items, pending), [] as [Op; 0]);
+      assert!(patches.menus.is_empty());
+      assert!(matches!(answer.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected)));
+   }
 
    #[test]
    fn a_pick_is_the_value_its_row_was_drawn_for() {
