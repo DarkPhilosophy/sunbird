@@ -5,10 +5,9 @@
 use super::{
    Uploaded,
    failed,
+   media_type,
    no_answer,
    plain_link,
-   media_type,
-   previewed,
    send,
 };
 use crate::{
@@ -83,7 +82,10 @@ struct Finished {
 
 #[derive(sunbird_sdk::FromJson)]
 struct Stored {
-   url: String,
+   url:         String,
+   /// Whether a preview leaves a file that can be opened once. Only a site that
+   /// sees to that says so.
+   previewable: Option<bool>,
 }
 
 #[derive(Default, sunbird_sdk::FromJson)]
@@ -224,15 +226,13 @@ pub async fn upload(job: &Job, options: &Options) -> Result<Uploaded, String> {
    .to_json();
    let url = format!("{UPLOADS}/complete");
    let answer = insist(async || ask("finish an upload", json(&url, finish.clone())).await).await?;
-   let url = Finished::parse(&answer)
+   let stored = Finished::parse(&answer)
       .and_then(|finished| finished.files.into_iter().next())
-      .and_then(|stored| plain_link(&stored.url, FILES))
       .ok_or_else(odd)?;
    let once = options.keep == Keep::FirstOpen;
    Ok(Uploaded {
-      url,
-      // Its preview would open it.
-      previews: !once && previewed(&job.name),
+      url: plain_link(&stored.url, FILES).ok_or_else(odd)?,
       once,
+      fragile: once && stored.previewable != Some(true),
    })
 }

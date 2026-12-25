@@ -18,8 +18,6 @@ const START: &str = "https://poo.wang/api/upload/session";
 const PART: &str = "https://poo.wang/api/upload/session/part";
 const FINISH: &str = "https://poo.wang/api/upload/session/complete";
 const LINK: &str = "https://poo.wang/f/1a2b3c4d5";
-/// [`LINK`] behind a label Discord draws nothing for.
-const HIDDEN: &str = "[\u{2065}](https://poo.wang/f/1a2b3c4d5)";
 const LITTERBOX: &str = "https://litterbox.catbox.moe/resources/internals/api.php";
 const RELAY: &str = "https://poo.wang/api/relay";
 const SENT: &str = "Sent, and the link is in your clipboard";
@@ -69,14 +67,14 @@ fn body(request: &RawRequest) -> serde_json::Value {
 }
 
 scenario!(sends_the_link_of_a_file_it_uploads_in_parts, |app| {
-   let channel = posting(app, HIDDEN);
+   let channel = posting(app, LINK);
    taking(app, LINK);
 
    upload(app, "photo.png", "poo.wang");
 
    assert_eq!(app.toasts(), [SENT]);
    assert_eq!(app.copied(), [LINK]);
-   assert_eq!(app.requests(), [message(channel, HIDDEN)]);
+   assert_eq!(app.requests(), [message(channel, LINK)]);
    let bars = app.bars();
    assert_eq!(bars.first(), Some(&Some(0.0)));
    assert!(bars.contains(&Some(1.0)));
@@ -120,19 +118,22 @@ scenario!(sends_the_link_of_a_file_it_uploads_in_parts, |app| {
 /// message that takes `content` for it.
 fn relaying(app: &App, file: &str) -> String {
    let shown = format!("https://poo.wang/r/a1b2c3-lapei-AnGLq_ysxgMd.{file}");
-   app.web_text(LITTERBOX, 200, &format!("https://litter.catbox.moe/a1b2c3.{file}\n"));
+   app.web_text(
+      LITTERBOX,
+      200,
+      &format!("https://litter.catbox.moe/a1b2c3.{file}\n"),
+   );
    app.web(RELAY, 200, &json!({"url": shown}));
    shown
 }
 
 scenario!(uploads_to_the_host_the_command_names, |app| {
    let shown = relaying(app, "png");
-   let hidden = format!("[\u{2065}]({shown})");
-   let channel = posting(app, &hidden);
+   let channel = posting(app, &shown);
 
    upload(app, "photo.png", "litterbox");
 
-   assert_eq!(app.requests(), [message(channel, &hidden)]);
+   assert_eq!(app.requests(), [message(channel, &shown)]);
    let requests = app.raw_requests();
    let form = String::from_utf8_lossy(&requests[0].body);
    let boundary = requests[0]
@@ -153,19 +154,20 @@ scenario!(uploads_to_the_host_the_command_names, |app| {
    assert_eq!(requests[1].url, RELAY);
    assert_eq!(
       body(&requests[1]),
-      json!({"url": "https://litter.catbox.moe/a1b2c3.png"})
+      json!({"url": "https://litter.catbox.moe/a1b2c3.png", "name": "photo.png", "time": "24h"})
    );
 });
 
 scenario!(has_litterbox_keep_a_file_as_long_as_asked, |app| {
-   // Discord draws nothing for an archive, so its link shows.
+   // Discord draws nothing for an archive, so its name shows.
    let shown = relaying(app, "zip");
-   let channel = posting(app, &shown);
+   let named = format!("[photos.zip]({shown})");
+   let channel = posting(app, &named);
    app.setting("keep").pick("72h");
 
    upload(app, "photos.zip", "");
 
-   assert_eq!(app.requests(), [message(channel, &shown)]);
+   assert_eq!(app.requests(), [message(channel, &named)]);
    let form = String::from_utf8_lossy(&app.raw_requests()[0].body).into_owned();
    assert!(form.contains("name=\"time\"\r\n\r\n72h\r\n"));
 
@@ -179,12 +181,12 @@ scenario!(has_litterbox_keep_a_file_as_long_as_asked, |app| {
 });
 
 scenario!(has_poo_wang_keep_what_litterbox_does_not, |app| {
-   let channel = posting(app, HIDDEN);
+   let channel = posting(app, LINK);
    app.setting("keep").pick("72h");
    app.web_text(LITTERBOX, 503, "busy");
    taking(app, LINK);
    upload(app, "photo.png", "");
-   assert_eq!(app.requests(), [message(channel, HIDDEN)]);
+   assert_eq!(app.requests(), [message(channel, LINK)]);
    let went = sent(app);
    assert_eq!([&went[0].1, &went[1].1], [LITTERBOX, START]);
    assert_eq!(
@@ -194,15 +196,16 @@ scenario!(has_poo_wang_keep_what_litterbox_does_not, |app| {
 
    // What it never takes isn't sent to it.
    let before = sent(app).len();
-   app.reply(message(channel, LINK), 200);
+   let letter = format!("[letter.docx]({LINK})");
+   app.reply(message(channel, &letter), 200);
    taking(app, LINK);
    upload(app, "letter.docx", "");
-   assert_eq!(app.requests().last(), Some(&message(channel, LINK)));
+   assert_eq!(app.requests().last(), Some(&message(channel, &letter)));
    assert_eq!(sent(app)[before].1, START);
 });
 
 scenario!(says_why_neither_host_took_a_file, |app| {
-   posting(app, HIDDEN);
+   posting(app, LINK);
    app.web_text(LITTERBOX, 503, "busy");
    app.web(START, 413, &json!({"error": "Too large."}));
 
@@ -215,17 +218,13 @@ scenario!(says_why_neither_host_took_a_file, |app| {
 });
 
 scenario!(tells_in_the_chat_what_failed_and_tries_again, |app| {
-   posting(app, HIDDEN);
+   posting(app, LINK);
    app.web(START, 415, &json!({"error": "Blocked file type."}));
 
    upload(app, "photo.png", "poo.wang");
 
    let told = app.added().expect("the failure is in the chat");
-   assert!(
-      told
-         .content()
-         .contains("failed, nothing was sent.**")
-   );
+   assert!(told.content().contains("failed, nothing was sent.**"));
    assert!(told.content().contains("Blocked file type."));
    assert_eq!(app.bars().last(), Some(&None));
    assert!(app.requests().is_empty());
@@ -243,7 +242,7 @@ scenario!(tells_in_the_chat_what_failed_and_tries_again, |app| {
 });
 
 scenario!(goes_on_when_a_part_gets_through_later, |app| {
-   posting(app, HIDDEN);
+   posting(app, LINK);
    taking(app, LINK);
    app.web(PART, 503, &json!({"error": "busy"}));
 
@@ -285,9 +284,10 @@ scenario!(uploads_nothing_when_no_file_is_picked, |app| {
 });
 
 scenario!(hides_the_file_name_when_asked, |app| {
-   posting(app, HIDDEN);
+   posting(app, LINK);
    taking(app, LINK);
    app.setting("randomName").switch(true);
+   app.setting("look").pick("link");
 
    upload(app, "me at home.tar.gz", "poo.wang");
 
@@ -298,23 +298,88 @@ scenario!(hides_the_file_name_when_asked, |app| {
    assert!(random.bytes().all(|byte| byte.is_ascii_alphanumeric()));
 });
 
-scenario!(leaves_a_file_for_one_opening_without_a_preview, |app| {
-   posting(app, "<https://poo.wang/f/1a2b3c4d5>");
+scenario!(leaves_a_file_for_one_opening, |app| {
+   // An older poo.wang takes Discord's look at the link for that opening.
+   let channel = posting(app, "<https://poo.wang/f/1a2b3c4d5>");
    taking(app, LINK);
    app.setting("keep").pick("once");
-
    upload(app, "photo.png", "litterbox");
-
    assert_eq!(app.toasts(), [SENT]);
    assert_eq!(
       body(&app.raw_requests()[0])["burnMode"],
       "Burn after first read"
    );
+   // A newer one doesn't, and says so. No picture comes to hide the link.
+   let named = format!("[photo.png]({LINK})");
+   app.reply(message(channel, &named), 200);
+   app.web(
+      FINISH,
+      200,
+      &json!({"success": true, "files": [{"id": "1a2b3c4d5", "url": LINK, "previewable": true}]}),
+   );
+   upload(app, "photo.png", "");
+   assert_eq!(app.requests().last(), Some(&message(channel, &named)));
+});
+
+scenario!(names_the_file_where_discord_draws_no_picture, |app| {
+   let channel = app.server().channel().open();
+   let long = format!("{}.tar.gz", "a".repeat(100));
+   let short = format!("{}…{}.tar.gz", "a".repeat(59), "a".repeat(13));
+   for (name, label) in [
+      ("clip.mp4", "clip.mp4"),
+      ("clip.m4v", "clip.m4v"),
+      ("song.mp3", "song.mp3"),
+      ("drawing.svg", "drawing.svg"),
+      ("my_notes (1).txt", "my_notes (1).txt"),
+      ("README", "README"),
+      ("bun\u{0103} ziua.svg", "bun\u{0103} ziua.svg"),
+      ("a[1].zip", "a(1).zip"),
+      ("_draft_ *new*.txt", "`_draft_ *new*.txt`"),
+      ("a`b`~~c~~||d||.txt", "`a'b'~~c~~||d||.txt`"),
+      ("a\\b.txt", "`a\\b.txt`"),
+      ("@everyone.txt", "`@everyone.txt`"),
+      ("fdp\u{202E}exe.pdf", "fdpexe.pdf"),
+      ("\u{2065}", "file"),
+      (&long, &short),
+   ] {
+      let named = format!("[{label}]({LINK})");
+      app.reply(message(channel, &named), 200);
+      taking(app, LINK);
+      upload(app, name, "poo.wang");
+      assert_eq!(app.requests().last(), Some(&message(channel, &named)));
+   }
+   for name in ["a.png", "a.JPG", "a.jpeg", "a.gif", "a.webp", "a.avif"] {
+      app.reply(message(channel, LINK), 200);
+      taking(app, LINK);
+      upload(app, name, "poo.wang");
+      assert_eq!(app.requests().last(), Some(&message(channel, LINK)));
+   }
+});
+
+scenario!(takes_the_address_a_newer_poo_wang_gives, |app| {
+   let channel = app.server().channel().open();
+   let kept = "https://litter.catbox.moe/a1b2c3.mp4";
+   let start = "https://poo.wang/r/a1b2c3-l24hhu3k2-AnGLq_ysxgMd";
+   let own = format!("{start}/my%20clip%20%281%29.mp4");
+   for (given, link) in [
+      (own.clone(), own.as_str()),
+      (format!("{start}/a/b.mp4"), kept),
+      (format!("{start}/a(b).mp4"), kept),
+      (format!("{start}/"), kept),
+      ("https://poo.wang/r/../a.mp4".to_owned(), kept),
+   ] {
+      let named = format!("[my clip (1).mp4]({link})");
+      app.reply(message(channel, &named), 200);
+      app.web_text(LITTERBOX, 200, kept);
+      app.web(RELAY, 200, &json!({"url": given}));
+      upload(app, "my clip (1).mp4", "");
+      assert_eq!(app.requests().last(), Some(&message(channel, &named)));
+   }
 });
 
 scenario!(hands_over_a_link_discord_does_not_take, |app| {
    let channel = app.server().channel().open();
-   app.reply(message(channel, HIDDEN), 403);
+   app.reply(message(channel, LINK), 403);
    taking(app, LINK);
 
    upload(app, "photo.png", "poo.wang");
@@ -326,7 +391,7 @@ scenario!(hands_over_a_link_discord_does_not_take, |app| {
 });
 
 scenario!(sends_as_who_picked_the_file_after_a_switch, |app| {
-   let channel = posting(app, HIDDEN);
+   let channel = posting(app, LINK);
    taking(app, LINK);
    app.switch_on_fetch(42);
 
@@ -338,14 +403,14 @@ scenario!(sends_as_who_picked_the_file_after_a_switch, |app| {
       assert_eq!(app.toasts(), [SWITCHED]);
    } else {
       assert_eq!(app.toasts(), [SENT]);
-      assert_eq!(app.requests(), [message(channel, HIDDEN)]);
+      assert_eq!(app.requests(), [message(channel, LINK)]);
       let requests = app.raw_requests();
       assert_eq!(requests.last().and_then(|last| last.user), Some(app.me()));
    }
 });
 
 scenario!(types_no_link_into_the_message_of_another_account, |app| {
-   posting(app, HIDDEN);
+   posting(app, LINK);
    taking(app, LINK);
    app.setting("after").pick("insert");
    app.switch_on_fetch(42);
@@ -357,7 +422,7 @@ scenario!(types_no_link_into_the_message_of_another_account, |app| {
 });
 
 scenario!(shows_where_the_setting_says, |app| {
-   let channel = posting(app, HIDDEN);
+   let channel = posting(app, LINK);
    if matches!(app.host(), Host::Macos) {
       // No `+` menu takes the row here, so the chat bar has the button.
       assert!(app.attach_actions().is_empty());
