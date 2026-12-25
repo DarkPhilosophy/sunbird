@@ -322,15 +322,16 @@ scenario!(a_click_on_a_hidden_message_shows_its_media, |app| {
    let hidden = Message::new(900).in_channel(500).saying("look");
 
    if matches!(app.host(), Host::Android | Host::Ios) {
-      // Phones tell of a tap on the row, not of what in it was tapped.
       assert!(app.click(&hidden, HeldKeys::default()));
+      assert_eq!(app.edited().unwrap().files(), ["photo.png"]);
+      app.action_labeled("Hide media").press(&post());
+      assert!(app.edited().unwrap().files().is_empty());
    } else {
-      // Only its note shows the media: a click on the text is Discord's.
       assert!(!app.click(&hidden, HeldKeys::default()));
       assert!(app.edited().is_none());
-      let note = app.decorations(Decoration::MessageContent, 900);
-      assert!(app.click_on(&hidden, HeldKeys::default(), Some(note[0].decorator)));
    }
+   let note = app.decorations(Decoration::MessageContent, 900);
+   assert!(app.click_on(&hidden, HeldKeys::default(), Some(note[0].decorator)));
 
    let shown = app.edited().expect("the media comes back");
    assert_eq!(shown.files(), ["photo.png"]);

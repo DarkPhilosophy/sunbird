@@ -577,6 +577,7 @@ mod tests {
    use super::*;
    use crate::patches::{
       Contribution,
+      Piece,
       Rendered,
       worker::queued,
    };
@@ -634,11 +635,11 @@ mod tests {
       patches.results.insert(
          (id, Place::Message(MESSAGE.to_owned())),
          Outcome::Text(Some(Rendered {
-            text:      String::new(),
-            color:     None,
-            tint:      None,
-            icons:     vec!["res://icon".to_owned()],
-            icon_tint: Some(BLUE),
+            pieces: vec![Piece {
+               icons: vec![("res://icon".to_owned(), Some(BLUE))],
+               ..Piece::default()
+            }],
+            tint:   None,
          })),
       );
 

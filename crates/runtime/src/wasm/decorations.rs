@@ -6,7 +6,7 @@ use std::sync::{
    Mutex,
    Weak,
    atomic::{
-      AtomicU64,
+      AtomicU32,
       AtomicUsize,
       Ordering,
    },
@@ -109,11 +109,15 @@ impl Guest {
       priority: i32,
       title: String,
    ) -> Result<Resource<Decorator>, ui::UiError> {
-      static NEXT: AtomicU64 = AtomicU64::new(1);
+      static NEXT: AtomicU32 = AtomicU32::new(1);
       if let Some(platform) = crate::platform() {
          platform.supports_decoration(decoration).map_err(refusal)?;
       }
-      let id = NEXT.fetch_add(1, Ordering::Relaxed);
+      // GPUI packs the registration and piece into a single listener pointer.
+      let id = NEXT
+         .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+         .map_err(|_| ui::UiError::Failed)?;
+      let id = u64::from(id);
       let decorator = WasmDecorator {
          id,
          plugin: self.plugin.name.clone(),
@@ -178,13 +182,12 @@ pub fn render(decoration: Decoration, id: u64) -> Vec<Rendered> {
    drawn
 }
 
-/// The session of the plugin that registered `decorator`, while it is
-/// registered.
-pub(crate) fn owner(decorator: u64) -> Option<Weak<Session>> {
+/// The session and plugin tag of `decorator`, while it is registered.
+pub(crate) fn owner(decorator: u64) -> Option<(Weak<Session>, u32)> {
    lock(&REGISTRATIONS)
       .iter()
       .find(|registration| registration.decorator.id == decorator)
-      .map(|registration| registration.session.clone())
+      .map(|registration| (registration.session.clone(), registration.tag))
 }
 
 /// Non-blocking variant of [`render`]: returns `None` if any active decorator's
@@ -250,8 +253,10 @@ fn render_one_with(decorator: u64, id: u64, wait: bool) -> Result<Option<Rendere
    let pieces = rendered
       .pieces
       .into_iter()
-      .map(|piece| {
+      .zip(0_u32..)
+      .map(|(piece, index)| {
          Piece {
+            index,
             text:  piece.text,
             color: piece.color,
             icons: piece.icons.into_iter().map(Glyph::from).collect(),
