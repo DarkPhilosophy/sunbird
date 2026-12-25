@@ -156,6 +156,8 @@ pub mod mana_theme;
 #[cfg(desktop_locators)]
 mod metallib;
 #[cfg(desktop_locators)]
+mod spirv;
+#[cfg(desktop_locators)]
 pub mod select;
 
 use phoenix_hook::{
