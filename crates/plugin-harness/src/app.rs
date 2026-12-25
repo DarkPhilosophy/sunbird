@@ -720,6 +720,7 @@ pub enum Event {
    MessageCreate,
    MessageUpdate,
    MessageDelete,
+   GuildMemberUpdate,
 }
 
 impl Event {
@@ -730,6 +731,7 @@ impl Event {
          Self::MessageCreate => "MESSAGE_CREATE",
          Self::MessageUpdate => "MESSAGE_UPDATE",
          Self::MessageDelete => "MESSAGE_DELETE",
+         Self::GuildMemberUpdate => "GUILD_MEMBER_UPDATE",
       }
    }
 }
@@ -1366,6 +1368,23 @@ impl App {
          id,
          label,
       }
+   }
+
+   /// The buttons the plugin has in the toolbar over a hovered message, oldest
+   /// first, none on a phone.
+   #[must_use]
+   pub fn message_buttons(&self) -> Vec<Action<'_>> {
+      RECORDER
+         .actions(MenuTarget::MessageToolbar)
+         .into_iter()
+         .map(|(id, label)| {
+            Action {
+               app: self,
+               id,
+               label,
+            }
+         })
+         .collect()
    }
 
    /// The one row labeled `label` among those the plugin added to the

@@ -405,6 +405,9 @@ pub enum Decoration {
    /// pointer is over it. Phones draw it after the timestamp, or beside the
    /// text of a message that shows none.
    MessageMark,
+   /// The tooltip of the icon on a timed out author, whose text a drawing
+   /// replaces, by message id.
+   TimeoutTooltip,
    /// A message's body text, which a decorator's tint mixes into, by message
    /// id.
    MessageText,
@@ -1381,6 +1384,42 @@ pub trait Platform: Sync {
       cfg!(any(target_os = "android", target_os = "ios"))
    }
 
+   /// The store, by address, that gateway handlers get for the client signed
+   /// in as `user`. None before its first event and wherever the platform
+   /// can't be sure, since a guess would reach another account.
+   fn account_store(&self, _user: u64) -> Option<usize> {
+      None
+   }
+
+   /// Whether the message box on screen is `user`'s. Desktop can show another
+   /// account in a window of its own without bringing it to the front.
+   fn composes_as(&self, user: u64) -> bool {
+      self.only_account(user)
+   }
+
+   /// Every account a client runs signed in as, the one in front first.
+   /// Where the platform keeps one account, that one.
+   fn signed_in(&self) -> Vec<u64> {
+      crate::account::current_user().into_iter().collect()
+   }
+
+   /// [`Platform::discord`] as `user`, in front or not, on a platform that
+   /// keeps several accounts signed in. Elsewhere only the account in front.
+   fn discord_as(
+      &self,
+      user: u64,
+      method: &str,
+      path: &str,
+      headers: Vec<(String, String)>,
+      body: Vec<u8>,
+   ) -> Result<Response, DiscordError> {
+      if crate::account::current_user() == Some(user) {
+         self.discord(method, path, headers, body)
+      } else {
+         Err(DiscordError::NoSession)
+      }
+   }
+
    /// The OS and CPU plugins are matched against, as `std::env::consts`
    /// names them.
    fn host(&self) -> (&'static str, &'static str) {
@@ -1607,7 +1646,8 @@ pub trait Platform: Sync {
       Err(UiRefusal::NotOnThisPlatform)
    }
 
-   /// What the open channel's message box holds, or `None` without one to read.
+   /// What the open channel's message box holds, or `None` without one to read
+   /// and when it may be another account's than the one in front.
    fn composer_text(&self) -> Option<String> {
       None
    }
