@@ -18,7 +18,9 @@ const SHOWN: &str = poo_wang!("/r/");
 
 #[derive(sunbird_sdk::ToJson)]
 struct Ask<'a> {
-   url: &'a str,
+   url:  &'a str,
+   name: &'a str,
+   time: &'a str,
 }
 
 #[derive(sunbird_sdk::FromJson)]
@@ -26,11 +28,27 @@ struct Given {
    url: String,
 }
 
+/// `url` when it is an address of its own. The file's name is behind it, but
+/// not from a site that is older than that.
+fn address(url: &str) -> Option<String> {
+   let Some((link, name)) = url.strip_prefix(SHOWN)?.split_once('/') else {
+      return plain_link(url, SHOWN);
+   };
+   let encoded = !name.is_empty()
+      && name
+         .bytes()
+         .all(|byte| byte.is_ascii_alphanumeric() || b"-_.~%".contains(&byte));
+   plain_link(&format!("{SHOWN}{link}"), SHOWN)
+      .filter(|_| encoded)
+      .map(|_| url.to_owned())
+}
+
 /// The address that shows the file at `url`, or none when it gives none, which
-/// leaves the file as it is.
-pub async fn shown(url: &str) -> Option<String> {
+/// leaves the file as it is. It tells of the file what its card says: its name,
+/// and the `time` it is kept.
+pub async fn shown(url: &str, name: &str, time: &str) -> Option<String> {
    let step = "have a file shown through poo.wang";
-   let mut request = json(API, Ask { url }.to_json());
+   let mut request = json(API, Ask { url, name, time }.to_json());
    request
       .headers
       .push(("X-Poo-Upload-Client".to_owned(), "native".to_owned()));
@@ -42,5 +60,5 @@ pub async fn shown(url: &str) -> Option<String> {
       failed(step, &format!("status {}", answer.status));
       return None;
    }
-   Given::parse(&String::from_utf8_lossy(&answer.body)).and_then(|given| plain_link(&given.url, SHOWN))
+   Given::parse(&String::from_utf8_lossy(&answer.body)).and_then(|given| address(&given.url))
 }
