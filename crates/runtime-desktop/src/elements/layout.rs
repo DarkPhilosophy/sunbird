@@ -111,16 +111,22 @@ fn adding() -> bool {
 /// # Safety
 /// `call` is Discord's, of the layout engine's entry.
 unsafe fn request_layout(call: Call) -> usize {
-   let style = 1 + usize::from(FOUND.get().is_some_and(|found| found.nodes.keyed));
+   let keyed = FOUND.get().is_some_and(|found| found.nodes.keyed);
+   let style = 1 + usize::from(keyed);
    let rem = call.float(0, style + 1);
    if (4.0..=256.0).contains(&rem) {
       let _ = REM.try_with(|cell| cell.set(rem));
    }
-   // SAFETY: the style the engine is handed, `&mut Style`, and the number of
-   // children.
-   guard("styling a layout node", || unsafe {
-      style_node(call.x[style], call.int(style + 2, 2));
-   });
+   let (children, count) = (call.int(style + 1, 2), call.int(style + 2, 2));
+   // Keyed builds bring texts and other measured boxes here too, which hand it
+   // an empty slice of their own rather than the window's buffer.
+   if !keyed || (children, count) != (align_of::<u64>(), 0) {
+      // SAFETY: the style the engine is handed, `&mut Style`, and the number
+      // of children.
+      guard("styling a layout node", || unsafe {
+         style_node(call.x[style], count);
+      });
+   }
    // SAFETY: the caller's call.
    unsafe { NODE.pass(&call) }
 }
