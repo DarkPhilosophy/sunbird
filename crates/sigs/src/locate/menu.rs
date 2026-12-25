@@ -41,6 +41,10 @@ use crate::{
       arg_offset,
       clears,
       copies,
+      http::{
+         parked_slots,
+         seeded_spills,
+      },
       regs_of,
       seeded_steps,
    },
@@ -1346,11 +1350,19 @@ fn wrapped_user_menu(ix: &Index<'_>, kinds: usize, item_size: usize) -> Found<Ta
    let steps = seeded_steps(ix, steps, &[(out, OUT), (id, ID)]);
    let regs = regs_of(ix, &steps);
    let calls = call_steps(&steps);
+   // macOS x86-64 2.0.102170 reloads both from the frame, many branches on.
+   let spills = seeded_spills(ix, &steps, &regs);
+   let held = |value: Val| {
+      match value {
+         Val::Spilled { slot, bias } => spills.get(&slot).map(|&arg| arg + bias),
+         _ => arg_offset(value),
+      }
+   };
    let given = |reg: Reg, arg: isize| {
       calls
          .iter()
          .copied()
-         .filter(|&(at, _)| arg_offset(regs[at][usize::from(reg)]) == Some(arg))
+         .filter(|&(at, _)| held(regs[at][usize::from(reg)]) == Some(arg))
          .collect::<Vec<_>>()
    };
    let forwarded = given(id, ID)
@@ -1437,7 +1449,8 @@ fn consumes_menu_items(ix: &Index<'_>, steps: &[Step], item_size: usize) -> bool
 }
 
 /// [`consumes_menu_items`] on arm64, which loads the capacity and pointer in
-/// one `ldp` and ends the iterator at `madd end, len, size, ptr`.
+/// one `ldp` and ends the iterator at `madd end, len, size, ptr`. Windows
+/// keeps the vector's address in the frame across a call before that.
 #[cfg(desktop_locators)]
 fn ends_menu_items(ix: &Index<'_>, steps: &[Step], vec: Reg, item_size: usize) -> bool {
    use phoenix_hook::arm64::Insn;
@@ -1458,7 +1471,7 @@ fn ends_menu_items(ix: &Index<'_>, steps: &[Step], vec: Reg, item_size: usize) -
    let mut cap = false;
    let mut stride = false;
    let mut stores = false;
-   let steps = seeded_steps(ix, steps.to_vec(), &[(vec, 0)]);
+   let steps = parked_slots(ix, seeded_steps(ix, steps.to_vec(), &[(vec, 0)]));
    flow::walk(ix.isa, &steps, |_, step, regs| {
       let in_vec = |base: Reg| arg_offset(regs[usize::from(base)]).is_some();
       match step.op {
@@ -1530,6 +1543,7 @@ fn user_rows_require_the_menu_vector_and_its_item_stride() {
    let matches = |change: &[(usize, u32)]| {
       let mut code = [
          0xAA00_03F4, // mov x20, x0
+         0xD503_201F, // nop
          0xA940_2688, // ldp x8, x9, [x20]
          0xF940_0A8A, // ldr x10, [x20, #0x10]
          0x5280_440B, // mov w11, #0x220
@@ -1545,10 +1559,11 @@ fn user_rows_require_the_menu_vector_and_its_item_stride() {
       })
    };
    assert!(matches(&[]));
-   assert!(!matches(&[(2, 0xF940_068A)])); // ldr x10, [x20, #8]
-   assert!(!matches(&[(3, 0x5280_430B)])); // mov w11, #0x218
-   assert!(!matches(&[(4, 0x9B0B_214A)])); // madd x10, x10, x11, x8
-   assert!(!matches(&[(5, 0xF900_0A8A)])); // str x10, [x20, #0x10]
+   assert!(matches(&[(0, 0xF900_07E0), (1, 0xF940_07F4)])); // str x0, [sp, #8]; ldr x20, [sp, #8]
+   assert!(!matches(&[(3, 0xF940_068A)])); // ldr x10, [x20, #8]
+   assert!(!matches(&[(4, 0x5280_430B)])); // mov w11, #0x218
+   assert!(!matches(&[(5, 0x9B0B_214A)])); // madd x10, x10, x11, x8
+   assert!(!matches(&[(6, 0xF900_0A8A)])); // str x10, [x20, #0x10]
 }
 
 /// The menus on a person, a channel and a server.
