@@ -1,5 +1,5 @@
-//! Samples on their way from the thread that plays them to the one that draws
-//! them.
+//! Samples on their way from the thread that plays or records them to the one
+//! that draws them.
 
 use std::{
    sync::{
@@ -40,7 +40,7 @@ const WAKES: i64 = 3_000_000;
 const NEVER: i64 = -1;
 const UNKNOWN: i64 = i64::MIN;
 
-/// A sound that plays, for [`super::draw`] to paint.
+/// A sound that plays or is recorded, for [`super::draw`] to paint.
 ///
 /// One thread feeds it and the UI thread draws it. Times are microseconds of
 /// [`now`], and a sample's index counts every sample since the first.
@@ -101,6 +101,39 @@ impl Source {
       self
          .ring
          .get_or_init(|| (0..KEPT).map(|_| AtomicU32::new(0)).collect())
+   }
+
+   /// Takes the next interleaved samples, heard as they come. Whether they end
+   /// a pause. Neither allocates, locks nor logs.
+   pub fn push(&self, samples: &[f32], channels: u16, rate: u32) -> bool {
+      self.feed(samples.iter().copied(), channels, rate, now(), 0)
+   }
+
+   /// Takes the next interleaved samples at the time `now`, the last of which
+   /// is heard `ahead` microseconds later. Whether they end a pause.
+   fn feed(
+      &self,
+      samples: impl Iterator<Item = f32>,
+      channels: u16,
+      rate: u32,
+      now: i64,
+      ahead: i64,
+   ) -> bool {
+      let Some((rate, first, head)) = self.write(samples, channels, rate) else {
+         return false;
+      };
+      let mut late = i64::MAX;
+      if !self.is_paused() {
+         let lasts = |samples: i64| samples * 1_000_000 / i64::from(rate);
+         self
+            .start
+            .store(now + ahead - lasts(head), Ordering::Relaxed);
+         self.ended.store(false, Ordering::Relaxed);
+         late = now + PAUSE.max(2 * lasts(head - first));
+         late = self.late.swap(late, Ordering::Relaxed);
+      }
+      self.head.store(head, Ordering::Release);
+      late <= now
    }
 
    /// Takes the next samples of a player that queues them, the last of which is
@@ -262,7 +295,7 @@ impl Source {
    }
 
    /// The `count` samples around index `at`, or the newest where fewer follow
-   /// it. Zero for any it does not have.
+   /// it, as a recording has none. Zero for any it does not have.
    pub(super) fn around(&self, at: i64, count: u32) -> Vec<f32> {
       let ring = self.arm();
       let head = self.head.load(Ordering::Acquire);
@@ -359,6 +392,23 @@ mod tests {
       source.end();
       assert_eq!(source.heard(7 * SECOND - 100_000), Some(48_000 * 2 - 4_800));
       assert_eq!(source.heard(7 * SECOND), None, "over");
+   }
+
+   /// What no player tells of is a pause once a block is late.
+   #[test]
+   fn a_late_block_ends_a_pause() {
+      let source = armed();
+      let feed = |now, ahead| {
+         let second = std::iter::repeat_n(0.5, 48_000);
+         source.feed(second, 1, 48_000, now, ahead)
+      };
+      assert!(feed(0, SECOND), "the first block starts it");
+      // Blocks of a second may be two seconds apart.
+      assert_eq!(source.heard(2 * SECOND - 1), Some(48_000));
+      assert_eq!(source.heard(2 * SECOND), None, "paused");
+      assert!(feed(5 * SECOND, SECOND), "goes on");
+      assert!(!feed(5 * SECOND, 2 * SECOND));
+      assert_eq!(source.heard(5 * SECOND), Some(48_000));
    }
 
    /// A player that tells of its pauses fills its queue before it plays, and

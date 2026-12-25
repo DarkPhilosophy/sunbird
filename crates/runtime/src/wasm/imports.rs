@@ -3809,6 +3809,13 @@ impl ui::Host for Guest {
       self.visualize(Sound::Played, look)
    }
 
+   fn visualize_recorder(
+      &mut self,
+      look: ui::Visualizer,
+   ) -> Result<Resource<Mounted>, ui::UiError> {
+      self.visualize(Sound::Recorded, look)
+   }
+
    fn add_edited_click(&mut self, tag: u32) -> Result<Resource<Mounted>, ui::UiError> {
       let id = next_id();
       actions::add_edited(id, self.session.clone(), tag)?;

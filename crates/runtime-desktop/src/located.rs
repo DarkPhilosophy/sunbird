@@ -444,6 +444,9 @@ pub static PANE_COMMANDS: Locator<PaneCommands> =
 #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
 pub static RECORD_VOICE: Locator<usize> =
    Locator::new("chat::record_voice", |ix| chat::record_voice(ix));
+#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+pub static RECORDER_BARS: Locator<usize> =
+   Locator::new("voice_recorder::bars", |ix| locate::voice_recorder::bars(ix));
 pub static AVATAR_VIEWER: Locator<AvatarViewer> =
    Locator::new("media_viewer::avatar_viewer", |ix| {
       media_viewer::avatar_viewer(ix)
@@ -651,6 +654,8 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &PANE_COMMANDS,
       #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
       &RECORD_VOICE,
+      #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+      &RECORDER_BARS,
       &SCENE_DRAW,
       #[cfg(all(windows, x86_desktop))]
       &PICTURE_DRAW,
@@ -739,38 +744,71 @@ fn cache() -> std::sync::MutexGuard<'static, Option<Cache>> {
    CACHE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Loads what was saved for `image` from `home`, moved to its base.
-pub fn load(image: &Image<'_>, home: &Path) {
-   let Some((base, end)) = span(image) else {
-      return;
-   };
-   let key = key(image);
-   let path = home.join(FILE);
-   let results = fs::read(&path)
-      .ok()
-      .and_then(|bytes| serde_json::from_slice::<Saved>(&bytes).ok())
-      .filter(|saved| saved.key == key)
-      .map_or_else(Map::new, |mut saved| {
-         let moved = base.wrapping_sub(saved.base);
-         if moved != 0 {
-            for value in saved.results.values_mut() {
-               rebase(value, saved.base..saved.end, moved);
+impl Saved {
+   /// What `path` holds for `image`, moved to its base.
+   fn read(image: &Image<'_>, path: &Path) -> Option<Self> {
+      let (base, end) = span(image)?;
+      let key = key(image);
+      let results = fs::read(path)
+         .ok()
+         .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
+         .filter(|saved| saved.key == key)
+         .map_or_else(Map::new, |mut saved| {
+            let moved = base.wrapping_sub(saved.base);
+            if moved != 0 {
+               for value in saved.results.values_mut() {
+                  rebase(value, saved.base..saved.end, moved);
+               }
             }
-         }
-         saved.results
-      });
-   *cache() = Some(Cache {
-      path,
-      saved: Saved {
+            saved.results
+         });
+      Some(Self {
          key,
          base,
          end,
          results,
-      },
+      })
+   }
+}
+
+/// Loads what was saved for `image` from `home`.
+pub fn load(image: &Image<'_>, home: &Path) {
+   let path = home.join(FILE);
+   let Some(saved) = Saved::read(image, &path) else {
+      return;
+   };
+   *cache() = Some(Cache {
+      path,
+      saved,
       changed: false,
       reused: 0,
       found: 0,
    });
+}
+
+/// [`get`] for `image`, a library Discord loads after [`save`], whose results
+/// are in `path`.
+#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+pub fn library<T: Serialize + DeserializeOwned>(
+   image: &Image<'_>,
+   path: &Path,
+   name: &str,
+   locate: impl FnOnce(&Index<'_>) -> Found<T>,
+) -> Found<T> {
+   let mut saved = Saved::read(image, path).ok_or("the library has no segments")?;
+   if let Some(value) = saved.results.get(name)
+      && let Ok(found) = serde_json::from_value::<Result<T, String>>(value.clone())
+   {
+      return found;
+   }
+   let found = locate(&Index::new(image, Isa::HOST));
+   if let Ok(value) = serde_json::to_value(&found) {
+      saved.results.insert(name.to_owned(), value);
+      if let Err(err) = write_cache(path, &saved) {
+         log::warn!("locators: could not save {}: {err}", path.display());
+      }
+   }
+   found
 }
 
 /// What `locate` finds, saved under `name`: the saved result when there is

@@ -833,7 +833,7 @@ pub(super) enum Operand {
 
 impl Float {
    /// `(base, offset, size)` of the memory it reads.
-   const fn read(&self) -> Option<(Reg, isize, usize)> {
+   pub(super) const fn read(&self) -> Option<(Reg, isize, usize)> {
       match *self {
          Self::Load(ref load) => Some((load.base, load.offset, load.regs.len() * load.size)),
          Self::Add { b, .. }

@@ -159,6 +159,8 @@ mod visualizer;
 mod voice;
 #[cfg(any(x86_desktop, arm64_desktop))]
 mod voice_join;
+#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+mod voice_recorder;
 #[cfg(all(target_os = "linux", x86_desktop))] mod wheel;
 #[cfg(all(target_os = "linux", x86_desktop))] mod window_track;
 
@@ -677,6 +679,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("wheel", || wheel::install(&image, &ix));
    #[cfg(x86_desktop)]
    feature("message_fade", || message_fade::install(&image, &ix));
+   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+   feature("voice_recorder", || voice_recorder::install(&image, &ix));
    #[cfg(x86_desktop)]
    feature("char_count", || char_count::install(&image, &ix));
    feature("call_buttons", || call_buttons::install(&image, &ix));
@@ -1578,7 +1582,7 @@ impl Platform for Desktop {
    ) -> Result<(), UiRefusal> {
       match sound {
          phoenix_runtime::Sound::Played => players::set(look),
-         phoenix_runtime::Sound::Recorded => Err(UiRefusal::NotOnThisPlatform),
+         phoenix_runtime::Sound::Recorded => voice_recorder::visualize(look),
       }
    }
 

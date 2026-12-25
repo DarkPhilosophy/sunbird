@@ -126,6 +126,18 @@ for which in pin previous; do
       missed=1
       continue
    fi
+   # The media engine is a library of its own, read only on x86-64.
+   case $platform in
+      windows-x86_64) engine=discord_media_core.dll ;;
+      linux-x86_64) engine=lib/discord-phoenix/libdiscord_media_core.so ;;
+      *) engine= ;;
+   esac
+   if [ -n "$engine" ] && ! "$sigscan" "$work/app/files/$engine" check; then
+      echo "::endgroup::"
+      echo "::error::$platform $which $version: the media engine's locator missed"
+      missed=1
+      continue
+   fi
    echo "::endgroup::"
 done
 rm -rf "$work/app"

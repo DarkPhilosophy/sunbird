@@ -141,6 +141,8 @@ pub mod voice_controls;
 #[cfg(desktop_locators)]
 pub mod voice_join;
 #[cfg(desktop_locators)]
+pub mod voice_recorder;
+#[cfg(desktop_locators)]
 pub mod titlebar;
 #[cfg(desktop_locators)]
 pub mod tokio;
@@ -1182,6 +1184,12 @@ pub const LOCATORS: &[Locator] = &[
       name:     "voice message recorder",
       families: DESKTOP,
       run:      |ix| on_profiles_target(ix, || chat::record_voice(ix).map(|found| format!("{found:#x}"))),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "voice message bars",
+      families: DESKTOP,
+      run:      |ix| on_profiles_target(ix, || hookable(ix, voice_recorder::bars(ix)?)),
    },
    #[cfg(desktop_locators)]
    Locator {

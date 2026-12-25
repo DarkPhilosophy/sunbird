@@ -1,5 +1,5 @@
-//! What Discord plays, drawn as it sounds: a spectrograph, how loud each pitch
-//! is as a row of bars, and an oscilloscope, the wave as a line.
+//! What Discord plays or records, drawn as it sounds: a spectrograph, how loud
+//! each pitch is as a row of bars, and an oscilloscope, the wave as a line.
 //!
 //! The thread that has the samples feeds a [`Source`], and [`draw`] paints it
 //! from inside the paint of the element it belongs to, each sample as it is
