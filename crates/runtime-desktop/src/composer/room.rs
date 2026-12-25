@@ -72,6 +72,7 @@ struct Under {
    line:   f32,
    chars:  usize,
    row:    u32,
+   span:   f32,
    refits: u8,
    from:   f32,
 }
@@ -109,7 +110,8 @@ impl Room {
       // The row marker ends at the inner right edge and is as wide as a
       // single line is tall. Consume this pair only once.
       self.hue = None;
-      let short = right + line - left - width;
+      let span = right + line - left;
+      let short = span - width;
       let Some(under) = &mut self.under else {
          if self.chars == 0 || (!self.breaks && height <= line * 1.2) || short <= EDGE {
             return false;
@@ -120,6 +122,7 @@ impl Room {
             line,
             chars: self.chars,
             row,
+            span,
             refits: 0,
             from: width,
          });
@@ -130,7 +133,9 @@ impl Room {
          self.under = None;
          return true;
       }
-      if under.row != row {
+      // A window drag changes the available width without changing buttons.
+      if under.row != row || (under.span - span).abs() > EDGE {
+         under.span = span;
          under.row = row;
          under.refits = 0;
       }
@@ -148,7 +153,7 @@ impl Room {
       }
       // A host that ignores a margin must not trigger unlimited redraws or
       // let repeated corrections consume the entire row.
-      let wider = (under.wider + short).clamp(0.0, (width + short).max(0.0));
+      let wider = (under.wider + short).clamp(0.0, span.max(0.0));
       if under.refits == MAX_REFITS || (wider - under.wider).abs() <= EDGE {
          return false;
       }
@@ -333,6 +338,25 @@ mod tests {
          assert_eq!(under.wider, 817.0 - beside);
       }
       assert!(!draw(&mut room, &draft, [447.0, 752.0, 816.0, 56.0], 2));
+   }
+
+   #[test]
+   fn a_continuous_resize_does_not_exhaust_refits() {
+      let mut room = Room::default();
+      let draft = "W".repeat(40);
+      assert!(draw(&mut room, &draft, TWO, 0));
+      let mut end = END;
+      let mut field = WIDE;
+      for _ in 0..=MAX_REFITS {
+         end[0] += 8.0;
+         room.start(0.5, &draft);
+         assert!(!room.painted(false, end, 0));
+         assert!(room.painted(true, field, 0));
+         field[2] += 8.0;
+      }
+      room.start(0.5, &draft);
+      assert!(!room.painted(false, end, 0));
+      assert!(!room.painted(true, field, 0));
    }
 
    #[test]
