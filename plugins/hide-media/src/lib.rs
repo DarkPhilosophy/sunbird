@@ -1485,8 +1485,7 @@ impl Plugin for HideMedia {
    }
 
    fn message_clicked(_tag: u32, message: &Message) -> bool {
-      // Only the note under the message shows its media, where the client
-      // tells what a click landed on. A phone tells of a tap on the row.
+      // Keep the whole row tappable on phones, including the note.
       let phone = matches!(running_on(), Platform::Android | Platform::Ios);
       if !phone && clicked_on() != ClickSpot::Decoration {
          return false;
@@ -1551,23 +1550,16 @@ impl Plugin for HideMedia {
          "Media hidden. Show media is in the message menu."
       };
       Some(Rendered {
-         pieces: vec![
-            Piece {
-               text:  String::new(),
+         pieces: vec![Piece {
+            text:  text.to_owned(),
+            color: None,
+            icons: vec![Glyph {
+               art:   GlyphArt::Svg(PICTURE.to_owned()),
                color: None,
-               icons: vec![Glyph {
-                  art:   GlyphArt::Svg(PICTURE.to_owned()),
-                  color: None,
-                  uri:   matches!(running_on(), Platform::Android)
-                     .then(|| "res://ic_mana_image".to_owned()),
-               }],
-            },
-            Piece {
-               text:  text.to_owned(),
-               color: None,
-               icons: vec![],
-            },
-         ],
+               uri:   matches!(running_on(), Platform::Android)
+                  .then(|| "res://ic_mana_image".to_owned()),
+            }],
+         }],
          tint:   None,
       })
    }
