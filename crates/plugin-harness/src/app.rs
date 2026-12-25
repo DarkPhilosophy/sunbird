@@ -840,8 +840,9 @@ pub struct Received {
    mentions:          Vec<Mentioned>,
    #[serde(default)]
    author:            ReceivedAuthor,
+   /// Text from Discord, and a number from some plugins.
    #[serde(default)]
-   id:                String,
+   id:                serde_json::Value,
    #[serde(default)]
    flags:             u64,
    message_reference: Option<Answered>,
@@ -911,7 +912,11 @@ const IS_SPOILER: u64 = 1 << 3;
 impl Received {
    #[must_use]
    pub fn id(&self) -> u64 {
-      self.id.parse().expect("a message has an id")
+      self
+         .id
+         .as_u64()
+         .or_else(|| self.id.as_str()?.parse().ok())
+         .unwrap_or_default()
    }
 
    /// Who sent it.
@@ -1311,6 +1316,14 @@ impl Message {
    pub fn nonce(mut self, nonce: u64) -> Self {
       self.nonce = Some(nonce.to_string());
       self
+   }
+
+   fn cache_entry(&self) -> (String, Vec<u8>) {
+      let key = crate::cache::key_in(
+         self.channel_id.parse().expect("channel id"),
+         self.id.parse().expect("message id"),
+      );
+      (key, self.json().into_bytes())
    }
 
    fn json(&self) -> String {
@@ -2279,11 +2292,18 @@ impl App {
    ///
    /// When either id is not a snowflake.
    pub fn cache_message(&self, message: &Message) {
-      let key = crate::cache::key_in(
-         message.channel_id.parse().expect("channel id"),
-         message.id.parse().expect("message id"),
-      );
-      RECORDER.discord(|discord| discord.cached.insert(key, message.json().into_bytes()));
+      let (key, value) = message.cache_entry();
+      RECORDER.discord(|discord| discord.cached.insert(key, value));
+   }
+
+   /// Simulates Discord saving a message just after the next message query.
+   ///
+   /// # Panics
+   ///
+   /// When either id is not a snowflake.
+   pub fn cache_message_late(&self, message: &Message) {
+      let entry = message.cache_entry();
+      RECORDER.discord(|discord| discord.late_message = Some(entry));
    }
 
    /// How often the plugin queried the messages table.
