@@ -6,7 +6,6 @@ use super::{
    Uploaded,
    failed,
    plain_link,
-   previewed,
    relay,
    send,
 };
@@ -56,22 +55,10 @@ pub fn takes(name: &str, size: u64, keep: Keep) -> Option<&'static str> {
 /// Uploads the job's file for `time`, like `24h`.
 pub async fn upload(job: &Job, time: &str) -> Result<Uploaded, String> {
    let url = post(job, &[("reqtype", "fileupload"), ("time", time)]).await?;
-   Ok(match relay::shown(&url).await {
-      Some(url) => {
-         Uploaded {
-            url,
-            previews: previewed(&job.name),
-            once: false,
-         }
-      },
-      None => {
-         Uploaded {
-            url,
-            // Hiding a link without a preview would leave the message empty.
-            previews: false,
-            once: false,
-         }
-      },
+   Ok(Uploaded {
+      url:     relay::shown(&url, &job.title, time).await.unwrap_or(url),
+      once:    false,
+      fragile: false,
    })
 }
 

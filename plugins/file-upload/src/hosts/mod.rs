@@ -34,11 +34,11 @@ use crate::{
 
 /// A file that is on a host.
 pub struct Uploaded {
-   pub url:      String,
-   /// Discord shows a picture or a player for the link.
-   pub previews: bool,
+   pub url:     String,
    /// Opening the link once takes the file down.
-   pub once:     bool,
+   pub once:    bool,
+   /// So does Discord's look at it for a preview.
+   pub fragile: bool,
 }
 
 impl Host {
@@ -112,15 +112,11 @@ fn media_type(name: &str) -> &'static str {
    }
 }
 
-/// The types Discord shows a picture or a player for under a message, by how
-/// the name ends.
-fn previewed(name: &str) -> bool {
-   extension(name).is_some_and(|kind| {
-      [
-         "avif", "gif", "jpeg", "jpg", "m4v", "mov", "mp4", "png", "webm", "webp",
-      ]
-      .contains(&kind.as_str())
-   })
+/// Whether Discord draws a picture for a link to the file and hides the link,
+/// by how the name ends.
+pub fn is_picture(name: &str) -> bool {
+   extension(name)
+      .is_some_and(|kind| ["avif", "gif", "jpeg", "jpg", "png", "webp"].contains(&kind.as_str()))
 }
 
 /// `url` when it is `start` and one plain name after it. It goes into a message

@@ -25,6 +25,8 @@ const SETTLE_MS: u64 = 2000;
 
 pub struct Job {
    pub file:    PickedFile,
+   /// What its link says.
+   pub title:   String,
    /// What the host gets as its name.
    pub name:    String,
    pub size:    u64,
@@ -49,6 +51,7 @@ pub struct Job {
 impl Job {
    pub fn new(
       file: PickedFile,
+      title: String,
       name: String,
       host: Host,
       place: Place,
@@ -58,6 +61,7 @@ impl Job {
       Self {
          size: file.size(),
          file,
+         title,
          name,
          host,
          target: Cell::new(host),

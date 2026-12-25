@@ -17,6 +17,7 @@ use exports::sunbird::plugin::ui_handler::Event;
 use hosts::{
    Uploaded,
    failed,
+   is_picture,
 };
 use job::Job;
 use sunbird::plugin::{
@@ -152,9 +153,9 @@ enum After {
 
 #[derive(Clone, Copy, sunbird_sdk::Choice)]
 enum Look {
-   #[choice(value = "preview", label = "Only the preview")]
-   Preview,
-   #[choice(value = "link", label = "The link")]
+   #[choice(value = "preview", label = "The file's name")]
+   Name,
+   #[choice(value = "link", label = "The whole link")]
    Link,
 }
 
@@ -180,10 +181,10 @@ struct Options {
    after:       After,
    #[setting(
       key = "look",
-      title = "Pictures and videos show",
-      description = "Only the preview leaves an empty message where Discord draws none, as where \
-                     you can't embed links",
-      default = Look::Preview
+      title = "Links show as",
+      description = "The link to a picture goes out alone, and Discord hides it when it draws the \
+                     picture",
+      default = Look::Name
    )]
    look:        Look,
    #[setting(
@@ -295,12 +296,13 @@ async fn pick(place: Place, host: Option<Host>) {
    if file.size() == 0 {
       return toast("The file is empty");
    }
-   let name = if options.random_name {
+   let title = if options.random_name {
       random_name(&name)
    } else {
-      plain_name(&name)
+      name
    };
-   let job = Rc::new(Job::new(file, name, host, place, channel, me));
+   let name = plain_name(&title);
+   let job = Rc::new(Job::new(file, title, name, host, place, channel, me));
    JOBS.with_borrow_mut(|jobs| jobs.push(Rc::clone(&job)));
    run(job).await;
 }
@@ -360,17 +362,61 @@ fn hear_clicks() {
    });
 }
 
-/// The link to `uploaded` as it goes into a message.
-fn link(uploaded: &Uploaded, options: &Options) -> String {
+/// `name` as the text of a link, which Discord reads as Markdown but without
+/// taking backslashes: a name with a mark in it goes in as code. A long one
+/// loses its middle, so that its ending stays.
+fn label(name: &str) -> String {
+   const LONGEST: usize = 80;
+   const ENDING: usize = 20;
+   // What can't be seen could leave nothing to click, or turn the ending
+   // around.
+   let unseen = |letter: char| {
+      letter.is_control()
+         || matches!(letter, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}')
+   };
+   let mut letters: Vec<char> = name
+      .chars()
+      .filter(|letter| !unseen(*letter))
+      .map(|letter| {
+         match letter {
+            '[' => '(',
+            ']' => ')',
+            '`' => '\'',
+            letter => letter,
+         }
+      })
+      .collect();
+   if letters.len() > LONGEST {
+      drop(letters.splice(LONGEST - ENDING - 1..letters.len() - ENDING, ['…']));
+   }
+   let text: String = letters.iter().collect();
+   // Discord leaves an underscore inside a word alone.
+   let in_word = |at: usize| {
+      letters
+         .get(at)
+         .is_some_and(|letter| letter.is_alphanumeric())
+   };
+   let marked = text.contains(['*', '<', '>', '\\', '@'])
+      || text.contains("~~")
+      || text.contains("||")
+      || (0..letters.len())
+         .any(|at| letters[at] == '_' && !(at > 0 && in_word(at - 1) && in_word(at + 1)));
+   match text.trim() {
+      "" => "file".to_owned(),
+      text if marked => format!("`{text}`"),
+      text => text.to_owned(),
+   }
+}
+
+/// The link to `uploaded`, a file called `name`, as it goes into a message. It
+/// never leaves the message empty, whatever Discord draws for the link.
+fn link(uploaded: &Uploaded, name: &str, options: &Options) -> String {
    let url = &uploaded.url;
-   if uploaded.once {
-      // Discord would open the link for its preview, and the file would be
-      // gone.
+   if uploaded.fragile {
       return format!("<{url}>");
    }
    match options.look {
-      // A label Discord draws nothing for.
-      Look::Preview if uploaded.previews => format!("[\u{2065}]({url})"),
+      Look::Name if uploaded.once || !is_picture(name) => format!("[{}]({url})", label(name)),
       _ => url.clone(),
    }
 }
@@ -378,7 +424,7 @@ fn link(uploaded: &Uploaded, options: &Options) -> String {
 /// Sends the link to `uploaded` or types it, and returns what to tell the user
 /// when the chat doesn't show it.
 async fn deliver(uploaded: &Uploaded, options: &Options, job: &Job) -> Option<String> {
-   let link = link(uploaded, options);
+   let link = link(uploaded, &job.title, options);
    let why = match (options.after, post(&link, options.after, job).await) {
       (After::Insert, Ok(())) => return None,
       // The message may not show it, when Discord draws no preview.
@@ -555,7 +601,10 @@ impl Plugin for FileUpload {
 
    fn message_clicked(_tag: Task, message: &ClickedMessage) -> bool {
       // The rest of the message is Discord's, with its "Dismiss message".
-      let Some(id) = message.id().filter(|_| clicked_on() == ClickSpot::Decoration) else {
+      let Some(id) = message
+         .id()
+         .filter(|_| clicked_on() == ClickSpot::Decoration)
+      else {
          return false;
       };
       let failed = JOBS.with_borrow(|jobs| {
