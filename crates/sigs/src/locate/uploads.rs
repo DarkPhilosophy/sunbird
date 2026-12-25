@@ -2,9 +2,9 @@
 //!
 //! A drop, a paste and the file dialog all hand their files to one function,
 //! which stages them or returns the error its callers show. It reports a
-//! refusal under the same two names as the check before a send, through a
-//! helper only it calls. Both ask the same functions about the account, first
-//! whether it has Nitro, then how large a file may be.
+//! refusal under the same two names as the check before a send, itself or
+//! through a helper only it calls. Both ask the same functions about the
+//! account, first whether it has Nitro, then how large a file may be.
 
 use iced_x86::{
    Mnemonic,
@@ -54,14 +54,23 @@ pub struct Uploads {
 }
 
 pub fn uploads(ix: &Index<'_>) -> Found<Uploads> {
-   let reporting = |helper: bool| {
-      ix.literal(SUM)
-         .and(&ix.literal(ONE))
-         .filter(|func| (func.callers().len() == 1) == helper)
-         .one("function reporting a refused upload")
+   let reporting = || ix.literal(SUM).and(&ix.literal(ONE));
+   let helpers = reporting().filter(|func| func.callers().len() == 1);
+   let stage = if helpers.iter().next().is_none() {
+      // Windows builds from 2.0.101989 on have the helper in the function
+      // itself, which takes more than the check before a send.
+      reporting()
+         .filter(|func| stack_arity(ix, func) == Some(ARGS))
+         .one("function staging files")?
+   } else {
+      helpers
+         .one("function reporting a refused upload")?
+         .callers()
+         .one("function staging files")?
    };
-   let stage = reporting(true)?.callers().one("function staging files")?;
-   let sending = reporting(false)?;
+   let sending = reporting()
+      .filter(|func| func.callers().len() != 1 && func.start != stage.start)
+      .one("function checking files before a send")?;
    match stack_arity(ix, &stage) {
       Some(ARGS) => {},
       arity => {
