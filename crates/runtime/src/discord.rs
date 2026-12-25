@@ -1260,14 +1260,29 @@ pub fn send(
    headers: Vec<(String, String)>,
    body: Vec<u8>,
 ) -> Result<Response, DiscordError> {
-   if crate::local::named_in(path, &body) {
+   sender(path, &body)?.discord(method, path, headers, body)
+}
+
+/// [`send`] as `user`, in front or not.
+pub fn send_as(
+   user: u64,
+   method: &str,
+   path: &str,
+   headers: Vec<(String, String)>,
+   body: Vec<u8>,
+) -> Result<Response, DiscordError> {
+   sender(path, &body)?.discord_as(user, method, path, headers, body)
+}
+
+/// What sends a request to `path` with `body`, unless it names a message shown
+/// only here.
+fn sender(path: &str, body: &[u8]) -> Result<&'static dyn crate::Platform, DiscordError> {
+   if crate::local::named_in(path, body) {
       return Err(DiscordError::OnlyHere {
          path: path.to_owned(),
       });
    }
-   crate::platform()
-      .ok_or(DiscordError::NotStarted)?
-      .discord(method, path, headers, body)
+   crate::platform().ok_or(DiscordError::NotStarted)
 }
 
 /// Opens Phoenix's `OAuth2` authorize flow for `request` and returns the
