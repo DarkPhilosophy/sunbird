@@ -8,6 +8,7 @@
 mod always_expand_roles;
 mod always_super;
 mod anonymise_file_names;
+mod audio_spectrum;
 mod better_folders;
 mod bigger_stream_preview;
 mod block_keywords;
