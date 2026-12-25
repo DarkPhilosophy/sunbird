@@ -54,6 +54,7 @@ use phoenix_runtime::{
       },
       checked_icon,
       granted,
+      messages::cancel_on_error,
       restart_budget,
    },
    permissions::{
@@ -247,6 +248,7 @@ fn parse_rendered(
          icons: Vec::new(),
          side: Side::Start,
          header: accessories::Header::No,
+         timeout: None,
          markup: None,
          edits: Vec::new(),
          row: None,
@@ -292,6 +294,7 @@ fn parse_rendered(
          icons,
          side: Side::Start,
          header: accessories::Header::No,
+         timeout: None,
          markup,
          edits: Vec::new(),
          row: None,
@@ -3662,7 +3665,9 @@ pub fn desktop_patch_api<'js>(
       "onSend",
       Function::new(
          ctx.clone(),
-         move |ctx: Ctx<'js>, function: Function<'js>| on_send(&ctx, &name, function),
+         move |ctx: Ctx<'js>, function: Function<'js>, options: Opt<Value<'js>>| {
+            on_send(&ctx, &name, function, cancel_on_error(&options)?)
+         },
       )?,
    )?;
    let name = plugin.to_owned();
@@ -4260,6 +4265,7 @@ pub fn on_send<'js>(
    ctx: &Ctx<'js>,
    plugin: &str,
    function: Function<'js>,
+   required: bool,
 ) -> rquickjs::Result<Function<'js>> {
    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -4270,7 +4276,7 @@ pub fn on_send<'js>(
    registry
       .interceptors
       .borrow_mut()
-      .push((id, plugin.to_owned(), function));
+      .push((id, plugin.to_owned(), function, required));
    drop(registry);
    Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
       if let Some(registry) = ctx.userdata::<Registry<'js>>() {

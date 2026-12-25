@@ -145,12 +145,20 @@ const PANE_SPAN: usize = 0x1000;
 /// after it. Nothing assumes where the pair sits, and a build that splits it
 /// pairs no credential, so plugin requests get no session rather than another
 /// account's.
+fn kept_clients() -> Vec<usize> {
+   KEPT.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+/// [`keep`] took one count, so a client Discord dropped has only that one left.
+fn live(arc: usize) -> bool {
+   words(arc, 8).first().is_none_or(|&strong| strong > 1)
+}
+
 pub fn credentials_of(user: &str) -> Vec<Vec<u8>> {
    let Ok(user) = user.parse::<u64>() else {
       return Vec::new();
    };
-   let kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner).clone();
-   kept
+   kept_clients()
       .into_iter()
       .flat_map(|arc| credentials_in(arc, user))
       .collect()
@@ -164,27 +172,19 @@ pub fn only(user: u64) -> bool {
 
 /// Whether a kept client is signed in as `user`.
 pub fn runs(user: u64) -> bool {
-   let kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner).clone();
-   kept
+   kept_clients()
       .into_iter()
+      .filter(|&arc| live(arc))
       .any(|arc| !credentials_in(arc, user).is_empty())
 }
 
-/// The store gateway handlers get for the client signed in as `user`, which
-/// that client's own memory points at.
-///
-/// None unless exactly one client is signed in as `user`, holds exactly one
-/// store seen so far and shares it with no other, which takes reading every
-/// client. Nothing is remembered: an account that signs out and in again can
-/// get its client and store back, get new ones, or leave them to another
-/// account.
+/// The store gateway handlers get for the client signed in as `user`.
 pub fn store_of(user: u64) -> Option<usize> {
    let stores = STORES
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
       .clone();
-   let kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner).clone();
-   store_among(&kept, &stores, user)
+   store_among(&kept_clients(), &stores, user)
 }
 
 fn store_among(kept: &[usize], stores: &[usize], user: u64) -> Option<usize> {
@@ -194,16 +194,14 @@ fn store_among(kept: &[usize], stores: &[usize], user: u64) -> Option<usize> {
    };
    kept
       .iter()
-      .filter(|&&arc| arc != client)
+      .filter(|&&arc| arc != client && live(arc))
       .all(|&arc| stores_in(arc, stores).is_some_and(|held| !held.contains(&store)))
       .then_some(store)
 }
 
-/// Whether the message box pane at `pane` is `user`'s: the one kept client it
-/// holds is the one signed in as `user`.
+/// Whether the message box pane at `pane` belongs to the client signed in as `user`.
 pub fn draws(pane: usize, user: u64) -> bool {
-   let kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner).clone();
-   drawn_by(&kept, pane, user)
+   drawn_by(&kept_clients(), pane, user)
 }
 
 fn drawn_by(kept: &[usize], pane: usize, user: u64) -> bool {
@@ -212,53 +210,41 @@ fn drawn_by(kept: &[usize], pane: usize, user: u64) -> bool {
 
 /// The client whose message box pane is at `pane`.
 pub fn drawing(pane: usize) -> Option<usize> {
-   let kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner).clone();
-   held_by(&kept, pane)
+   held_by(&kept_clients(), pane)
 }
 
-/// The one of `kept` the pane at `pane` holds.
+/// The one live client of `kept` the pane at `pane` holds.
 fn held_by(kept: &[usize], pane: usize) -> Option<usize> {
    let words = all_words(pane, PANE_SPAN)?;
    let mut held = kept
       .iter()
       .copied()
-      .filter(|&arc| words.contains(&(arc as u64)));
+      .filter(|&arc| live(arc) && words.contains(&(arc as u64)));
    let client = held.next()?;
    held.next().is_none().then_some(client)
 }
 
-/// Whether the text in the message box pane at `pane` may be taken for
-/// `user`'s, the account in front. Only while several clients run does the box
-/// have to be matched to it, so a build where they can't be matched still reads
-/// a lone one's.
+/// Whether the text in `pane` may be taken for `user`, the account in front.
 pub fn reads_as(pane: usize, user: Option<u64>) -> bool {
-   let kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner).clone();
    let stores = STORES.lock().unwrap_or_else(PoisonError::into_inner).len();
-   read_by(&kept, stores, pane, user)
+   read_by(&kept_clients(), stores, pane, user)
 }
 
 fn read_by(kept: &[usize], stores: usize, pane: usize, user: Option<u64>) -> bool {
    let running = if kept.is_empty() {
-      // Without the hook on `Client::new` only the stores tell of a second
-      // account. One that signs in again may count twice, and is refused too.
       stores
    } else {
-      // [`keep`] took one count, so a client Discord dropped has that one
-      // left.
-      kept
-         .iter()
-         .filter(|&&arc| words(arc, 8).first().is_none_or(|&strong| strong > 1))
-         .count()
+      kept.iter().filter(|&&arc| live(arc)).count()
    };
    running < 2 || user.is_some_and(|user| drawn_by(kept, pane, user))
 }
 
-/// The client signed in as `user`, None when that isn't exactly one.
+/// The live client signed in as `user`, None when that isn't exactly one.
 fn signed_in(kept: &[usize], user: u64) -> Option<usize> {
    let mut clients = kept
       .iter()
       .copied()
-      .filter(|&arc| !credentials_in(arc, user).is_empty());
+      .filter(|&arc| live(arc) && !credentials_in(arc, user).is_empty());
    let client = clients.next()?;
    clients.next().is_none().then_some(client)
 }
@@ -479,6 +465,12 @@ mod tests {
       old[0x340 / 8] = 43;
       let kept = [old.as_ptr() as usize, kept[1]];
       assert_eq!(store_among(&kept, &[0x5000, 0x9000], 43), Some(0x5000));
+      assert_eq!(store_among(&kept, &[0x5000, 0x9000], 42), Some(0x9000));
+
+      // Dropped client (strong == 1) with stale credential does not shadow a new sign-in.
+      let mut dropped = client(&credential, 42, 0x5000);
+      dropped[0] = 1;
+      let kept = [dropped.as_ptr() as usize, new.as_ptr() as usize];
       assert_eq!(store_among(&kept, &[0x5000, 0x9000], 42), Some(0x9000));
    }
 }

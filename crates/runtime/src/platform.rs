@@ -404,6 +404,9 @@ pub enum Decoration {
    /// pointer is over it. Phones draw it after the timestamp, or beside the
    /// text of a message that shows none.
    MessageMark,
+   /// The tooltip of the icon on a timed out author, whose text a drawing
+   /// replaces, by message id.
+   TimeoutTooltip,
    /// A message's body text, which a decorator's tint mixes into, by message
    /// id.
    MessageText,
@@ -1688,6 +1691,11 @@ pub trait Platform: Sync {
 
    /// Starts `gesture` on `message` as a double tap that picked it would.
    fn start_gesture(&self, _message: u64, _gesture: Gesture) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// Opens Discord's voice message recorder in `channel`.
+   fn record_voice(&self, _channel: u64) -> Result<(), UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
    }
 

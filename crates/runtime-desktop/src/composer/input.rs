@@ -359,7 +359,13 @@ pub(super) unsafe fn apply(pane: usize, channel: usize, window: usize, cx: usize
    let requests: Vec<_> = PENDING
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
-      .extract_if(.., |request| request.channel == channel as u64)
+      .extract_if(.., |request| {
+         request.channel == channel as u64
+            && match &request.action {
+               Action::Read { front, .. } => crate::clients::reads_as(pane.addr(), *front),
+               Action::Insert { .. } => true,
+            }
+      })
       .map(|request| request.action)
       .collect();
    if requests.is_empty() {
@@ -382,10 +388,7 @@ pub(super) unsafe fn apply(pane: usize, channel: usize, window: usize, cx: usize
    for action in requests {
       match action {
          Action::Read { front, done } => {
-            // The active window can be another account's.
-            if let Some(text) = &text
-               && crate::clients::reads_as(pane.addr(), front)
-            {
+            if let Some(text) = &text {
                let (pane, channel, files) = (pane.addr(), channel as u64, FILES_DRAWN.get());
                let _ = done.send(ComposerDraft {
                   account: front,
