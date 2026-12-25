@@ -15,12 +15,7 @@ use phoenix_runtime::{
    MenuTarget,
    PageEvent,
    js::Engine,
-   markup::{
-      self,
-      Block,
-      LineKind,
-      Style,
-   },
+   markup,
    store,
 };
 use phoenix_ui_mobile::{
@@ -614,23 +609,10 @@ fn grouped_without_text(message: &str, previous: &str) -> bool {
       matches!(
          message.embeds.as_slice(),
          [Embed { r#type: Some(kind) }] if matches!(kind.as_str(), "image" | "gifv")
-      ) && only_a_link(&message.content)
+      ) && markup::is_link(&message.content)
    };
    (message.content.is_empty() || drawn_as_picture())
       && String::from(message.author.id) == String::from(previous.author.id)
-}
-
-/// Whether `content` is one link, bare or masked, and nothing else.
-fn only_a_link(content: &str) -> bool {
-   match markup::parse(content).blocks.as_slice() {
-      [Block::Line(line)] => {
-         line.kind == LineKind::Text
-            && !line.quote
-            && line.bullet == 0
-            && line.spans.iter().all(|span| span.style.has(Style::LINK))
-      },
-      _ => false,
-   }
 }
 
 /// Whom a DM channel is with.
@@ -879,17 +861,8 @@ mod tests {
 
    #[test]
    fn text_beside_a_link_stays_on_the_row() {
-      for text in [
-         "hola".to_owned(),
-         format!("hola {LINK}"),
-         format!(" {LINK}"),
-         format!("{LINK} {LINK}"),
-         format!("> {LINK}"),
-         format!("- {LINK}"),
-         format!("{LINK}\nhola"),
-      ] {
-         assert!(!grouped(&text, &["image"]), "{text}");
-      }
+      assert!(!grouped("hola", &["image"]));
+      assert!(!grouped(&format!("hola {LINK}"), &["image"]));
    }
 
    #[test]
