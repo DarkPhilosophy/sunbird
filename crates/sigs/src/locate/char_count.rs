@@ -12,7 +12,9 @@
 //! the time. The count's element, the function that loads `length-count`,
 //! writes the number with `fn(value, buf, 19) -> &str` into a 19-byte buffer,
 //! and that call can write `used/limit` instead. From Linux 2.0.102204 the
-//! message box's element has the call in a function of its own.
+//! message box's element has the call in a function of its own, and from
+//! Windows 2.0.101989 in the `i64::to_string` all of Discord shares, where the
+//! element's call to that is the one to change.
 
 use crate::{
    Found,
@@ -58,6 +60,9 @@ pub struct CharCount {
    pub used:   usize,
    /// One call per count element, every one to the same formatter.
    pub digits: Vec<usize>,
+   /// The message box's call to `i64::to_string(out, &value)`, where Discord
+   /// writes its other numbers through that function too.
+   pub number: Option<usize>,
 }
 
 /// Where a count keeps its words, as [`CharCount`]'s offsets.
@@ -96,11 +101,12 @@ pub fn char_count(ix: &Index<'_>) -> Found<CharCount> {
    let (state, (always, layout)) =
       crate::only(found, "character count state and its always shown sibling")?;
    let elements = ix.literal(b"length-count");
-   let writers = elements
-      .iter()
-      .map(Func::steps)
-      .chain(writer(ix, &elements, state));
-   let digits = digit_sites(ix.isa, writers)?;
+   let (own, number) = match writer(ix, &elements, state) {
+      Some(Writer::Own(steps)) => (Some(steps), None),
+      Some(Writer::Shared(site)) => (None, Some(site)),
+      None => (None, None),
+   };
+   let digits = digit_sites(ix.isa, elements.iter().map(Func::steps).chain(own))?;
    Ok(CharCount {
       state,
       always,
@@ -108,14 +114,22 @@ pub fn char_count(ix: &Index<'_>) -> Found<CharCount> {
       limit: layout.limit,
       used: layout.used,
       digits,
+      number,
    })
 }
 
+/// The `i64::to_string` a count element without a digits call calls.
+enum Writer {
+   /// The steps of a copy that only count elements call.
+   Own(Vec<Step>),
+   /// The element's call to the copy for all of Discord's numbers, which must
+   /// stay as they are (Windows 2.0.101989).
+   Shared(usize),
+}
+
 /// What the element under the message box writes its number through when it
-/// has no site itself: a copy of `i64::to_string` that only count elements
-/// call. Windows 2.0.101989 has one copy for all of Discord's numbers, which
-/// must stay as they are.
-fn writer<'ix>(ix: &'ix Index<'ix>, elements: &Funcs<'ix>, state: usize) -> Option<Vec<Step>> {
+/// has no site itself.
+fn writer<'ix>(ix: &'ix Index<'ix>, elements: &Funcs<'ix>, state: usize) -> Option<Writer> {
    let asks = ix.func(state).ok()?.callers();
    let element = ix
       .funcs(elements.iter().map(|element| element.start))
@@ -133,14 +147,49 @@ fn writer<'ix>(ix: &'ix Index<'ix>, elements: &Funcs<'ix>, state: usize) -> Opti
    }
    let writer = ix
       .funcs(element.calls())
-      .filter(|callee| {
-         let callers = callee.callers();
-         let all = callers.len();
-         callers.and(elements).len() == all && digit_sites(ix.isa, [callee.steps()]).is_ok()
-      })
+      .filter(|callee| digit_sites(ix.isa, [callee.steps()]).is_ok())
       .one("message box's count writer")
       .ok()?;
-   Some(writer.steps())
+   let callers = writer.callers();
+   let all = callers.len();
+   if callers.and(elements).len() == all {
+      return Some(Writer::Own(writer.steps()));
+   }
+   number_site(ix.isa, &element.steps(), writer.start).map(Writer::Shared)
+}
+
+/// The element's one call to `to_string(out, &value)` with both on its stack
+/// and the data and length of the `String` in `out` passed to the next call.
+fn number_site(isa: Isa, element: &[Step], to_string: usize) -> Option<usize> {
+   let args = [isa.arg(0)?, isa.arg(1)?, isa.arg(2)?].map(usize::from);
+   let mut written = None;
+   let mut sites = Vec::new();
+   walk(isa, element, |_, step, regs| {
+      let Op::Call(target) = step.op else {
+         return;
+      };
+      let [out, second, third] = args.map(|arg| regs[arg]);
+      if let Some((site, slot)) = written.take()
+         && [second, third]
+            == [8, 16].map(|at| {
+               Val::Spilled {
+                  slot: slot + at,
+                  bias: 0,
+               }
+            })
+      {
+         sites.push(site);
+      }
+      if target == to_string
+         && let (Val::Stack(slot), Val::Stack(_)) = (out, second)
+      {
+         written = Some((step.at, slot));
+      }
+   });
+   match sites[..] {
+      [site] => Some(site),
+      _ => None,
+   }
 }
 
 /// From 2.0.101989 a 19-byte string can pass the same length. The formatter
@@ -333,6 +382,39 @@ mod tests {
       };
       assert!(found(false));
       assert!(!found(true));
+   }
+
+   #[test]
+   fn a_shared_writer_is_changed_where_its_text_goes_on() {
+      let slot = |reg, offset| {
+         Op::Offset {
+            reg,
+            base: WIN64.sp(),
+            offset,
+         }
+      };
+      let word = |reg, offset| {
+         Op::Load {
+            reg,
+            base: WIN64.sp(),
+            offset,
+            size: 8,
+         }
+      };
+      let site = |data| {
+         let steps = element(&[
+            slot(1, 32),
+            slot(2, 96),
+            Op::Call(1),
+            slot(1, 64),
+            word(2, data),
+            word(8, 48),
+            Op::Call(2),
+         ]);
+         number_site(WIN64, &steps, 1)
+      };
+      assert_eq!(site(40), Some(2));
+      assert_eq!(site(32), None);
    }
 
    #[test]
