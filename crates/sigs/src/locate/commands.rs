@@ -462,8 +462,8 @@ fn wide_matcher(ix: &Index<'_>, matcher: &Func<'_>, convert: Callee) -> Found<bo
          };
       }
    });
-   let sized = (seeds.len()..ARGS).all(|arg| sizes[arg] == if arg == FLAG { 1 } else { 8 });
-   if !sized || text_pair != Some(true) || !intl_pair {
+   let fits = (seeds.len()..ARGS).all(|arg| sizes[arg] == if arg == FLAG { 1 } else { 8 });
+   if !fits || text_pair != Some(true) || !intl_pair {
       return Err(format!(
          "unrecognized built-in matcher arguments: {sizes:?}, text {text_pair:?}, intl {intl_pair}"
       ));
