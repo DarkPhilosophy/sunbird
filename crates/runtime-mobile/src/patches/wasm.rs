@@ -205,6 +205,7 @@ const fn decorated(decoration: Decoration) -> Option<Target> {
       | Decoration::ChannelEnd
       | Decoration::ServerTooltip
       | Decoration::MessageText
+      | Decoration::TimeoutTooltip
       | Decoration::MessageEdits
       | Decoration::MessageRow
       | Decoration::MessageMedia

@@ -23,7 +23,7 @@ mod drafts;
 pub mod endpoint;
 pub mod entities;
 mod database;
-mod files;
+pub mod files;
 pub mod imports;
 pub mod json;
 pub mod pages;
