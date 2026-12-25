@@ -19,6 +19,7 @@ use crate::{
       flow::{
          self,
          Val,
+         imm_of,
       },
    },
    locate::{
@@ -105,6 +106,9 @@ pub fn clickable(ix: &Index<'_>) -> Found<Clickable> {
          .or_else(|earlier| {
             element_placement(ix, &into_any, inner_block, true)
                .map_err(|framed| format!("{earlier}; {framed}"))
+         })
+         .or_else(|earlier| {
+            sibling_placement(ix, &into_any).map_err(|sibling| format!("{earlier}; {sibling}"))
          })
          .map_err(|later| format!("{err}, and {later}"))
    })?;
@@ -236,6 +240,99 @@ fn element_placement(
    inner: fn(&Index<'_>, &Func<'_>) -> Option<(usize, usize)>,
    simd: bool,
 ) -> Found<(usize, usize, usize)> {
+   let mut first = None;
+   let mut found = None;
+   for new in &builders(ix, into_any, inner, simd)? {
+      match tooltip_of(ix, new, simd).and_then(|tooltip| Ok((tooltip, id_arg(ix, new)?))) {
+         Ok((tooltip, _)) => {
+            found = Some((new.start, tooltip));
+            break;
+         },
+         Err(err) => {
+            first.get_or_insert(err);
+         },
+      }
+   }
+   let (new, tooltip) = found.ok_or_else(|| {
+      first.unwrap_or_else(|| "no caller of Clickable::into_any builds one".to_owned())
+   })?;
+   Ok((new, element_size(ix, into_any, tooltip)?, tooltip))
+}
+
+/// [`element_placement`] on Windows arm64 2.0.102170, where the builder whose
+/// callers place the tooltip takes an `ElementId`. The one naming the id itself
+/// has a single caller, which places none, but builds the same element: the
+/// inner `Div` sits at the same offset, and the same byte is left unset.
+fn sibling_placement(ix: &Index<'_>, into_any: &Func<'_>) -> Found<(usize, usize, usize)> {
+   let builders = builders(ix, into_any, inner_block, true)?;
+   let (placed, tooltip) = builders
+      .iter()
+      .find_map(|new| Some((new, placed_byte(ix, new)?)))
+      .ok_or("no Clickable builder's callers place the tooltip before moving the value")?;
+   let named = builders
+      .iter()
+      .filter(|new| {
+         inner_block(ix, new) == inner_block(ix, placed)
+            && unset_bytes(ix, new, true).contains(&tooltip)
+            && id_arg(ix, new) == Ok(IdArg::Str)
+      })
+      .map(|new| new.start)
+      .collect::<Vec<_>>();
+   let new = crate::only(named, "Clickable builder naming its id")?;
+   Ok((new, element_size(ix, into_any, tooltip)?, tooltip))
+}
+
+/// The one byte past the inner `Div` that `new` leaves `0xFF` and its callers
+/// set to a constant in their frame, before they branch or call anything else.
+fn placed_byte(ix: &Index<'_>, new: &Func<'_>) -> Option<usize> {
+   let (inner, size) = inner_block(ix, new)?;
+   let mut unset = unset_bytes(ix, new, true);
+   unset.retain(|&byte| byte >= inner + size);
+   let mut placed = Vec::new();
+   for caller in new.callers().iter() {
+      let mut built = None;
+      flow::walk(ix.isa, &caller.steps(), |_, step, regs| {
+         if flow::calls(step) {
+            built = match (step.op, regs[usize::from(ix.isa.sret())]) {
+               (Op::Call(callee), Val::Stack(at)) if callee == new.start => Some(at),
+               _ => None,
+            };
+         } else if matches!(step.op, Op::Branch(_) | Op::Jump(_) | Op::Ret) {
+            built = None;
+         }
+         if let (
+            Some(built),
+            Op::Store {
+               value,
+               base,
+               offset,
+               size: 1,
+            },
+         ) = (built, step.op)
+            && let Val::Stack(at) = regs[usize::from(base)]
+            && (ix.isa.is_zero(value) || imm_of(value, regs).is_some())
+         {
+            placed.extend(
+               usize::try_from(at + offset - built)
+                  .ok()
+                  .filter(|field| unset.contains(field)),
+            );
+         }
+      });
+   }
+   placed.sort_unstable();
+   placed.dedup();
+   crate::only(placed, "tooltip placement").ok()
+}
+
+/// The functions `into_any`'s callers call that build an inner `Div`, the one
+/// called by the most first.
+fn builders<'ix>(
+   ix: &'ix Index<'_>,
+   into_any: &Func<'_>,
+   inner: fn(&Index<'_>, &Func<'_>) -> Option<(usize, usize)>,
+   simd: bool,
+) -> Found<Vec<Func<'ix>>> {
    let div = gpui_layout::gpui_layouts(ix, &gpui::gpui(ix)?)?.div.size;
    let mut built = BTreeMap::<usize, usize>::new();
    for caller in into_any.callers() {
@@ -263,22 +360,11 @@ fn element_placement(
       })
       .collect::<Vec<_>>();
    candidates.sort_by_key(|&(_, count)| std::cmp::Reverse(count));
-   let mut first = None;
-   let mut found = None;
-   for (new, _) in &candidates {
-      match tooltip_of(ix, new, simd).and_then(|tooltip| Ok((tooltip, id_arg(ix, new)?))) {
-         Ok((tooltip, _)) => {
-            found = Some((new.start, tooltip));
-            break;
-         },
-         Err(err) => {
-            first.get_or_insert(err);
-         },
-      }
-   }
-   let (new, tooltip) = found.ok_or_else(|| {
-      first.unwrap_or_else(|| "no caller of Clickable::into_any builds one".to_owned())
-   })?;
+   Ok(candidates.into_iter().map(|(func, _)| func).collect())
+}
+
+/// The bytes `into_any` moves the value in, which `tooltip` has to be one of.
+fn element_size(ix: &Index<'_>, into_any: &Func<'_>, tooltip: usize) -> Found<usize> {
    let length = ix.isa.arg(2).ok_or("no third argument register")?;
    let copied = |steps: &[Step]| {
       steps.iter().enumerate().find_map(|(at, step)| {
@@ -303,7 +389,7 @@ fn element_placement(
          "the tooltip placement +{tooltip:#x} sits past the {size:#x}-byte Clickable"
       ));
    }
-   Ok((new, size, tooltip))
+   Ok(size)
 }
 
 /// The byte `new` leaves `0xFF` that its callers set right after copying the
