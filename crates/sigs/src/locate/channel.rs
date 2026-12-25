@@ -313,14 +313,17 @@ pub struct PublishedColumn {
 ///
 /// Both the column and a padded variant subtract the rail from a width read.
 /// Only the column itself has callers adding the rail back. The reader may
-/// inline a state copy on Intel Macs.
+/// inline a state copy on Intel Macs. From 2.0.102170 on the column inlines
+/// the reader there and on Windows arm64, copying the state before its read.
 pub fn published_column(ix: &Index<'_>, sidebar: &ChannelSidebar) -> Found<PublishedColumn> {
    let mut found = None;
    for func in ix.func(sidebar.rail)?.flat_callers() {
-      if func.size() > SMALL || func.start == sidebar.column {
+      if func.size() > SMALL * 2 || func.start == sidebar.column {
          continue;
       }
-      let [(_, read), (_, rail)] = flat_calls(&func)[..] else { continue };
+      let ([(_, read), (_, rail)] | [_, (_, read), (_, rail)]) = flat_calls(&func)[..] else {
+         continue;
+      };
       if rail != sidebar.rail || [sidebar.width, rail].contains(&read) || ix.func(read).is_err() {
          continue;
       }
@@ -1596,21 +1599,22 @@ fn item_field(ix: &Index<'_>, func: &Func<'_>) -> Option<usize> {
 #[test]
 fn only_the_published_column_has_a_caller_adding_the_rail_back() {
    use crate::index::test_image::{BASE, macho};
+   const NOP: u32 = 0xD503_201F;
 
-   let find = |second_edge: u32| {
-      // Two column functions make identical calls. Only one is used to
+   let find = |copy: u32, second_edge: u32| {
+      // Two column functions read the width and the rail. Only one is used to
       // compute the right edge unless the second caller also reads the rail.
       const RET: u32 = 0xD65F_03C0;
       let code = [
          0x9100_03FD, RET, // rail
          0x9100_03FD, RET, // reader
-         0x97FF_FFFE, 0x97FF_FFFB, RET, // reader, rail
-         0x97FF_FFFB, 0x97FF_FFF8, RET, // reader, rail
-         0x97FF_FFF6, 0x97FF_FFF9, RET, // rail, column
+         copy, 0x97FF_FFFD, 0x97FF_FFFA, RET, // optional copy, reader, rail
+         0x97FF_FFFA, 0x97FF_FFF7, RET, // reader, rail
+         0x97FF_FFF5, 0x97FF_FFF8, RET, // rail, column
          second_edge, 0x97FF_FFF9, RET, // optional rail, padded column
       ];
       let bytes = code.into_iter().flat_map(u32::to_le_bytes).collect();
-      let image = macho(bytes, &[1, 8, 8, 12, 12, 12]);
+      let image = macho(bytes, &[1, 8, 8, 16, 12, 12]);
       let ix = Index::new(&image, Isa::Aarch64);
       let sidebar = ChannelSidebar {
          rail:         BASE,
@@ -1627,8 +1631,10 @@ fn only_the_published_column_has_a_caller_adding_the_rail_back() {
       };
       published_column(&ix, &sidebar)
    };
-   let column = find(0xD503_201F).unwrap(); // nop
-   assert_eq!(column.func, BASE + 16);
-   assert_eq!(column.edges, [BASE + 44]);
-   assert!(find(0x97FF_FFF3).is_err()); // bl rail
+   for copy in [NOP, 0x97FF_FFFE] { // bl reader
+      let column = find(copy, NOP).unwrap();
+      assert_eq!(column.func, BASE + 16);
+      assert_eq!(column.edges, [BASE + 48]);
+      assert!(find(copy, 0x97FF_FFF2).is_err()); // bl rail
+   }
 }
