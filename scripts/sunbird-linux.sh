@@ -26,7 +26,8 @@ home=$data/sunbird
 terminal_entry=$HOME/.local/bin/sunbird
 # Discord rewrites this entry on every start while it has X-Discord-AppImage.
 # Hidden: desktops match Discord's window to it by name, so it gives the
-# taskbar Discord's icon while the menu lists Sunbird's own entry.
+# taskbar Discord's icon, where one is installed, while the menu lists
+# Sunbird's own entry.
 entry=$data/applications/com.discord.libdiscord.desktop
 menu_entry=$data/applications/sunbird.desktop
 gate_entry=$data/applications/sunbird-gate-only.desktop
@@ -552,24 +553,30 @@ Terminal=false
 Categories=Network;InstantMessaging;
 MimeType=x-scheme-handler/discord;
 EOF
-# Whether an icon named $1 resolves under every theme: in hicolor, which all
-# themes inherit, or in pixmaps, on any folder of the icon search path.
+# The desktop's icon theme, which KDE keeps here too for GTK apps.
+theme=$(gsettings get org.gnome.desktop.interface icon-theme 2>/dev/null | tr -d "'")
+# Whether an icon named $1 resolves: in the desktop's theme, in hicolor, which
+# all themes inherit, or in pixmaps, on any folder of the icon search path.
 has_icon() (
    IFS=:
    for share in "$data" ${XDG_DATA_DIRS:-/usr/local/share:/usr/share}; do
-      for found in "$share"/icons/hicolor/*/apps/"$1".* "$share"/pixmaps/"$1".*; do
+      for found in "$share"/icons/hicolor/*/apps/"$1".* "$share"/pixmaps/"$1".* \
+         "$share/icons/${theme:-hicolor}"/*/*/"$1".*; do
          [ -e "$found" ] && return 0
       done
    done
-   for found in "$HOME"/.icons/hicolor/*/apps/"$1".*; do
+   for found in "$HOME"/.icons/hicolor/*/apps/"$1".* "$HOME/.icons/${theme:-hicolor}"/*/*/"$1".*; do
       [ -e "$found" ] && return 0
    done
    return 1
 )
 # Discord's packages carry no icon, so outside an AppImage, which installs
-# com.discord.libdiscord, the theme's discord icon stands in.
-discord_icon=discord
-has_icon com.discord.libdiscord && discord_icon=com.discord.libdiscord
+# com.discord.libdiscord, the theme's discord icon stands in. Adwaita and
+# Breeze have none, and a name nothing resolves shows a blank or generic icon.
+discord_icon=tools.sunbird.Sunbird
+for name in discord com.discord.libdiscord; do
+   if has_icon "$name"; then discord_icon=$name; fi
+done
 cat >"$entry" <<EOF
 [Desktop Entry]
 Type=Application
