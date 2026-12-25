@@ -15,8 +15,9 @@ use crate::{
    },
 };
 
-/// How many instructions open a READY caller before what tells it apart.
-const HEAD: usize = 48;
+/// How many instructions open a READY caller before what tells it apart. The
+/// poll stores the text in its 55th on Windows arm64 2.0.102170.
+const HEAD: usize = 64;
 
 /// `serde_json::from_slice::<Ready>`, `fn(out, &mut SliceRead)`, the first
 /// call of the `READY` handler `ready`.
@@ -300,6 +301,7 @@ mod tests {
       call(code, 1);
       code.extend([0x48, 0x81, 0xFA, 1, 0, 0x20, 0]); // cmp rdx, 2 MiB + 1
       call(code, second);
+      code.extend([0x90; 45]); // the reader's other fields
       code.extend([0x48, 0x89, 0x03, 0x48, 0x89, 0x53, 8]); // [rbx] = rax, rdx
       call(code, parser);
       code.push(0xC3);
@@ -343,7 +345,7 @@ mod tests {
       wrong[28] = 0xC1; // r9 = rax instead of rdx
       assert!(locate(wrong, &starts).is_err());
       poll(&mut code, 1, 15);
-      starts.push(30);
+      starts.push(75);
       assert!(locate(code, &starts).is_err());
    }
 
