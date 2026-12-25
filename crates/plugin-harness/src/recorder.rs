@@ -105,6 +105,7 @@ struct State {
    query:    Option<[Delivery; 2]>,
    answer:   Option<Delivery>,
    fetch:    Option<Delivery>,
+   lookup:   Option<Delivery>,
    drawn:    Option<(u64, Arc<str>)>,
    trace:    Vec<String>,
    /// How many holds were handed out.
@@ -297,6 +298,7 @@ impl Recorder {
             query:    None,
             answer:   None,
             fetch:    None,
+            lookup:   None,
             drawn:    None,
             trace:    Vec::new(),
             holds:    0,
@@ -352,6 +354,11 @@ impl Recorder {
 
    pub fn before_answer(&self, deliver: Delivery) {
       self.with(|state| state.answer = Some(deliver));
+   }
+
+   /// Runs `deliver` before the next read of Discord's channels is answered.
+   pub fn on_lookup(&self, deliver: Delivery) {
+      self.with(|state| state.lookup = Some(deliver));
    }
 
    /// Runs `deliver` before the next web request is answered.
@@ -662,6 +669,11 @@ impl Platform for Recorder {
 
    fn query(&self, database: &Path, sql: &str, args: &[String]) -> Result<Rows, StoreError> {
       record(format!("query {sql}"));
+      if sql.contains("FROM channels")
+         && let Some(deliver) = self.with(|state| state.lookup.take())
+      {
+         deliver();
+      }
       let after = if sql.contains("FROM messages") {
          self
             .with(|state| state.query.take())

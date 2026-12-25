@@ -2981,6 +2981,24 @@ impl Setting<'_> {
       self.choose(Chosen::Switch(on));
    }
 
+   /// Flips its switch while the plugin next looks a channel up in Discord's
+   /// cache.
+   pub fn switch_on_lookup(&self, on: bool) {
+      let (name, key) = (self.app.session.name().to_owned(), self.key);
+      RECORDER.on_lookup(Box::new(move || {
+         phoenix_runtime::set_setting(&name, key, Chosen::Switch(on));
+      }));
+   }
+
+   /// Flips its switch during the plugin's next web request, before the
+   /// answer.
+   pub fn switch_on_fetch(&self, on: bool) {
+      let (name, key) = (self.app.session.name().to_owned(), self.key);
+      RECORDER.on_fetch(Box::new(move || {
+         phoenix_runtime::set_setting(&name, key, Chosen::Switch(on));
+      }));
+   }
+
    /// Presses a button setting.
    ///
    /// # Panics

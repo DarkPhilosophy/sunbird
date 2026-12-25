@@ -878,10 +878,12 @@ async fn open_settings() -> Result<(), UiError> {
    Ok(())
 }
 
+const TURNED_OFF: &str = "translating your messages was turned off, sent as typed";
+
 /// Lets your held-back message or edit go out as Discord built it, every
 /// field kept, with only its text in the outgoing language. A failed
-/// translation, or a channel outside the listed servers, lets it go as typed,
-/// so a message is never lost.
+/// translation, a channel outside the listed servers, or turning it off
+/// meanwhile lets it go as typed, so a message is never lost.
 async fn release_translated(token: u64, held: Held) {
    let translated = async {
       if !held.listed && !server_of(held.channel).await.is_some_and(listed_server) {
@@ -894,6 +896,11 @@ async fn release_translated(token: u64, held: Held) {
       let draft = Value::parse(&held.body)?;
       let typed = draft.get("content")?.text()?;
       let prefs = Prefs::load();
+      // It can be turned off while the text is held, up to its answer.
+      if !prefs.auto_out {
+         write(Level::Info, TURNED_OFF);
+         return None;
+      }
       let options = Options::load();
       match translate(
          typed.trim(),
@@ -905,6 +912,10 @@ async fn release_translated(token: u64, held: Held) {
       )
       .await
       {
+         _ if !Prefs::load().auto_out => {
+            write(Level::Info, TURNED_OFF);
+            None
+         },
          Ok(translation) if base_language(&translation.from) != base_language(&prefs.outgoing) => {
             write(
                Level::Info,

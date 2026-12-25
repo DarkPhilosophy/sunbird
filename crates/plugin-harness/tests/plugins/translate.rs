@@ -534,6 +534,30 @@ scenario!(sends_your_message_translated_in_a_listed_server, |app| {
    assert_eq!(posted.content(), "Salut");
 });
 
+scenario!(sends_a_held_message_as_typed_once_turned_off, |app| {
+   google(app, "Salut", "en");
+   app.setting("sentTarget").text("ro");
+   let server = app.server();
+   on_server(app, TRANSLATE_NEW, server);
+   let _ = server.channel().open();
+   let post = || {
+      let posted = app.post(Draft::new("hello")).expect("the message goes out");
+      posted.content().to_owned()
+   };
+
+   // While its server is looked up, before the service is asked.
+   app.setting("translateSent").switch(true);
+   app.setting("translateSent").switch_on_lookup(false);
+   assert_eq!(post(), "hello");
+   assert!(!asked_with(app, "query.text=hello"));
+
+   // While the service translates it.
+   app.setting("translateSent").switch(true);
+   app.setting("translateSent").switch_on_fetch(false);
+   assert_eq!(post(), "hello");
+   assert!(asked_with(app, "query.text=hello"));
+});
+
 scenario!(
    sends_your_message_as_typed_outside_the_listed_places,
    |app| {
