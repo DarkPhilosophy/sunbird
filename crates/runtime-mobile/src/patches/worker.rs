@@ -15,6 +15,12 @@ use phoenix_runtime::{
    MenuTarget,
    PageEvent,
    js::Engine,
+   markup::{
+      self,
+      Block,
+      LineKind,
+      Style,
+   },
    store,
 };
 use phoenix_ui_mobile::{
@@ -582,21 +588,49 @@ struct Author {
    id: Snowflake,
 }
 
-/// Whether cached `message` has no text and follows `previous` by the same
-/// author, which is when Phoenix's row for it shows no message id. A row count
-/// that disagrees with the cache then finds no message instead of a wrong one.
+/// Whether cached `message` is drawn without text and follows `previous` by the
+/// same author, which is when Phoenix's row for it shows no message id. A row
+/// count that disagrees with the cache then finds no message instead of a wrong
+/// one.
 fn grouped_without_text(message: &str, previous: &str) -> bool {
    #[derive(Deserialize)]
    struct Message {
       author:  Author,
       #[serde(default)]
       content: String,
+      #[serde(default)]
+      embeds:  Vec<Embed>,
+   }
+   #[derive(Deserialize)]
+   struct Embed {
+      r#type: Option<String>,
    }
    let parse = |json| serde_json::from_str::<Message>(json).ok();
    let (Some(message), Some(previous)) = (parse(message), parse(previous)) else {
       return false;
    };
-   message.content.is_empty() && String::from(message.author.id) == String::from(previous.author.id)
+   // Phoenix draws a picture or GIF in place of the link it is a preview of.
+   let drawn_as_picture = || {
+      matches!(
+         message.embeds.as_slice(),
+         [Embed { r#type: Some(kind) }] if matches!(kind.as_str(), "image" | "gifv")
+      ) && only_a_link(&message.content)
+   };
+   (message.content.is_empty() || drawn_as_picture())
+      && String::from(message.author.id) == String::from(previous.author.id)
+}
+
+/// Whether `content` is one link, bare or masked, and nothing else.
+fn only_a_link(content: &str) -> bool {
+   match markup::parse(content).blocks.as_slice() {
+      [Block::Line(line)] => {
+         line.kind == LineKind::Text
+            && !line.quote
+            && line.bullet == 0
+            && line.spans.iter().all(|span| span.style.has(Style::LINK))
+      },
+      _ => false,
+   }
 }
 
 /// Whom a DM channel is with.
@@ -804,5 +838,64 @@ impl Patches {
          .filter_map(|id| message_id(self.mirror.accessibility_id(*id)?))
          .max_by_key(|id| (id.len(), *id))
          .map(str::to_owned)
+   }
+}
+
+#[cfg(test)]
+mod tests {
+   use serde_json::json;
+
+   use super::grouped_without_text;
+
+   const LINK: &str = "https://example.com/a.png";
+
+   fn message(content: &str, embeds: &[&str]) -> String {
+      let embeds = embeds
+         .iter()
+         .map(|kind| json!({ "type": kind }))
+         .collect::<Vec<_>>();
+      json!({ "author": { "id": "7" }, "content": content, "embeds": embeds }).to_string()
+   }
+
+   fn grouped(content: &str, embeds: &[&str]) -> bool {
+      grouped_without_text(&message(content, embeds), &message("hola", &[]))
+   }
+
+   #[test]
+   fn a_link_drawn_as_its_picture_leaves_the_row_without_text() {
+      assert!(grouped("", &[]));
+      for link in [
+         LINK.to_owned(),
+         format!("[a.png]({LINK})"),
+         format!("[\u{2065}]({LINK})"),
+      ] {
+         assert!(grouped(&link, &["image"]), "{link}");
+         assert!(grouped(&link, &["gifv"]), "{link}");
+         assert!(!grouped(&link, &[]), "{link} has no preview yet");
+         assert!(!grouped(&link, &["video"]), "a player keeps {link} over it");
+         assert!(!grouped(&link, &["image", "image"]), "{link}");
+      }
+   }
+
+   #[test]
+   fn text_beside_a_link_stays_on_the_row() {
+      for text in [
+         "hola".to_owned(),
+         format!("hola {LINK}"),
+         format!(" {LINK}"),
+         format!("{LINK} {LINK}"),
+         format!("> {LINK}"),
+         format!("- {LINK}"),
+         format!("{LINK}\nhola"),
+      ] {
+         assert!(!grouped(&text, &["image"]), "{text}");
+      }
+   }
+
+   #[test]
+   fn a_message_after_another_author_has_a_header() {
+      let other = json!({ "author": { "id": "8" }, "content": "hola" }).to_string();
+      assert!(!grouped_without_text(&message("", &[]), &other));
+      assert!(!grouped_without_text(&message(LINK, &["image"]), &other));
    }
 }
