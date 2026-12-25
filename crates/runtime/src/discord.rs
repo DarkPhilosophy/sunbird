@@ -290,6 +290,12 @@ const REQUEST_HOOK_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a response waits for its `onResponse` hooks before it goes on as it
 /// came.
 const RESPONSE_HOOK_TIMEOUT: Duration = Duration::from_secs(4);
+const STATUS_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// An invalid hook status leaves the previous status in place.
+pub(crate) fn hook_status(status: i32) -> Option<i32> {
+   (100..=599).contains(&status).then_some(status)
+}
 
 /// What [`observe_request`] makes of a request: the hooks' action, or one
 /// still to come when a hook returned a promise.
@@ -689,6 +695,23 @@ pub struct InFlight {
    spotify: SpotifyAnswer,
 }
 
+impl InFlight {
+   /// Whether [`run_response_hooks`] may change the response.
+   #[must_use]
+   pub fn answers(&self) -> bool {
+      !self.hooks.is_empty() || self.spotify != SpotifyAnswer::Untouched
+   }
+
+   /// Discord can retry after three seconds without a status. Include transit
+   /// and the time spent reading the body in the budget for changing it.
+   #[must_use]
+   pub fn status_deadline(&self) -> Option<ResponseDeadline> {
+      self
+         .answers()
+         .then(|| ResponseDeadline::after(STATUS_TIMEOUT.saturating_sub(self.at.elapsed())))
+   }
+}
+
 /// What Free Listen Along does to the answer of one of Discord's Spotify
 /// requests.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1073,7 +1096,8 @@ fn start_response_hooks(in_flight: InFlight, status: i32, body: Vec<u8>, done: D
 /// body to deliver, the originals when they take longer than 4 seconds. Blocks.
 #[must_use]
 pub fn run_response_hooks(in_flight: InFlight, status: i32, body: Vec<u8>) -> (i32, Vec<u8>) {
-   let (response, start) = HookedResponse::within(RESPONSE_HOOK_TIMEOUT, in_flight, status, body);
+   let (response, start) =
+      HookedResponse::within(RESPONSE_HOOK_TIMEOUT, None, in_flight, status, body);
    start();
    response.wait()
 }
@@ -1083,16 +1107,37 @@ pub fn run_response_hooks(in_flight: InFlight, status: i32, body: Vec<u8>) -> (i
 /// for that very thread.
 #[must_use]
 pub fn hook_response(in_flight: InFlight, status: i32, body: Vec<u8>) -> HookedResponse {
-   let (response, start) = HookedResponse::within(RESPONSE_HOOK_TIMEOUT, in_flight, status, body);
+   let until = in_flight.at + STATUS_TIMEOUT;
+   let (response, start) =
+      HookedResponse::within(RESPONSE_HOOK_TIMEOUT, Some(until), in_flight, status, body);
    crate::wasm::session::response_job(start);
    response
+}
+
+/// Wakes a response's poller even if neither the body nor a hook makes progress.
+pub struct ResponseDeadline(oneshot::Receiver<()>);
+
+impl ResponseDeadline {
+   fn after(wait: Duration) -> Self {
+      let (over, deadline) = oneshot::channel();
+      // Without a thread to keep it, the deadline is now.
+      if !wait.is_zero() {
+         end_after(wait, move || drop(over));
+      }
+      Self(deadline)
+   }
+
+   /// Whether time remains, registering the caller to wake when it runs out.
+   pub fn pending(&mut self, cx: &mut Context<'_>) -> bool {
+      Pin::new(&mut self.0).poll(cx).is_pending()
+   }
 }
 
 /// A response waiting for its `onResponse` hooks.
 pub struct HookedResponse {
    hooked:   oneshot::Receiver<(i32, Vec<u8>)>,
    /// Canceled once the hooks took too long.
-   deadline: oneshot::Receiver<()>,
+   deadline: ResponseDeadline,
    /// What to deliver when the hooks were cut short.
    original: (i32, Vec<u8>),
    request:  String,
@@ -1103,6 +1148,7 @@ impl HookedResponse {
    /// hooks.
    fn within(
       wait: Duration,
+      status_until: Option<Instant>,
       in_flight: InFlight,
       status: i32,
       body: Vec<u8>,
@@ -1113,19 +1159,22 @@ impl HookedResponse {
          let _ = awaited.send(status);
       }
       let (sender, hooked) = oneshot::channel();
-      let (over, deadline) = oneshot::channel::<()>();
-      // Without a thread to keep it, the deadline is now.
-      end_after(wait, move || drop(over));
       let response = Self {
          hooked,
-         deadline,
+         deadline: ResponseDeadline::after(wait),
          original: (status, body.clone()),
          request: format!("{} {}", in_flight.method, in_flight.path),
       };
-      let done = Box::new(move |status, body| {
-         // A delayed poll can find both channels ready. Only accept an on-time answer.
-         if started.elapsed() < wait {
-            let _ = sender.send((status, body));
+      let done = Box::new(move |replacement, body| {
+         // A delayed poll can find both timers and the answer ready.
+         let now = Instant::now();
+         if now.duration_since(started) < wait {
+            let code = if status_until.is_some_and(|until| now >= until) {
+               status
+            } else {
+               replacement
+            };
+            let _ = sender.send((code, body));
          }
       });
       let start = move || start_response_hooks(in_flight, status, body, done);
@@ -1139,7 +1188,7 @@ impl HookedResponse {
       let mut cx = Context::from_waker(waker);
       match Pin::new(&mut self.hooked).poll(&mut cx) {
          Poll::Ready(Ok(hooked)) => return Some(hooked),
-         Poll::Pending if Pin::new(&mut self.deadline).poll(&mut cx).is_pending() => return None,
+         Poll::Pending if self.deadline.pending(&mut cx) => return None,
          Poll::Pending | Poll::Ready(Err(oneshot::Canceled)) => {},
       }
       log::warn!(
@@ -1522,7 +1571,7 @@ mod tests {
       let in_flight = watch_response("POST", "https://example.org/api/v9/test/ack").unwrap();
       let wait = Duration::from_millis(50);
       let handed_over = Instant::now();
-      let (response, start) = HookedResponse::within(wait, in_flight, 200, b"[]".to_vec());
+      let (response, start) = HookedResponse::within(wait, None, in_flight, 200, b"[]".to_vec());
       assert_eq!(status.try_recv(), Ok(200));
       assert_eq!(response.wait(), (200, b"[]".to_vec()));
       let took = handed_over.elapsed();
@@ -1531,11 +1580,32 @@ mod tests {
    }
 
    #[test]
+   fn hook_status_accepts_only_http_codes() {
+      for status in [0, 99, 600, 1000, i32::from(u16::MAX)] {
+         assert_eq!(hook_status(status), None);
+      }
+      for status in [100, 200, 599] {
+         assert_eq!(hook_status(status), Some(status));
+      }
+   }
+
+   #[test]
+   fn a_late_status_still_delivers_the_body() {
+      let _status = await_response("PUT", "/test/late-status");
+      let mut flight =
+         watch_response("PUT", "https://example.org/api/v9/test/late-status").unwrap();
+      flight.spotify = SpotifyAnswer::Empty;
+      flight.at -= STATUS_TIMEOUT;
+      let answer = hook_response(flight, 200, b"{}".to_vec()).wait();
+      assert_eq!(answer, (200, Vec::new()));
+   }
+
+   #[test]
    fn a_late_answer_is_discarded_before_the_first_poll() {
       let _status = await_response("GET", "/test/late");
       let in_flight = watch_response("GET", "https://example.org/api/v9/test/late").unwrap();
       let (mut response, start) =
-         HookedResponse::within(Duration::ZERO, in_flight, 200, Vec::new());
+         HookedResponse::within(Duration::ZERO, None, in_flight, 200, Vec::new());
       start();
       assert!(response.hooked.try_recv().is_err());
    }

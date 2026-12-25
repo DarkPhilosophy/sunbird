@@ -123,7 +123,7 @@ fn extract_hook_status(value: &Value<'_>) -> Option<i32> {
       .get::<_, Value<'_>>("status")
       .ok()?
       .as_int()?;
-   (100..=599).contains(&status).then_some(status)
+   discord::hook_status(status)
 }
 
 /// Extracts `{ response: { status?, body? } }` returned by `onRequest`, which

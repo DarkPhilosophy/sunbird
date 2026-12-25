@@ -2482,7 +2482,10 @@ pub fn intercept_response(
       };
       let changed = lock(&doc).changed;
       let (new_status, text, kept) = match replaced {
-         Some(replaced) => (i32::from(replaced.status), replaced.body, false),
+         Some(replaced) => {
+            let status = crate::discord::hook_status(i32::from(replaced.status));
+            (status.unwrap_or(draft.status), replaced.body, false)
+         },
          None if !changed => continue,
          None => {
             let Some(text) = written(&lock(&doc).parsed) else {

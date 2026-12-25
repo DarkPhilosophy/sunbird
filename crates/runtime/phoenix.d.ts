@@ -1472,8 +1472,10 @@ declare namespace Phoenix {
     /// Intercepts incoming Discord API responses matching `filter` (evaluated in Rust so
     /// non-matching replies never enter JS). May return `{ body }` or `{ status, body }` to
     /// change the status too (desktop only: mobile keeps the reply's status), synchronously or as
-    /// a Promise; runs off Phoenix's UI thread with a 4s fallback to the original reply. Like
-    /// `onRequest`, never sees replies that carry login tokens.
+    /// a Promise. On streaming desktop builds the status stays unchanged if the reply cannot
+    /// be held safely or the hook has not answered within 2s of sending the request. Body
+    /// hooks still have 4s after the body arrives. Like `onRequest`, runs off Phoenix's UI
+    /// thread and never sees replies that carry login tokens.
     onResponse(
       filter: RequestFilter,
       handler: (res: InterceptedResponse) => ResponseHookResult | Promise<ResponseHookResult>
