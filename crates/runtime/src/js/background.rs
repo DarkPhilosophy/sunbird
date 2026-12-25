@@ -78,7 +78,7 @@ impl Engine {
             },
             Settlement::Json(Ok(Some(json))) => ctx.json_parse(json).map(Ok),
             Settlement::Json(Ok(None)) => Ok(Ok(Value::new_null(ctx.clone()))),
-            Settlement::Fetch(Err(err)) => Ok(Err(err.to_string())),
+            Settlement::Fetch(Err(err)) => Ok(Err(err.reason())),
             Settlement::Unit(Ok(())) => Ok(Ok(Value::new_undefined(ctx.clone()))),
             Settlement::Discord(Err(err))
             | Settlement::Text(Err(err))

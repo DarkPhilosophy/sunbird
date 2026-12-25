@@ -2591,7 +2591,7 @@ impl Guest {
          Err(
             crate::fetch::FetchError::NotHttp { .. } | crate::fetch::FetchError::Redirected { .. },
          ) => Err(http::FetchError::BadUrl),
-         Err(err) => Err(http::FetchError::Network(err.to_string())),
+         Err(err) => Err(http::FetchError::Network(err.reason())),
       }
    }
 }
