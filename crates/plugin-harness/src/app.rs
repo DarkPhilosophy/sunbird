@@ -3005,6 +3005,12 @@ impl Setting<'_> {
       self.shown().title
    }
 
+   /// Whether its switch shows as on.
+   #[must_use]
+   pub fn is_on(&self) -> bool {
+      matches!(self.shown().control, phoenix_runtime::Control::Switch(true))
+   }
+
    #[must_use]
    pub fn description(&self) -> String {
       self.shown().description.unwrap_or_default()

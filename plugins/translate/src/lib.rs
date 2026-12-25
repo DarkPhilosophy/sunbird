@@ -327,12 +327,14 @@ const INCOMING_FROM: &str = "incomingFrom";
 const OUTGOING_FROM: &str = "outgoingFrom";
 /// The source language entry that lets the service detect it.
 const DETECT: &str = "auto";
-const AUTO_OUT: &str = "autoOutgoing";
-const EVERYWHERE: &str = "everywhereChosen";
 /// Whether incoming messages are translated in no chat, the picked ones
 /// included. [`EVERYWHERE`] goes over it.
 const NOWHERE: &str = "nowhereChosen";
 const IN_PLACE: &str = "inPlace";
+/// The settings that let text go to the service. The dialog changes them
+/// there, so it and the settings page never disagree on what is sent.
+const AUTO_OUT: &str = "translateSent";
+const EVERYWHERE: &str = "everywhere";
 
 /// UI tags.
 const BUTTON: u32 = 10;
@@ -405,9 +407,9 @@ impl Prefs {
                sent.to_owned()
             }
          }),
-         auto_out: stored_flag(AUTO_OUT).unwrap_or(options.translate_sent),
+         auto_out: options.translate_sent,
          in_place: stored_flag(IN_PLACE).unwrap_or(options.replace),
-         everywhere: stored_flag(EVERYWHERE).unwrap_or(options.everywhere),
+         everywhere: options.everywhere,
          incoming_from: stored_text(INCOMING_FROM).unwrap_or_else(|| DETECT.to_owned()),
          outgoing_from: stored_text(OUTGOING_FROM).unwrap_or_else(|| DETECT.to_owned()),
       }
@@ -423,6 +425,12 @@ fn store_text(key: &str, value: &str) {
 
 fn store_flag(key: &str, on: bool) {
    if storage::set(key, if on { "true" } else { "false" }).is_err() {
+      write(Level::Warn, &format!("saving {key} failed"));
+   }
+}
+
+fn keep_switch(key: &str, on: bool) {
+   if !settings::set(key, &settings::Value::Switch(on)) {
       write(Level::Warn, &format!("saving {key} failed"));
    }
 }
@@ -1077,6 +1085,15 @@ fn adopt_stored(key: &str) {
    storage::delete(key);
 }
 
+/// Moves a switch an earlier build kept in storage as `old` into setting
+/// `key`.
+fn adopt_switch(old: &str, key: &str) {
+   if let Some(on) = stored_flag(old) {
+      keep_switch(key, on);
+      storage::delete(old);
+   }
+}
+
 fn menu_row(tag: u32, target: MenuTarget, label: &str) -> Option<Action> {
    let action = MenuAction {
       row:         UiChoice {
@@ -1168,7 +1185,7 @@ fn picks_nothing() -> bool {
 /// are looked at too.
 fn translates_somewhere() -> bool {
    let options = Options::load();
-   stored_flag(EVERYWHERE).unwrap_or(options.everywhere)
+   options.everywhere
       || !picks_nothing() && !(ids(&options.servers).is_empty() && ids(&options.channels).is_empty())
 }
 
@@ -2243,6 +2260,8 @@ impl Plugin for Translate {
    async fn init() -> Result<(), String> {
       adopt_stored(SERVERS);
       adopt_stored(CHANNELS);
+      adopt_switch("autoOutgoing", AUTO_OUT);
+      adopt_switch("everywhereChosen", EVERYWHERE);
       let all = Filter {
          channel: None,
          guild:   None,
@@ -2363,14 +2382,11 @@ impl Plugin for Translate {
    /// whichever changed one last wins.
    async fn setting_changed(key: OptionsKey, options: Options) {
       match key {
-         OptionsKey::Everywhere => {
-            store_flag(EVERYWHERE, options.everywhere);
-            store_flag(NOWHERE, false);
-         },
+         // Off is also what the dialog sets for no chat at all.
+         OptionsKey::Everywhere if options.everywhere => store_flag(NOWHERE, false),
          OptionsKey::Servers | OptionsKey::Channels => store_flag(NOWHERE, false),
          OptionsKey::Target => store_text(INCOMING, options.target.trim()),
          OptionsKey::SentTarget => store_text(OUTGOING, options.sent_target.trim()),
-         OptionsKey::TranslateSent => store_flag(AUTO_OUT, options.translate_sent),
          OptionsKey::Replace => store_flag(IN_PLACE, options.replace),
          OptionsKey::HoverButton => return show_button(options.hover_button),
          _ => {},
@@ -2579,10 +2595,10 @@ impl Plugin for Translate {
             look_again();
          },
          (PICK_OUT, Event::Input(code)) => store_text(OUTGOING, &code),
-         (TICK_AUTO_OUT, Event::Toggled(on)) => store_flag(AUTO_OUT, on),
+         (TICK_AUTO_OUT, Event::Toggled(on)) => keep_switch(AUTO_OUT, on),
          (TICK_IN_PLACE, Event::Toggled(on)) => store_flag(IN_PLACE, on),
          (PICK_SCOPE, Event::Input(scope)) => {
-            store_flag(EVERYWHERE, scope == EVERY_CHAT);
+            keep_switch(EVERYWHERE, scope == EVERY_CHAT);
             store_flag(NOWHERE, scope == NO_CHAT);
             PICKING.set(None);
             look_again();

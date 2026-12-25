@@ -1,4 +1,5 @@
 use phoenix_runtime::{
+   Chosen,
    Decoration,
    MountSlot,
 };
@@ -1192,6 +1193,36 @@ scenario!(the_dialog_has_your_messages_go_out_translated, |app| {
    let posted = app.post(Draft::new("buna")).expect("the message goes out");
    assert_eq!(posted.content(), "buna");
 });
+
+scenario!(the_settings_page_shows_what_the_dialog_switched, |app| {
+   let sent = app.setting("translateSent");
+   let everywhere = app.setting("everywhere");
+   open_dialog(app);
+
+   assert!(app.page().flip(AUTO_TRANSLATE));
+   app.page().choose("all");
+   assert!(sent.is_on() && everywhere.is_on());
+
+   open_dialog(app);
+   assert!(!app.page().flip(AUTO_TRANSLATE));
+   app.page().choose("none");
+   assert!(!sent.is_on() && !everywhere.is_on());
+});
+
+scenario!(
+   takes_the_switches_an_earlier_build_stored,
+   storage = Some(r#"{"autoOutgoing":true,"everywhereChosen":false}"#),
+   settings = &[("everywhere", Chosen::Switch(true))],
+   |app| {
+      assert!(app.setting("translateSent").is_on());
+      assert!(!app.setting("everywhere").is_on());
+
+      // Only once: what is switched since stays.
+      app.setting("translateSent").switch(false);
+      app.restart();
+      assert!(!app.setting("translateSent").is_on());
+   }
+);
 
 scenario!(the_dialog_translates_every_chat_and_picks_where_it_shows, |app| {
    google(app, "hello", "es");
