@@ -529,6 +529,7 @@ impl Cases {
 fn action_id(ix: &Index<'_>, func: usize, number: usize) -> Option<Vec<u8>> {
    const CASES: usize = 256;
    const LONGEST: u64 = 64;
+   const JUMPS: usize = 2;
    let func = ix.function(func)?;
    let cases = Cases::of(ix, &func.steps())?;
    if number >= CASES {
@@ -543,14 +544,17 @@ fn action_id(ix: &Index<'_>, func: usize, number: usize) -> Option<Vec<u8>> {
       case = Some(target);
    }
    let mut block = crate::index::op::decode(ix.image, ix.isa, case?, func.end);
-   // macOS x86-64 2.0.101557 jumps from each case to a shared `pop rbp; ret`.
-   if let Some(jump) = block.iter().take(8).position(|step| matches!(step.op, Op::Jump(_)))
-      && !block[..jump].iter().any(|step| step.op == Op::Ret)
-      && let Op::Jump(tail) = block[jump].op
-      && (func.start..func.end).contains(&tail)
-   {
-      block.truncate(jump);
-      block.extend(crate::index::op::decode(ix.image, ix.isa, tail, func.end));
+   // macOS x86-64 2.0.101557 jumps from each case to a shared `pop rbp; ret`,
+   // and 2.0.102170 from some to a shared `mov edx, len` first.
+   for _ in 0..JUMPS {
+      if let Some(jump) = block.iter().take(8).position(|step| matches!(step.op, Op::Jump(_)))
+         && !block[..jump].iter().any(|step| step.op == Op::Ret)
+         && let Op::Jump(tail) = block[jump].op
+         && (func.start..func.end).contains(&tail)
+      {
+         block.truncate(jump);
+         block.extend(crate::index::op::decode(ix.image, ix.isa, tail, func.end));
+      }
    }
    let ret = block.iter().take(8).position(|step| step.op == Op::Ret)?;
    let regs = crate::locate::regs_of(ix, &block[..=ret]);
