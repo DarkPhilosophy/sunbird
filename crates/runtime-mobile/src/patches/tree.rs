@@ -769,6 +769,8 @@ fn input(page: u32, key: u32, text: &str, placeholder: &str, multiline: bool) ->
 
 #[cfg(test)]
 mod tests {
+   use phoenix_ui_mobile::get_prop;
+
    use super::*;
 
    fn entries() -> Vec<SelectEntry> {
@@ -792,6 +794,11 @@ mod tests {
       own.chain(draft.kids.iter().flat_map(texts)).collect()
    }
 
+   fn images(draft: &Draft) -> usize {
+      let own = usize::from(get_prop(&draft.props, Prop::URI).is_some());
+      own + draft.kids.iter().map(images).sum::<usize>()
+   }
+
    #[test]
    fn a_select_is_one_row_with_its_pick() {
       let group = select(1, 2, &entries(), Some("en"));
@@ -808,9 +815,22 @@ mod tests {
 
    #[test]
    fn an_empty_select_is_not_pressable() {
+      let full = select(1, 2, &entries(), None);
+      assert!(get_prop(&full.kids[0].props, Prop::ON).is_some());
+      assert!(get_prop(&full.kids[0].props, Prop::ROLE).is_some());
+      assert_eq!(images(&full), 1, "the chevron");
+
       let group = select(1, 2, &[], None);
       assert_eq!(texts(&group), ["Select"]);
-      assert!(group.kids[0].press.is_none());
+      let row = &group.kids[0];
+      assert!(row.press.is_none());
+      assert!(get_prop(&row.props, Prop::ON).is_none());
+      assert!(get_prop(&row.props, Prop::ROLE).is_none());
+      assert!(matches!(
+         get_prop(&row.props, Prop::ACCESSIBILITY_LABEL),
+         Some(Value::Str(label)) if label == "Select"
+      ));
+      assert_eq!(images(&group), 0, "no chevron");
    }
 
    #[test]
