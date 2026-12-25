@@ -2,14 +2,17 @@
 //! plugins' rows in the message long-press menu, buttons on media, and
 //! pickers.
 
-use std::sync::{
-   Arc,
-   Mutex,
-   Weak,
-   atomic::{
-      AtomicU64,
-      Ordering,
+use std::{
+   sync::{
+      Arc,
+      Mutex,
+      Weak,
+      atomic::{
+         AtomicU64,
+         Ordering,
+      },
    },
+   time::Instant,
 };
 
 use futures::channel::oneshot;
@@ -57,6 +60,7 @@ use crate::{
       },
       lock,
       session::{
+         CLICK_WAIT,
          Session,
          off_thread,
       },
@@ -607,6 +611,7 @@ pub fn clicked(message: &str, decorator: Option<u64>) -> bool {
    };
    let clicks = lock(&CLICKS).clone();
    let lease = lease_of(message);
+   let until = Instant::now() + CLICK_WAIT;
    let mut taken = false;
    for (_, session, tag) in clicks {
       if owner.as_ref().is_some_and(|owner| !owner.ptr_eq(&session)) {
@@ -616,7 +621,7 @@ pub fn clicked(message: &str, decorator: Option<u64>) -> bool {
          continue;
       };
       let root = lease.root();
-      let took = session.clicking(async |accessor, exports| {
+      let took = session.clicking(until, async |accessor, exports| {
          let Some(handler) = exports.click.as_ref() else {
             return Ok(false);
          };

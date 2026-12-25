@@ -212,24 +212,29 @@ mod tests {
          true,
       );
       CLICKS.store(true, Ordering::Release);
-      let mut tapped = |index| {
+      let mut tap = |index| {
          let payload = Value::Obj(vec![(Prop::INDEX.key(), Value::I32(index))]);
          let action = patches.filter(&encode_view_event(2, ROW_PRESS, &payload));
-         match (action, queued().pop()) {
+         (action, queued().pop())
+      };
+      let mut held = |index| {
+         match tap(index) {
             (Action::Drop, Some(Job::ViewEvent { place, .. })) => place,
-            (Action::Pass, None) => None,
-            _ => panic!("neither held for a plugin nor passed on"),
+            _ => panic!("not held for a plugin"),
          }
       };
 
-      assert_eq!(tapped(5), Some(Place::Message(MESSAGE.to_owned())));
+      assert_eq!(held(5), Some(Place::Message(MESSAGE.to_owned())));
       assert_eq!(
-         tapped(6),
+         held(6),
          Some(Place::MessageNear {
             anchor: MESSAGE.to_owned(),
             offset: 1,
          })
       );
-      assert_eq!(tapped(7), None, "a row that is no message");
+      assert!(
+         matches!(tap(7), (Action::Pass, None)),
+         "a row that is no message stays Discord's"
+      );
    }
 }

@@ -73,9 +73,9 @@ use crate::wasm::{
 /// plugin. Steps on the Fold ran 3 to 6 ms with storage writes and up to
 /// 50 ms in fakenitro's reload, and a skipped hook loses its rewrite.
 const LOCK_WAIT: Duration = Duration::from_millis(20);
-/// How long a click waits, which the user would have to repeat once skipped.
-/// Phones ask on a thread that draws nothing.
-const CLICK_WAIT: Duration = if cfg!(any(target_os = "android", target_os = "ios")) {
+/// How long a click waits for busy plugins in all, since the user has to repeat
+/// one that is skipped. Phones ask on a thread that draws nothing.
+pub(crate) const CLICK_WAIT: Duration = if cfg!(any(target_os = "android", target_os = "ios")) {
    Duration::from_secs(1)
 } else {
    LOCK_WAIT
@@ -190,12 +190,14 @@ impl Session {
       self.blocking_or_busy(true, hook, call).ok().flatten()
    }
 
-   /// [`Self::blocking`] for a click, which waits [`CLICK_WAIT`].
+   /// [`Self::blocking`] for a click, which waits for the store up to `until`.
    pub(crate) fn clicking<R>(
       self: &Arc<Self>,
+      until: Instant,
       call: impl AsyncFnOnce(&Accessor<Guest>, &Exports) -> wasmtime::Result<R>,
    ) -> Option<R> {
-      let live = self.hold(Some(CLICK_WAIT))?;
+      let wait = until.saturating_duration_since(Instant::now());
+      let live = self.hold(Some(wait))?;
       self.run_held(live, "message click", call)
    }
 
