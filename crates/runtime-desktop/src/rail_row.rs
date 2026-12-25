@@ -300,31 +300,31 @@ pub fn fit_button(name: &[u8], s: &Style) {
       }
       return;
    }
-   let sides = [s.at.margin[1], s.at.margin[3]];
-   let widened = sides.map(|field| s.read::<u64>(field).and_then(|own| widen(own, side)));
-   if let Some(cut) = px(s.at.size[0]).and_then(|width| cut(height(), width))
-      && let [Some(right), Some(left)] = widened
-   {
+   if let Some(cut) = px(s.at.size[0]).and_then(|width| cut(height(), width)) {
       s.length(s.at.size[0], gpui_px(cut));
-      s.length(sides[0], right);
-      s.length(sides[1], left);
+      // Margins too wide for the entry would shrink the button, and the marker
+      // goes by its width.
+      s.float(s.at.flex_shrink, 0.0);
+      for field in [s.at.margin[1], s.at.margin[3]] {
+         let own = s.read::<u64>(field).map_or(0.0, |own| margin(own, height()));
+         s.length(field, gpui_px(own + side));
+      }
    }
 }
 
-/// The margin `own`, which a theme may have set, and `side` pixels more. None
-/// for a share of the parent or `auto`, which no length in pixels adds to.
-fn widen(own: u64, side: f32) -> Option<u64> {
+/// The pixels of the margin `length`, which a theme may have set, on a button
+/// that fills an entry `entry` pixels wide.
+fn margin(length: u64, entry: f32) -> f32 {
    const REMS: u64 = 1;
    const SHARE: u64 = W_FULL & 0xFFFF_FFFF;
-   let value = f32::from_bits((own >> 32) as u32);
-   let own = match own & 0xFFFF_FFFF {
+   let value = f32::from_bits((length >> 32) as u32);
+   match length & 0xFFFF_FFFF {
       PIXELS => value,
       REMS => elements::at_zoom(value * 16.0),
-      SHARE | LENGTH_AUTO => return None,
-      // Unset.
+      SHARE => value * entry,
+      // Unset, or `auto`, which finds no room left in the entry.
       _ => 0.0,
-   };
-   Some(gpui_px(own + side))
+   }
 }
 
 /// How wide a button `width` wide gets in a row `row` high, when it is as wide
@@ -901,16 +901,16 @@ fn buttons_end_where_the_next_begin() {
 }
 
 #[test]
-fn a_cut_adds_to_the_margin_a_theme_set() {
+fn a_button_s_margin_is_read_in_every_unit() {
+   let close = |length, px: f32| (margin(length, 72.0) - px).abs() < 0.001;
    // As Discord leaves it: `Option<Length>`'s `None`, its value left over.
-   assert_eq!(widen(0xFFFF_FFFE, 12.0), Some(gpui_px(12.0)));
-   assert_eq!(widen(gpui_px(4.0) | 0xFFFF_FFFE, 12.0), Some(gpui_px(12.0)));
-   // `4dpx`, `4px`, and the pull of the first button after Home.
-   assert_eq!(widen(gpui_px(4.0), 12.0), Some(gpui_px(16.0)));
-   assert_eq!(widen(crate::gpui::zoomed(4.0), 12.0), Some(gpui_px(16.0)));
-   assert_eq!(widen(gpui_px(-12.0), 12.0), Some(gpui_px(0.0)));
-   assert_eq!(widen(W_FULL, 12.0), None);
-   assert_eq!(widen(LENGTH_AUTO, 12.0), None);
+   assert!(close(gpui_px(4.0) | 0xFFFF_FFFE, 0.0));
+   assert!(close(LENGTH_AUTO, 0.0));
+   // `4dpx`, `4px`, `25%`, and the pull of the first button after Home.
+   assert!(close(gpui_px(4.0), 4.0));
+   assert!(close(crate::gpui::zoomed(4.0), 4.0));
+   assert!(close(crate::gpui::fraction(0.25), 18.0));
+   assert!(close(gpui_px(-12.0), -12.0));
 }
 
 #[test]
