@@ -1,5 +1,5 @@
-//! How a new message marks its channel: as the last one there, and one of your
-//! own as read too.
+//! What the client keeps of a new message: the marks on its channel, as the last
+//! one there and one of your own as read too, and its row in the saved store.
 
 use std::fmt;
 
@@ -35,6 +35,81 @@ impl fmt::Display for Marks {
       let Self { last, id, read } = self;
       write!(f, "last {last:#x} (message id +{id:#x}), read {read:#x}")
    }
+}
+
+/// What makes the row the saved store holds of a message, for every way there:
+/// `f(message: &Message) -> Option<Vec<u8>>`. Its callers save nothing of a
+/// message it makes no row for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Row {
+   pub func: usize,
+   /// Where that `Message` holds its id.
+   pub id:   usize,
+   /// The first word of a `None`.
+   pub none: u64,
+   /// Whether where the row goes is the first argument, with the message the
+   /// second. In arm64 Android's code it is in `x8`, as in C.
+   pub to:   bool,
+}
+
+impl fmt::Display for Row {
+   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+      let Self { func, id, none, to } = self;
+      let by = if *to { "argument" } else { "slot" };
+      write!(f, "{func:#x} by {by} (message id +{id:#x}), none {none:#x}")
+   }
+}
+
+/// Locates [`Row`].
+///
+/// One of its callers hands on the message it was given itself.
+pub fn row(ix: &Index<'_>) -> Found<Row> {
+   let mut found = Vec::new();
+   // The crate's name before 2.0.101321.
+   for source in ["disk/src/kv.rs", "store/src/kv.rs"] {
+      for func in ix.source(source).iter() {
+         for caller in func.callers().iter() {
+            let steps = caller.steps();
+            found.extend(
+               (0..4)
+                  .filter_map(|index| ix.isa.arg(index))
+                  .filter_map(|given| row_from(ix, func.start, &steps, given)),
+            );
+         }
+      }
+   }
+   one("saved message's row", &found)
+}
+
+/// `func` as [`Row`] when `steps` call it for the message `given` holds as they
+/// start: they look at its answer right away, and of the message read only the
+/// id, which they name the row by.
+fn row_from(ix: &Index<'_>, func: usize, steps: &[Step], given: Reg) -> Option<Row> {
+   let mut at = 0;
+   let mut asked = None;
+   flow::follow(ix.isa, steps, given, |step, holds| {
+      let passes = |index| ix.isa.arg(index).is_some_and(holds);
+      if step.op == Op::Call(func) && (passes(0) || passes(1)) {
+         asked = Some((at, passes(1)));
+      }
+      at += 1;
+   });
+   let (asked, to) = asked?;
+   let none = steps[asked + 1..].iter().take(2).find_map(|step| {
+      match step.op {
+         Op::Cmp { value, .. } | Op::CmpMem { value, size: 8, .. } => Some(value),
+         _ => None,
+      }
+   })?;
+   let &[(.., id)] = fields(ix, steps, given).as_slice() else {
+      return None;
+   };
+   Some(Row {
+      func,
+      id: usize::try_from(id).ok()?,
+      none,
+      to,
+   })
 }
 
 /// Locates [`Marks`] among what `handler`, `MESSAGE_CREATE`'s, calls.
@@ -214,12 +289,17 @@ fn raised(steps: &[Step], store: &Step, base: Reg, tag: isize) -> bool {
 
 #[cfg(all(test, desktop_locators))]
 mod tests {
-   use super::raises;
+   use super::{
+      Row,
+      raises,
+      row_from,
+   };
    use crate::index::{
       Index,
       Isa,
       test_image::{
          BASE,
+         arm64,
          macho,
       },
    };
@@ -272,5 +352,62 @@ mod tests {
          0x48, 0x89, 0x4A, 0x28, // mov [rdx+28h], rcx
          0xC3,
       ]));
+   }
+
+   #[test]
+   fn a_row_is_known_by_what_its_caller_reads_of_the_message() {
+      const FOUND: Row = Row {
+         func: BASE + 36,
+         id:   0x1E8,
+         none: u64::MAX,
+         to:   true,
+      };
+      // The message is in x2 as the caller starts, or rdx.
+      let found = |place, hand, id| {
+         arm64(
+            &[
+               0xAA02_03F3, // mov x19, x2
+               place,
+               hand,
+               0x9400_0006, // bl, to the row
+               0xF940_07E8, // ldr x8, [sp, #8]
+               0xB100_051F, // cmn x8, #1
+               0x5400_0040, // b.eq, past the read
+               id,
+               0xD65F_03C0, // ret
+               0xD65F_03C0,
+            ],
+            |ix| row_from(ix, BASE + 36, &ix.func(BASE).unwrap().steps(), 2),
+         )
+      };
+      // add x0, sp, #8; mov x1, x2; ldr x2, [x19, #0x1e8]
+      assert_eq!(found(0x9100_23E0, 0xAA02_03E1, 0xF940_F662), Some(FOUND));
+      // add x8, sp, #8; mov x0, x2
+      assert_eq!(
+         found(0x9100_23E8, 0xAA02_03E0, 0xF940_F662),
+         Some(Row { to: false, ..FOUND })
+      );
+      // ldr x2, [x20, #0x1e8], which is something else's
+      assert_eq!(found(0x9100_23E0, 0xAA02_03E1, 0xF940_F682), None);
+
+      let code = [
+         0x49, 0x89, 0xD7, // mov r15, rdx
+         0x48, 0x8D, 0x7C, 0x24, 0x08, // lea rdi, [rsp+8]
+         0x48, 0x89, 0xD6, // mov rsi, rdx
+         0xE8, 16, 0, 0, 0, // call, to the row
+         0x48, 0x83, 0x7C, 0x24, 0x08, 0xFF, // cmp qword ptr [rsp+8], -1
+         0x74, 7, // je, past the read
+         0x49, 0x8B, 0x97, 0xE8, 0x01, 0, 0, // mov rdx, [r15+1E8h]
+         0xC3, 0xC3,
+      ];
+      let image = macho(code.to_vec(), &[1]);
+      let ix = Index::new(&image, Isa::X86_64 { win64: false });
+      assert_eq!(
+         row_from(&ix, BASE + 32, &ix.func(BASE).unwrap().steps(), 2),
+         Some(Row {
+            func: BASE + 32,
+            ..FOUND
+         })
+      );
    }
 }

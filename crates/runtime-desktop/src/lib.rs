@@ -619,6 +619,19 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
          Err(err) => log::warn!("channel marks: {err}, messages can't be previewed"),
       }
    });
+   feature("saved_messages", || {
+      match located::SAVED_ROW.get(&ix) {
+         Ok(found) => {
+            // SAFETY: as for the channel marks.
+            unsafe {
+               phoenix_runtime::marks::install_row(found, |target, detour| {
+                  hook::<usize>(&image, target, detour, "saved message hook failed")
+               });
+            }
+         },
+         Err(err) => log::warn!("saved messages: {err}, messages can't be previewed"),
+      }
+   });
    feature("user_settings", || user_settings::install(&ix));
    #[cfg(any(x86_desktop, target_os = "macos"))]
    feature("voice", || voice::install(&ix));

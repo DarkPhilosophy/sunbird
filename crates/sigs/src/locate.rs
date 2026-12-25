@@ -1339,6 +1339,28 @@ pub const LOCATORS: &[Locator] = &[
          marks::marks_of(ix).map(|found| found.to_string())
       },
    },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "saved message row",
+      families: DESKTOP,
+      run:      |ix| {
+         let found = marks::row(ix)?;
+         hookable(ix, found.func)?;
+         Ok(found.to_string())
+      },
+   },
+   Locator {
+      name:     "saved message row",
+      families: MOBILE,
+      run:      |ix| {
+         match (ix.isa, ix.image.format) {
+            (crate::index::Isa::Aarch64, phoenix_hook::image::Format::Elf) => {
+               marks::row(ix).map(|found| found.to_string())
+            },
+            _ => Ok("arm64 Android only".to_owned()),
+         }
+      },
+   },
    Locator {
       name:     "outgoing message",
       families: MOBILE,
