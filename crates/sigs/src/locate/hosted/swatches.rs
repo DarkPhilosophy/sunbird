@@ -184,9 +184,8 @@ fn hosted_new(ix: &Index<'_>, callees: &[usize], inner: usize, size: usize) -> F
          matches!(step.op, Op::Store { value, offset: 0, size: 1, .. }
             if imm_of(value, regs) == Some(2))
       });
-      let copies_inner = steps.windows(2).any(|pair| {
-         matches!(pair[0].op, Op::Imm { reg, value } if reg == len && value == inner as u64)
-            && flow::calls(&pair[1])
+      let copies_inner = steps.iter().zip(&regs).any(|(step, regs)| {
+         flow::calls(step) && regs[usize::from(len)] == Val::Imm(inner as u64)
       }) || moved_block(ix.isa, &framed_loads(ix.isa, steps.clone()))
          .is_some_and(|(_, size)| size == inner);
       if takes_id && tags_id && copies_inner {
