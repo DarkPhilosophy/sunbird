@@ -1069,8 +1069,8 @@ fn named<'a>(
 ///
 /// It is one of the functions that can panic in
 /// `nav/settings/user/host/load.rs`, reads the page byte early, and at least
-/// three page setters call it right after storing it, directly or through
-/// a shared helper on Windows x64 2.0.101989.
+/// three page setters call it right after storing it, directly or, from
+/// 2.0.101989, through a shared helper.
 ///
 /// Before 2.0.100825 the setters a sidebar row runs stored and called it
 /// unconditionally, so clicking the page already shown called it too.
@@ -1114,13 +1114,10 @@ pub fn settings_page_changed(ix: &Index<'_>, page_offset: usize) -> Found<usize>
 
 const PAGE_SETTERS: usize = 3;
 
-/// On Windows x64 2.0.101989 several paths call the same page writer just
-/// before the page-changed handler. The sidebar setter forwards its three
-/// arguments to the writer and then calls the handler with state and cx.
+/// From 2.0.101989 several paths call the same page writer just before the
+/// page-changed handler. The sidebar setter forwards its three arguments to
+/// the writer and then calls the handler with state and cx.
 fn split_page_setter(ix: &Index<'_>, handler: &Func<'_>, offset: isize) -> Option<usize> {
-   if !matches!(ix.isa, crate::index::Isa::X86_64 { win64: true }) {
-      return None;
-   }
    // The writer receives the page in the register the handler receives cx in.
    let (state, page, cx) = (ix.isa.arg(0)?, ix.isa.arg(1)?, ix.isa.arg(2)?);
    let callers = handler.callers();
@@ -1159,10 +1156,11 @@ fn split_page_setter(ix: &Index<'_>, handler: &Func<'_>, offset: isize) -> Optio
       let mut stored = false;
       flow::follow(ix.isa, &write.head(80), state, |step, holds| {
          match step.op {
+            // Linux widens the load to the page's whole dword.
             Op::Load {
                base,
                offset: at,
-               size: 1,
+               size: 1 | 4,
                ..
             } if at == offset && holds(base) => read = true,
             Op::Store {
@@ -1301,27 +1299,39 @@ fn split_setter_needs_the_page_field_context_and_shared_writer() {
       test_image::{BASE, macho},
    };
 
-   let find = |field, restore, third| {
+   let find = |win64, field, restore, third| {
       // Handler, select, then writer. The setter saves state and cx before
       // the writer and restores them as the handler's first two arguments.
-      let code = vec![
-         0xC3, 0xC3, 0x8A, 0x41, 8, 0x88, 0x51, field, 0xC3,
-         0x48, 0x89, 0xCF, 0x4C, 0x89, 0xC6, 0xE8, 0xEE, 0xFF, 0xFF, 0xFF,
-         0x48, 0x89, 0xF9, 0x48, 0x89, restore, 0xE8, 0xE1, 0xFF, 0xFF, 0xFF, 0xC3,
+      let mut code = if win64 {
+         vec![
+            0xC3, 0xC3, 0x8A, 0x41, 8, 0x88, 0x51, field, 0xC3,
+            0x48, 0x89, 0xCF, 0x4C, 0x89, 0xC6, 0xE8, 0xEE, 0xFF, 0xFF, 0xFF,
+            0x48, 0x89, 0xF9, 0x48, 0x89, restore, 0xE8, 0xE1, 0xFF, 0xFF, 0xFF, 0xC3,
+         ]
+      } else {
+         vec![
+            0xC3, 0xC3, 0x8B, 0x77, 8, 0x88, 0x57, field, 0xC3,
+            0x48, 0x89, 0xFB, 0x49, 0x89, 0xD6, 0xE8, 0xEE, 0xFF, 0xFF, 0xFF,
+            0x48, 0x89, 0xDF, 0x4C, 0x89, restore, 0xE8, 0xE1, 0xFF, 0xFF, 0xFF, 0xC3,
+         ]
+      };
+      code.extend([
          // Two other callers run the same writer and handler.
          0xE8, 0xDD, 0xFF, 0xFF, 0xFF, 0xE8, 0xD6, 0xFF, 0xFF, 0xFF, 0xC3,
          0xE8, third, 0xFF, 0xFF, 0xFF, 0xE8, 0xCB, 0xFF, 0xFF, 0xFF, 0xC3,
          // Row click compares the select result before running the setter.
          0xE8, 0xC6, 0xFF, 0xFF, 0xFF, 0x3C, 2, 0x75, 5, 0xE8, 0xC5, 0xFF, 0xFF, 0xFF, 0xC3,
-      ];
+      ]);
       let image = macho(code, &[1, 1, 1, 7, 23, 11, 11]);
-      let ix = Index::new(&image, Isa::X86_64 { win64: true });
+      let ix = Index::new(&image, Isa::X86_64 { win64 });
       settings_page_select(&ix, 8, BASE).map(|pages| (pages.setter, pages.select))
    };
-   assert_eq!(find(8, 0xF2, 0xD2), Ok((BASE + 9, BASE + 1)));
-   assert!(find(9, 0xF2, 0xD2).is_err());
-   assert!(find(8, 0xFA, 0xD2).is_err());
-   assert!(find(8, 0xF2, 0xD1).is_err());
+   for (win64, cx, other) in [(true, 0xF2, 0xFA), (false, 0xF6, 0xFE)] {
+      assert_eq!(find(win64, 8, cx, 0xD2), Ok((BASE + 9, BASE + 1)));
+      assert!(find(win64, 9, cx, 0xD2).is_err());
+      assert!(find(win64, 8, other, 0xD2).is_err());
+      assert!(find(win64, 8, cx, 0xD1).is_err());
+   }
 }
 
 /// The client's own message deletes, found from the `MESSAGE_DELETE` handler.
