@@ -680,7 +680,8 @@ impl Platform for Recorder {
 
    fn query(&self, database: &Path, sql: &str, args: &[String]) -> Result<Rows, StoreError> {
       record(format!("query {sql}"));
-      let after = if sql.contains("FROM messages") {
+      let messages = sql.contains("FROM messages");
+      let after = if messages {
          self
             .with(|state| state.query.take())
             .map(|[before, after]| {
@@ -694,6 +695,11 @@ impl Platform for Recorder {
       let result = self.with(|state| {
          if database.ends_with(format!("{ACCOUNT}/cache.sqlite")) {
             state.discord.save(database)?;
+            // This read sees the snapshot already on disk. Make the row
+            // available to the next reader before releasing the lock.
+            if messages && let Some((key, value)) = state.discord.late_message.take() {
+               state.discord.cached.insert(key, value);
+            }
          }
          phoenix_runtime::store::sqlite(database, sql, args)
       });
