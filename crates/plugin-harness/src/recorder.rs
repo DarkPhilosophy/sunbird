@@ -1367,14 +1367,18 @@ impl Platform for Recorder {
       })
    }
 
-   fn choose(
+   fn open_choice(
       &self,
       title: Option<&str>,
       message: Option<&str>,
       options: &[ChoiceSpec],
-   ) -> Result<Option<u32>, UiRefusal> {
+   ) -> Result<phoenix_runtime::OpenChoice, UiRefusal> {
       record(format!("choose {title:?} {message:?} {options:?}"));
-      Ok(self.with(|state| state.picks.pop_front()))
+      let pick = self.with(|state| state.picks.pop_front());
+      Ok(phoenix_runtime::OpenChoice {
+         wait:    Box::new(move || Ok(pick)),
+         dismiss: Box::new(|| {}),
+      })
    }
 
    fn page_control(&self, control: PageControl) -> Result<(), UiRefusal> {

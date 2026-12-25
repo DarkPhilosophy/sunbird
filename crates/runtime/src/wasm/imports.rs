@@ -2544,7 +2544,12 @@ impl<T: Send> stores::HostWithStore<T> for HasSelf<Guest> {
          return Some(drawn);
       }
       let files = crate::state()?.files_dir();
-      let message = off_thread(&owner(accessor), move || crate::store::message(&files, id))
+      let message = off_thread(&owner(accessor), move || {
+         crate::store::message(&files, id).or_else(|| {
+            let fetched = crate::platform()?.fetched_message(id)?;
+            serde_json::from_str(&fetched).ok()
+         })
+      })
          .await
          .flatten()?;
       let root = Lease::new(&Doc::shared(message), false).root();
@@ -3877,6 +3882,10 @@ impl ui::Host for Guest {
       self.clicked
    }
 
+   fn clicked_decoration(&mut self) -> Option<ui::ClickedPiece> {
+      self.clicked_piece
+   }
+
    fn add_message_click(&mut self, tag: u32) -> Result<Resource<Mounted>, ui::UiError> {
       let id = next_id();
       actions::add_click(id, self.session.clone(), tag)?;
@@ -4151,7 +4160,10 @@ impl ui::Host for Guest {
    }
 
    fn open_url(&mut self, url: String) -> Result<(), ui::UiError> {
-      if !self.plugin.permissions.link(&url) {
+      let permissions = &self.plugin.permissions;
+      let allowed = permissions.link(&url)
+         || (matches!(self.clicked, ui::ClickSpot::Decoration) && permissions.magnet(&url));
+      if !allowed {
          return Err(ui::UiError::Refused);
       }
       crate::platform()

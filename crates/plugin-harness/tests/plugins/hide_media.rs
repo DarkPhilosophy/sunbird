@@ -108,13 +108,16 @@ scenario!(
       for _ in 0..9 {
          assert!(app.edited().unwrap().files().is_empty());
       }
+      // The delayed cache flush check reads the keys again. On a busy
+      // builder it can run before the first draw, so include it every time.
+      app.wait_until("the cache recheck", |app| app.message_queries() - before >= 4);
       for id in [1, 2, 65] {
          assert_eq!(app.decorations(Decoration::MessageContent, id).len(), 1);
       }
       for id in 66..80 {
          assert!(app.decorations(Decoration::MessageContent, id).is_empty());
       }
-      assert_eq!(app.message_queries() - before, 3);
+      assert_eq!(app.message_queries() - before, 4);
    }
 );
 
@@ -344,15 +347,16 @@ scenario!(a_click_on_a_hidden_message_shows_its_media, |app| {
    let hidden = Message::new(900).in_channel(500).saying("look");
 
    if matches!(app.host(), Host::Android | Host::Ios) {
-      // Phones tell of a tap on the row, not of what in it was tapped.
       assert!(app.click(&hidden, HeldKeys::default()));
+      assert_eq!(app.edited().unwrap().files(), ["photo.png"]);
+      app.action_labeled("Hide media").press(&post());
+      assert!(app.edited().unwrap().files().is_empty());
    } else {
-      // Only its note shows the media: a click on the text is Discord's.
       assert!(!app.click(&hidden, HeldKeys::default()));
       assert!(app.edited().is_none());
-      let note = app.decorations(Decoration::MessageContent, 900);
-      assert!(app.click_on(&hidden, HeldKeys::default(), Some(note[0].decorator)));
    }
+   let note = app.decorations(Decoration::MessageContent, 900);
+   assert!(app.click_on(&hidden, HeldKeys::default(), Some(note[0].decorator)));
 
    let shown = app.edited().expect("the media comes back");
    assert_eq!(shown.files(), ["photo.png"]);
