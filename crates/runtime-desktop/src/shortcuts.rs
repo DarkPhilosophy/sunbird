@@ -1056,6 +1056,7 @@ pub mod linux {
          const GENERIC: u8 = 35;
          const XI_DEVICE_WORDS: u32 = 12;
          const LEFT: u32 = 1;
+         const NOTIFY_NORMAL: u8 = 0;
          const NOTIFY_POINTER: u8 = 5;
 
          // SAFETY: forwarded from the caller; each kind below reads only within
@@ -1066,6 +1067,8 @@ pub mod linux {
          // SAFETY: as above.
          let read_u32 = |at: usize| unsafe { event.add(at).cast::<u32>().read_unaligned() };
          let kind = read_u8(0) & 0x7F;
+         // Of an enter or leave event.
+         let mode = read_u8(if kind == GENERIC { 18 } else { 30 });
          let (ty, window, at, detail) = match kind {
             BUTTON_PRESS..=LEAVE => {
                let x = f32::from(read_u16(24).cast_signed());
@@ -1111,6 +1114,10 @@ pub mod linux {
                state.over = Some(window);
                state.moved(window, at);
             },
+            // While a button is held the window still gets the motion and the
+            // release from outside it, so a drag goes on. Another grab, as for
+            // moving the window, takes them away and has its own mode.
+            LEAVE if state.down && mode == NOTIFY_NORMAL => {},
             LEAVE if state.over == Some(window) => {
                state.over = None;
                state.down = false;
@@ -1124,8 +1131,64 @@ pub mod linux {
       }
    }
 
+   /// Both tests below write the one pointer state.
+   #[cfg(test)]
+   static POINTER: Mutex<()> = Mutex::new(());
+
+   #[test]
+   fn a_held_button_outlasts_leaving_an_x11_window() {
+      const LEFT_BUTTON: u8 = 1;
+      const NORMAL: u8 = 0;
+      const GRAB: u8 = 1;
+      const UNGRAB: u8 = 2;
+      let _one = POINTER.lock().unwrap_or_else(PoisonError::into_inner);
+      let core = |kind: u8, x: i16, mode: u8| {
+         let mut event = [0_u8; 32];
+         event[0] = kind;
+         event[1] = LEFT_BUTTON;
+         event[12..16].copy_from_slice(&7_u32.to_ne_bytes());
+         event[24..26].copy_from_slice(&x.to_ne_bytes());
+         event[30] = mode;
+         // SAFETY: a core event is 32 bytes.
+         unsafe { input::x11_event(event.as_ptr()) };
+         input::pointer_now().map(|([x, _], down)| (x, down))
+      };
+      let xi2 = |kind: u16, x: i16, mode: u8| {
+         let mut event = [0_u8; 84];
+         event[0] = 35;
+         event[4..8].copy_from_slice(&12_u32.to_ne_bytes());
+         event[8..10].copy_from_slice(&kind.to_ne_bytes());
+         if matches!(kind, 7 | 8) {
+            event[18] = mode;
+         } else {
+            event[16] = LEFT_BUTTON;
+         }
+         event[24..28].copy_from_slice(&7_u32.to_ne_bytes());
+         event[44..48].copy_from_slice(&(i32::from(x) << 16).to_ne_bytes());
+         // SAFETY: the buffer holds the 36-byte XCB header and up to 12 more words.
+         unsafe { input::x11_event(event.as_ptr()) };
+         input::pointer_now().map(|([x, _], down)| (x, down))
+      };
+      let send: [&dyn Fn(u8, i16, u8) -> Option<(f32, bool)>; 2] =
+         [&core, &|kind, x, mode| xi2(u16::from(kind), x, mode)];
+      for send in send {
+         assert_eq!(send(4, 10, NORMAL), Some((10.0, true)));
+         assert_eq!(send(8, 300, NORMAL), Some((10.0, true)));
+         assert_eq!(send(6, 500, NORMAL), Some((500.0, true)));
+         assert_eq!(send(5, 500, NORMAL), Some((500.0, false)));
+         // The X server sends this one after a release outside the window.
+         assert_eq!(send(8, 500, UNGRAB), None);
+
+         assert_eq!(send(4, 10, NORMAL), Some((10.0, true)));
+         assert_eq!(send(8, 10, GRAB), None);
+         assert_eq!(send(6, 20, NORMAL), Some((20.0, false)));
+         assert_eq!(send(8, 300, NORMAL), None);
+      }
+   }
+
    #[test]
    fn xi2_pointer_events_update_modifiers_only_with_a_complete_device_event() {
+      let _one = POINTER.lock().unwrap_or_else(PoisonError::into_inner);
       let mut event = [0_u8; 84];
       event[0] = 35;
       event[16..20].copy_from_slice(&1_u32.to_ne_bytes());
