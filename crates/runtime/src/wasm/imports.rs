@@ -842,8 +842,9 @@ impl rewrite::Host for Guest {
       json: String,
    ) -> Result<(), gateway::GatewayError> {
       let target = Destination {
-         front: target.front,
-         store: target.store,
+         front:  target.front,
+         store:  target.store,
+         behind: false,
       };
       if !target.active() {
          return Err(gateway::GatewayError::TooLate);
@@ -1358,12 +1359,17 @@ impl messages::Host for Guest {
       let Some(channel) = place.channel.map(|id| id.to_string()) else {
          return Ok(None);
       };
-      // A composer has no source gateway event to identify a store among several.
-      let Some(front) = crate::account::current_user() else {
+      let Some((front, platform)) = crate::account::current_user().zip(crate::platform()) else {
          return Ok(None);
       };
-      let target = Destination { front, store: None };
-      if !target.active() {
+      // A composer has no source event, so the account in front names the
+      // store.
+      let target = Destination {
+         front,
+         store: None,
+         behind: false,
+      };
+      if !target.active() || !platform.composes_as(front) {
          return Ok(None);
       }
       let guild = place.guild.map(|id| id.to_string());
@@ -1377,7 +1383,10 @@ impl messages::Host for Guest {
          return Ok(None);
       };
       Ok(Some(self.table.push(LocalMessage {
-         target,
+         target: Destination {
+            behind: true,
+            ..target
+         },
          channel,
          id,
       })?))
@@ -1711,6 +1720,10 @@ impl discord::Host for Guest {
          sound:  share.sound,
       })
    }
+
+   fn signed_in(&mut self) -> Vec<u64> {
+      crate::platform().map_or_default(crate::Platform::signed_in)
+   }
 }
 
 fn share_source(source: crate::ShareSource) -> discord::ShareSource {
@@ -1893,6 +1906,7 @@ pub(crate) fn owner<T>(accessor: &Accessor<T, HasSelf<Guest>>) -> Arc<Shared> {
 
 async fn api(
    plugin: &Arc<Shared>,
+   user: Option<u64>,
    method: &'static str,
    path: String,
    body: Option<String>,
@@ -1907,8 +1921,11 @@ async fn api(
          .then(|| ("Content-Type".to_owned(), "application/json".to_owned()))
          .into_iter()
          .collect();
-      platform
-         .discord(method, &path, headers, body.map_or_default(String::into_bytes))
+      let body = body.map_or_default(String::into_bytes);
+      match user {
+         Some(user) => platform.discord_as(user, method, &path, headers, body),
+         None => platform.discord(method, &path, headers, body),
+      }
          .map_err(|err| {
             match err {
                crate::discord::DiscordError::NoSession => discord::RequestError::NoSessionYet,
@@ -1946,7 +1963,15 @@ impl<T: Send> discord::HostWithStore<T> for HasSelf<Guest> {
       accessor: &Accessor<T, Self>,
       path: String,
    ) -> Result<discord::Response, discord::RequestError> {
-      api(&owner(accessor), "GET", path, None).await
+      api(&owner(accessor), None, "GET", path, None).await
+   }
+
+   async fn get_as(
+      accessor: &Accessor<T, Self>,
+      user: u64,
+      path: String,
+   ) -> Result<discord::Response, discord::RequestError> {
+      api(&owner(accessor), Some(user), "GET", path, None).await
    }
 
    async fn favorite_gifs(
@@ -2006,18 +2031,31 @@ async fn voice_action<T: Send>(
    .ok_or("no thread")?
 }
 
+const fn write_method(method: discord_write::WriteMethod) -> &'static str {
+   match method {
+      discord_write::WriteMethod::Post => "POST",
+      discord_write::WriteMethod::Put => "PUT",
+      discord_write::WriteMethod::Patch => "PATCH",
+      discord_write::WriteMethod::Delete => "DELETE",
+   }
+}
+
 impl<T: Send> discord_write::HostWithStore<T> for HasSelf<Guest> {
    async fn send(
       accessor: &Accessor<T, Self>,
       request: discord_write::Write,
    ) -> Result<discord::Response, discord::RequestError> {
-      let method = match request.method {
-         discord_write::WriteMethod::Post => "POST",
-         discord_write::WriteMethod::Put => "PUT",
-         discord_write::WriteMethod::Patch => "PATCH",
-         discord_write::WriteMethod::Delete => "DELETE",
-      };
-      api(&owner(accessor), method, request.path, request.body).await
+      let method = write_method(request.method);
+      api(&owner(accessor), None, method, request.path, request.body).await
+   }
+
+   async fn send_as(
+      accessor: &Accessor<T, Self>,
+      user: u64,
+      request: discord_write::Write,
+   ) -> Result<discord::Response, discord::RequestError> {
+      api(&owner(accessor), Some(user), write_method(request.method), request.path, request.body)
+         .await
    }
 
    #[expect(clippy::unused_async_trait_impl, reason = "the generated trait declares it async")]
@@ -2987,6 +3025,42 @@ impl Guest {
    }
 }
 
+pub struct VoiceStatus(u64);
+
+impl Drop for VoiceStatus {
+   fn drop(&mut self) {
+      if let Some(platform) = crate::platform() {
+         platform.show_voice_status(self.0, None);
+      }
+   }
+}
+
+impl ui::HostVoiceStatus for Guest {
+   fn update(&mut self, held: Resource<VoiceStatus>, text: Option<String>) {
+      if let Ok(VoiceStatus(id)) = self.table.get(&held)
+         && let Some(platform) = crate::platform()
+      {
+         let line = text
+            .as_deref()
+            .and_then(|text| text.lines().next())
+            .filter(|line| !line.is_empty())
+            .map(|line| {
+               let end = line
+                  .char_indices()
+                  .nth(64)
+                  .map_or(line.len(), |(i, _)| i);
+               &line[..end]
+            });
+         platform.show_voice_status(*id, line);
+      }
+   }
+
+   fn drop(&mut self, held: Resource<VoiceStatus>) -> wasmtime::Result<()> {
+      self.table.delete(held)?;
+      Ok(())
+   }
+}
+
 /// A wasm user panel, and the platform ids its buttons hold until it is drawn
 /// anew.
 pub struct UserPanel {
@@ -3713,6 +3787,17 @@ impl ui::Host for Guest {
          .table
          .push(Mounted::Button(id))
          .map_err(|_| ui::UiError::NotOnThisPlatform)
+   }
+
+   fn add_voice_status(&mut self) -> Result<Resource<VoiceStatus>, ui::UiError> {
+      crate::platform()
+         .ok_or(ui::UiError::NotOnThisPlatform)?
+         .voice_status()
+         .map_err(refusal)?;
+      self
+         .table
+         .push(VoiceStatus(next_id()))
+         .map_err(|_| ui::UiError::Failed)
    }
 
    fn add_user_panel(

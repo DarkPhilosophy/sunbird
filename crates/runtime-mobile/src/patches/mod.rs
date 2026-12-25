@@ -351,6 +351,13 @@ enum Handler {
       key:   u32,
       value: String,
    },
+   /// Tap on a select of a wasm page, which opens the sheet of its entries.
+   TreeSelect {
+      page:     u32,
+      key:      u32,
+      entries:  Vec<phoenix_runtime::SelectEntry>,
+      selected: Option<String>,
+   },
    /// Tap on an in-app notification banner card.
    BannerPress(u32),
    /// Tap on an in-app notification banner's dismiss button.
@@ -655,8 +662,22 @@ pub fn remove(id: ContributionId) {
 pub fn update(id: ContributionId, place: Option<Place>) {
    let mut state = patches();
    if let Some(place) = place {
-      if state.pending.insert((id, place.clone())) {
-         queue(Job::Evaluate(id, place));
+      // The message may be one whose row names it nowhere.
+      let near = state
+         .slots
+         .iter()
+         .filter(|slot| {
+            slot.kind == SlotKind::Target(Target::Content)
+               && matches!(slot.place, Place::MessageNear { .. })
+         })
+         .map(|slot| slot.place.clone())
+         .collect::<Vec<_>>();
+      for place in std::iter::once(place).chain(near) {
+         if state.pending.insert((id, place.clone())) {
+            queue(Job::Evaluate(id, place));
+         } else {
+            state.stale.insert((id, place));
+         }
       }
       return;
    }

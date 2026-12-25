@@ -628,6 +628,10 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("channels", || channels::install(&image, &ix));
    if let Some(header) = header {
       feature("headers", || headers::install(&image, header));
+      #[cfg(x86_desktop)]
+      feature("timeout_icon", || {
+         headers::install_timeout_icon(&image, &ix);
+      });
    } else {
       #[cfg(arm64_desktop)]
       feature("headers", || headers::arm64::install(&image, &ix));
@@ -741,9 +745,15 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
                // SAFETY: `found` is of this client, whose threads have not
                // started, and `hook` returns the trampoline.
                unsafe {
-                  phoenix_runtime::pending_delete::install(found, |target, detour| {
+                  phoenix_runtime::pending_delete::install(&found, |target, detour| {
                      hook::<usize>(&image, target, detour, "pending delete hook failed")
                   });
+                  #[cfg(all(windows, x86_desktop))]
+                  if let pending::Replay::Inline(sites) = &found.replay {
+                     phoenix_runtime::pending_delete::install_replay(sites, |site, detour| {
+                        hook_call::<usize>(&image, site, detour, "pending replay hook failed")
+                     });
+                  }
                }
             },
             Err(err) => {
@@ -1064,8 +1074,42 @@ impl Platform for Desktop {
       clients::only(user)
    }
 
+   fn account_store(&self, user: u64) -> Option<usize> {
+      clients::store_of(user)
+   }
+
+   #[cfg(any(x86_desktop, arm64_desktop))]
+   fn composes_as(&self, user: u64) -> bool {
+      clients::only(user) || clients::draws(composer::input::drawn_pane(), user)
+   }
+
    fn runs_account(&self, user: u64) -> bool {
       clients::runs(user)
+   }
+
+   fn signed_in(&self) -> Vec<u64> {
+      let Some(state) = phoenix_runtime::state() else {
+         return Vec::new();
+      };
+      let front = phoenix_runtime::account::current_user().filter(|&user| clients::runs(user));
+      let mut users = front.into_iter().collect::<Vec<_>>();
+      for user in phoenix_runtime::store::listed_accounts(&state.files_dir()) {
+         if !users.contains(&user) && clients::runs(user) {
+            users.push(user);
+         }
+      }
+      users
+   }
+
+   fn discord_as(
+      &self,
+      user: u64,
+      method: &str,
+      path: &str,
+      headers: Vec<(String, String)>,
+      body: Vec<u8>,
+   ) -> Result<Response, DiscordError> {
+      discord::send_as(user, method, path, headers, body)
    }
 
    fn mount_button(
@@ -1195,6 +1239,18 @@ impl Platform for Desktop {
 
    fn remove_shortcut(&self, id: u64) {
       shortcuts::release_wasm(id);
+   }
+
+   fn voice_status(&self) -> Result<(), UiRefusal> {
+      if elements::supports_voice_status() {
+         Ok(())
+      } else {
+         Err(UiRefusal::NotFoundInThisBuild)
+      }
+   }
+
+   fn show_voice_status(&self, id: u64, text: Option<&str>) {
+      elements::voice_status(id, text);
    }
 
    #[cfg(target_os = "windows")]
@@ -1752,6 +1808,7 @@ impl Platform for Desktop {
    }
 
    fn gateway(&self, store: *mut c_void) {
+      clients::note_store(store.addr());
       // SAFETY: every registry handler takes the store state first, and this
       // runs inside one.
       unsafe { staff::apply(store) };
@@ -2174,7 +2231,8 @@ impl Platform for Desktop {
    }
 
    fn supports_decoration(&self, decoration: Decoration) -> Result<(), UiRefusal> {
-      if decoration == Decoration::MessageEdits
+      if decoration == Decoration::TimeoutTooltip && !headers::has_timeout_icon()
+         || decoration == Decoration::MessageEdits
             && !(edits::installed() && accessories::tints_body())
          || decoration == Decoration::MessageToolbar
             && !context_menu::supports(MenuTarget::MessageToolbar)
@@ -2289,6 +2347,7 @@ fn redecorate(decoration: Decoration, id: Option<u64>) {
       Decoration::MessageContent
       | Decoration::MessageHeader
       | Decoration::MessageMark
+      | Decoration::TimeoutTooltip
       | Decoration::MessageContentMarkup
       | Decoration::MessageText
       | Decoration::MessageEdits

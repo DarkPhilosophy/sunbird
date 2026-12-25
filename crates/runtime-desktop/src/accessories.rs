@@ -128,6 +128,8 @@ pub struct RenderedAccessory {
    pub side:       Side,
    /// Whether it draws in the message's header, and as what.
    pub header:     Header,
+   /// The text of the timeout icon's tooltip.
+   pub timeout:    Option<String>,
    /// `text` as Discord markup with the names it shows, drawn in its place
    /// under a message.
    pub markup:     Option<Arc<crate::markup::Prepared>>,
@@ -169,6 +171,7 @@ impl RenderedAccessory {
          icons: rendered.icons().take(8).filter_map(icon_of).collect(),
          side,
          header: Header::No,
+         timeout: None,
          markup: None,
          edits: Vec::new(),
          row: None,
@@ -194,6 +197,13 @@ impl RenderedAccessory {
                      .filter_map(|p| p.color);
                   BodyColor::Mix(tint, [stops.next(), stops.next()])
                }),
+               ..Self::default()
+            }
+         },
+         Decoration::TimeoutTooltip => {
+            Self {
+               priority: rendered.priority,
+               timeout: Some(rendered.text()),
                ..Self::default()
             }
          },
@@ -340,9 +350,10 @@ pub fn active() -> bool {
 }
 
 /// The places wasm decorators draw on a message.
-const MESSAGE_PLACES: [Decoration; 9] = [
+const MESSAGE_PLACES: [Decoration; 10] = [
    Decoration::MessageContent,
    Decoration::MessageHeader,
+   Decoration::TimeoutTooltip,
    Decoration::MessageContentMarkup,
    Decoration::MessageText,
    Decoration::MessageMark,
@@ -640,6 +651,18 @@ pub fn cached_tint(message_id: u64) -> Option<u32> {
    CACHE.read().ok()?.get(message_id)?.shown().iter().rev().find_map(|item| item.tint)
 }
 
+/// What the timeout icon on `message_id` says, when a plugin answers for it.
+#[cfg(x86_desktop)]
+pub fn timeout_text(message_id: u64) -> Option<String> {
+   let cache = CACHE.read().ok()?;
+   cache
+      .get(message_id)?
+      .shown()
+      .iter()
+      .rev()
+      .find_map(|item| item.timeout.clone())
+}
+
 /// The earlier versions plugins keep of `message_id`, oldest first, for the
 /// body builder (called inside `MessageRow::render`).
 pub fn cached_edits(message_id: u64) -> Vec<String> {
@@ -799,6 +822,9 @@ impl RenderContext {
 std::thread_local! {
    /// The message the render on this thread is drawing, read by header hooks.
    static RENDERING: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+   /// The message of the row this thread rendered last.
+   #[cfg(x86_desktop)]
+   static RENDERED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// Whether chat rows are wrapped, which a press inside one needs to name its
@@ -811,6 +837,14 @@ pub fn wraps_chat_rows() -> bool {
 /// The message id currently being rendered on this thread.
 pub fn current_rendering_message_id() -> u64 {
    RENDERING.with(std::cell::Cell::get)
+}
+
+/// The message whose row was rendered last on this thread. GPUI lays a row out
+/// before it renders the next, so this is the message of a component that
+/// renders while its row is laid out.
+#[cfg(x86_desktop)]
+pub fn last_rendered_message_id() -> u64 {
+   RENDERED.with(std::cell::Cell::get)
 }
 
 /// Locates and hooks Discord's GPUI `MessageRow::render` from `DllMain`.
@@ -1058,6 +1092,8 @@ unsafe extern "C" fn render_row_detour(
       }
    }
    let prev = RENDERING.with(|slot| slot.replace(message_id));
+   #[cfg(x86_desktop)]
+   RENDERED.with(|slot| slot.set(message_id));
    // SAFETY: forwards all arguments verbatim to the original
    // `MessageRow::render`.
    let out = unsafe {

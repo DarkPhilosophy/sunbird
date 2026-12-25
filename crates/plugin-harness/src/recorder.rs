@@ -3,6 +3,7 @@
 
 use std::{
    collections::{
+      BTreeMap,
       BTreeSet,
       VecDeque,
    },
@@ -34,6 +35,7 @@ use phoenix_runtime::{
    ButtonSpec,
    ChoiceSpec,
    CommandRefusal,
+   Decoration,
    DmListLayoutSpec,
    Face,
    FilePick,
@@ -115,8 +117,8 @@ struct State {
    /// What the plugins registered and have not taken back.
    kept:     BTreeSet<String>,
    host:     Host,
-   /// Menu rows by the menu they sit in, with their labels.
-   actions:  Vec<(MenuTarget, String, u64)>,
+   /// Menu rows by the menu they sit in, with their labels and registered children.
+   actions:  Vec<(MenuTarget, String, Vec<String>, u64)>,
    /// Buttons on message media, with their labels.
    media:    Vec<(String, u64)>,
    /// The status each scripted Discord request gets, and the body when the
@@ -147,7 +149,8 @@ struct State {
    /// The parts of Discord the plugins keep hidden, by the host's id.
    hidden:   Vec<(u64, String)>,
    /// What sites other than Discord answer, by the start of the URL.
-   web:      Vec<(String, Response)>,
+   web:          Vec<(String, Response)>,
+   voice_status: BTreeMap<u64, String>,
    front:    u64,
    switch:   Option<u64>,
    parallel: bool,
@@ -329,7 +332,8 @@ impl Recorder {
             file:     None,
             tweaks:   Vec::new(),
             hidden:   Vec::new(),
-            web:      Vec::new(),
+            web:          Vec::new(),
+            voice_status: BTreeMap::new(),
             front:    ACCOUNT,
             switch:   None,
             parallel: false,
@@ -396,7 +400,7 @@ impl Recorder {
             .iter()
             .rev()
             .find(|(known, ..)| *known == menu)
-            .map(|(_, label, id)| (*id, label.clone()))
+            .map(|(_, label, _, id)| (*id, label.clone()))
       })
    }
 
@@ -407,8 +411,19 @@ impl Recorder {
             .actions
             .iter()
             .filter(|(known, ..)| *known == menu)
-            .map(|(_, label, id)| (*id, label.clone()))
+            .map(|(_, label, _, id)| (*id, label.clone()))
             .collect()
+      })
+   }
+
+   /// The submenu labels registered on action `id`.
+   pub fn action_children(&self, id: u64) -> Vec<String> {
+      self.with(|state| {
+         state
+            .actions
+            .iter()
+            .find(|(.., known)| *known == id)
+            .map_or_default(|(_, _, children, _)| children.clone())
       })
    }
 
@@ -449,6 +464,10 @@ impl Recorder {
       self.with(|state| state.page.clone())
    }
 
+   pub fn voice_status(&self) -> Option<String> {
+      self.with(|state| state.voice_status.values().next().cloned())
+   }
+
    pub fn panel(&self) -> Option<PanelSpec> {
       self.with(|state| state.panel.clone())
    }
@@ -471,6 +490,76 @@ impl Recorder {
          body,
       };
       self.with(|state| state.web.push((url.to_owned(), reply)));
+   }
+
+   /// Answers a request to Discord's API that goes out as `user`.
+   fn ask(
+      &self,
+      user: u64,
+      method: &str,
+      path: &str,
+      headers: Vec<(String, String)>,
+      body: Vec<u8>,
+   ) -> Result<Response, DiscordError> {
+      record(format!(
+         "discord {method} {path} {}",
+         String::from_utf8_lossy(&body)
+      ));
+      let request = Api::parse(method, path, &body).ok_or(DiscordError::Unsupported)?;
+      self.with(|state| {
+         state.raw.push(RawRequest {
+            method: method.to_owned(),
+            url: path.to_owned(),
+            headers,
+            body,
+            user: Some(user),
+         });
+      });
+      if let Some(deliver) = self.with(|state| state.answer.take()) {
+         deliver();
+      }
+      // A scripted reply wins, so a scenario can make even the requests the
+      // fake Discord answers itself fail.
+      let scripted = self.with(|state| {
+         state
+            .replies
+            .iter()
+            .rev()
+            .find(|reply| reply.request == request)
+            .map(|reply| (reply.status, reply.body.clone()))
+      });
+      // What the fake Discord answers itself.
+      let read = match request {
+         Api::FavoriteGifs => Some(self.with(|state| state.discord.favorites_reply())),
+         Api::ServerCounts => Some(self.with(|state| state.discord.counted_reply())),
+         Api::Sessions => Some(self.with(|state| state.discord.sessions_reply())),
+         _ => None,
+      };
+      let Some((status, body)) = scripted else {
+         if let Some(body) = read {
+            return Ok(Response {
+               status: 200,
+               headers: Vec::new(),
+               body,
+            });
+         }
+         self.with(|state| state.requests.push(request));
+         return Err(DiscordError::NoSession);
+      };
+
+      let answer = request.answer();
+      self.with(|state| state.requests.push(request));
+      Ok(Response {
+         status:  i32::from(status),
+         headers: Vec::new(),
+         // A body given wins; a plain 200 gets what the fake Discord or the
+         // request's own answer would hold; other statuses come bare.
+         body:    match (status, body) {
+            (_, Some(body)) => body,
+            (200, None) => read.unwrap_or(answer),
+            _ => Vec::new(),
+         },
+      })
    }
 
    pub fn switch_on_fetch(&self, user: u64) {
@@ -659,6 +748,7 @@ impl Platform for Recorder {
             url:     request.url.clone(),
             headers: request.headers.clone(),
             body:    request.body.clone().unwrap_or_default(),
+            user:    None,
          });
       });
       self.meanwhile();
@@ -749,64 +839,23 @@ impl Platform for Recorder {
       headers: Vec<(String, String)>,
       body: Vec<u8>,
    ) -> Result<Response, DiscordError> {
-      record(format!(
-         "discord {method} {path} {}",
-         String::from_utf8_lossy(&body)
-      ));
-      let request = Api::parse(method, path, &body).ok_or(DiscordError::Unsupported)?;
-      self.with(|state| {
-         state.raw.push(RawRequest {
-            method: method.to_owned(),
-            url: path.to_owned(),
-            headers,
-            body,
-         });
-      });
-      if let Some(deliver) = self.with(|state| state.answer.take()) {
-         deliver();
-      }
-      // A scripted reply wins, so a scenario can make even the requests the
-      // fake Discord answers itself fail.
-      let scripted = self.with(|state| {
-         state
-            .replies
-            .iter()
-            .rev()
-            .find(|reply| reply.request == request)
-            .map(|reply| (reply.status, reply.body.clone()))
-      });
-      // What the fake Discord answers itself.
-      let read = match request {
-         Api::FavoriteGifs => Some(self.with(|state| state.discord.favorites_reply())),
-         Api::ServerCounts => Some(self.with(|state| state.discord.counted_reply())),
-         Api::Sessions => Some(self.with(|state| state.discord.sessions_reply())),
-         _ => None,
-      };
-      let Some((status, body)) = scripted else {
-         if let Some(body) = read {
-            return Ok(Response {
-               status: 200,
-               headers: Vec::new(),
-               body,
-            });
-         }
-         self.with(|state| state.requests.push(request));
-         return Err(DiscordError::NoSession);
-      };
+      let front = self.with(|state| state.front);
+      self.ask(front, method, path, headers, body)
+   }
 
-      let answer = request.answer();
-      self.with(|state| state.requests.push(request));
-      Ok(Response {
-         status:  i32::from(status),
-         headers: Vec::new(),
-         // A body given wins; a plain 200 gets what the fake Discord or the
-         // request's own answer would hold; other statuses come bare.
-         body:    match (status, body) {
-            (_, Some(body)) => body,
-            (200, None) => read.unwrap_or(answer),
-            _ => Vec::new(),
-         },
-      })
+   fn discord_as(
+      &self,
+      user: u64,
+      method: &str,
+      path: &str,
+      headers: Vec<(String, String)>,
+      body: Vec<u8>,
+   ) -> Result<Response, DiscordError> {
+      // A phone runs the account in front alone.
+      if self.with(|state| !state.host.desktop() && state.front != user) {
+         return Err(DiscordError::NoSession);
+      }
+      self.ask(user, method, path, headers, body)
    }
 
    fn authorize(&self, _request: &Authorization) -> Result<String, DiscordError> {
@@ -963,9 +1012,16 @@ impl Platform for Recorder {
 
       self.keep(format!("action {}", action.id));
       self.with(|state| {
-         state
-            .actions
-            .push((action.target, action.row.label.clone(), action.id));
+         state.actions.push((
+            action.target,
+            action.row.label.clone(),
+            action
+               .children
+               .iter()
+               .map(|choice| choice.label.clone())
+               .collect(),
+            action.id,
+         ));
       });
       Ok(())
    }
@@ -1019,6 +1075,22 @@ impl Platform for Recorder {
    fn remove_shortcut(&self, id: u64) {
       record(format!("remove_shortcut {id:?}"));
       self.free(&format!("shortcut {id}"));
+   }
+
+   fn voice_status(&self) -> Result<(), UiRefusal> {
+      self.asked("voice_status".to_owned(), Host::desktop_ui)
+   }
+
+   fn show_voice_status(&self, id: u64, text: Option<&str>) {
+      record(format!("show_voice_status {id:?} {text:?}"));
+      self.set(format!("voice status {id}"), text.is_some());
+      self.with(|state| {
+         if let Some(text) = text {
+            state.voice_status.insert(id, text.to_owned());
+         } else {
+            state.voice_status.remove(&id);
+         }
+      });
    }
 
    fn show_user_panel(&self, id: u64, panel: Option<&PanelSpec>) {
@@ -1105,7 +1177,7 @@ impl Platform for Recorder {
    fn action_removed(&self, action: &WasmAction) {
       record(format!("action_removed {action:?}"));
       self.free(&format!("action {}", action.id));
-      self.with(|state| state.actions.retain(|(_, _, id)| *id != action.id));
+      self.with(|state| state.actions.retain(|(.., id)| *id != action.id));
    }
 
    fn gif_action_removed(&self, action: &WasmGifAction) {
@@ -1122,6 +1194,16 @@ impl Platform for Recorder {
    fn completions_removed(&self, id: u64) {
       record(format!("completions_removed {id:?}"));
       self.free(&format!("completions {id}"));
+   }
+
+   fn supports_decoration(&self, decoration: Decoration) -> Result<(), UiRefusal> {
+      self.with(|state| {
+         match (decoration, state.host) {
+            (Decoration::TimeoutTooltip, Host::Linux | Host::Windows) => Ok(()),
+            (Decoration::TimeoutTooltip, _) => Err(UiRefusal::NotOnThisPlatform),
+            _ => Ok(()),
+         }
+      })
    }
 
    fn decorator_removed(&self, decorator: &WasmDecorator) {

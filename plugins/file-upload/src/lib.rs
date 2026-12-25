@@ -43,7 +43,7 @@ use sunbird::plugin::{
    discord_write::{
       Write,
       WriteMethod,
-      send,
+      send_as,
    },
    entities::Message as ClickedMessage,
    host::{
@@ -499,19 +499,25 @@ async fn deliver(uploaded: &Uploaded, options: &Options, job: &Job) -> Option<St
 
 /// Sends `text` to the job's channel or types it there, else says why not.
 async fn post(text: &str, after: After, job: &Job) -> Result<(), String> {
-   // Either goes to the account in front, and an upload outlasts a switch.
-   if current_user() != Some(job.me) {
-      return Err("You switched accounts".to_owned());
-   }
+   // An upload outlasts a switch to another account.
+   let switched = || current_user() != Some(job.me);
    match after {
       After::Send => {
-         let answer = send(Write {
+         let answer = send_as(job.me, Write {
             method: WriteMethod::Post,
             path:   format!("/channels/{}/messages", job.channel),
             body:   Some(Message { content: text }.to_json()),
          })
          .await
-         .map_err(|_| "Discord didn't answer".to_owned())?;
+         .map_err(|_| {
+            // A phone sends as the account in front alone.
+            if switched() {
+               "You switched accounts"
+            } else {
+               "Discord didn't answer"
+            }
+            .to_owned()
+         })?;
          if (200..300).contains(&answer.status) {
             return Ok(());
          }
@@ -522,6 +528,7 @@ async fn post(text: &str, after: After, job: &Job) -> Result<(), String> {
          // Short, since a phone cuts a toast after two lines.
          Err(format!("Discord didn't take it ({why})"))
       },
+      After::Insert if switched() => Err("You switched accounts".to_owned()),
       After::Insert if current_place().channel == Some(job.channel) => {
          insert_composer(text).map_err(|_| "There is no message box to put it in".to_owned())
       },
