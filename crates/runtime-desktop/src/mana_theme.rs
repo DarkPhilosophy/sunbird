@@ -1467,7 +1467,6 @@ pub fn debug_tokens(requested: Option<&[String]>) -> DebugTokens {
 
 /// Draws every view again, the ones Discord keeps from their last layout too,
 /// which a redraw request leaves as they are.
-#[cfg(x86_desktop)]
 pub fn repaint() {
    STATE.lock().unwrap_or_else(PoisonError::into_inner).repaint = true;
    request_apply();
@@ -2225,6 +2224,14 @@ pub(crate) mod tests {
       patch_window_theme(&hooks, dark.as_mut_ptr());
       assert!(!crate::elements::flush(ThemeMode::Dark), "already in effect");
       assert!(repaints(), "a window's own mode");
+      assert!(!repaints(), "once");
+      crate::gpui_font::set("", "Menlo");
+      assert!(repaints(), "another code font");
+      assert!(!repaints(), "once");
+      crate::gpui_font::set("", "Menlo");
+      assert!(!repaints(), "the same fonts");
+      crate::gpui_font::clear();
+      assert!(repaints(), "Discord's fonts again");
       STATE.lock().unwrap_or_else(PoisonError::into_inner).base = None;
       set_css("");
       reset_for_test();

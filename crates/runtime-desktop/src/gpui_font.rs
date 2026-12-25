@@ -24,11 +24,20 @@ use std::{
 static FONTS: RwLock<(&'static str, &'static str)> = RwLock::new(("", ""));
 static THEME: RwLock<(&'static str, &'static str)> = RwLock::new(("", ""));
 
-/// Sets both families, `""` keeping Discord's.
+/// Sets both families, `""` keeping Discord's. A change draws everything
+/// again, as text on screen keeps the font it was laid out in.
 pub fn set(main: &str, mono: &str) {
-   let main = crate::gpui::intern_str(main.trim());
-   let mono = crate::gpui::intern_str(mono.trim());
-   *FONTS.write().unwrap_or_else(PoisonError::into_inner) = (main, mono);
+   let fonts = (
+      crate::gpui::intern_str(main.trim()),
+      crate::gpui::intern_str(mono.trim()),
+   );
+   let before = std::mem::replace(
+      &mut *FONTS.write().unwrap_or_else(PoisonError::into_inner),
+      fonts,
+   );
+   if before != fonts {
+      crate::mana_theme::repaint();
+   }
 }
 
 pub fn clear() {
