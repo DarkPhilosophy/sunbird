@@ -734,13 +734,24 @@ pub fn settings_sidebar_rows(ix: &Index<'_>, page_offset: usize) -> Found<Sideba
             Op::Load { reg, offset, size: 4, .. } if offset == page && Some(reg) == first
          )
       })
-      .filter_map(|(at, _)| {
-         steps.get(at + 1..at + gap)?.iter().find_map(|step| {
+      .filter_map(|(at, load)| {
+         let near = steps.get(at + 1..at + gap)?;
+         let (call, target) = near.iter().find_map(|step| {
             match step.op {
-               Op::Call(target) => Some((target, call_slot(ix, step), step.at)),
+               Op::Call(target) => Some((step, target)),
                _ => None,
             }
-         })
+         })?;
+         // Windows arm64 2.0.102170 also compares the page right before a call
+         // that takes something else.
+         let Op::Load { reg, .. } = load.op else {
+            return None;
+         };
+         let mut takes = false;
+         flow::follow(ix.isa, near, reg, |step, holds| {
+            takes |= step.at == call.at && first.is_some_and(holds);
+         });
+         takes.then(|| (target, call_slot(ix, call), call.at))
       })
       .collect::<Vec<_>>();
    // macOS x86-64 2.0.101557 also maps the page through a lookup table for
