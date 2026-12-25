@@ -392,7 +392,8 @@ pub fn gif_send(ix: &Index<'_>) -> Found<usize> {
 /// Discord keeps them for the session under the locale and media format
 /// alone, and the read writes `u64::MAX` to `out` when nothing is cached. The
 /// picker's constructor and `gif_shared` call it, the only client GIF op with
-/// two callers that writes that miss. Windows 2.0.101989 has a third caller.
+/// two callers that writes that miss. From 2.0.101989 the expression picker's
+/// GIF tab is a third caller.
 pub fn gif_front_page(ix: &Index<'_>) -> Found<usize> {
    let reads = ix
       .source("client/src/ops/gif_picker.rs")
@@ -402,13 +403,13 @@ pub fn gif_front_page(ix: &Index<'_>) -> Found<usize> {
       .filter(|func| func.callers().len() == 2)
       .map(|func| func.start)
       .collect::<Vec<_>>();
-   if !legacy.is_empty() || ix.isa != (crate::index::Isa::X86_64 { win64: true }) {
+   if !legacy.is_empty() {
       return crate::one("GIF front page cache read", &legacy);
    }
    let read = reads
       .filter(|func| func.callers().len() == 3)
       .one("GIF front page cache read")?;
-   if super::stack_arity(ix, &read).is_some() {
+   if !in_registers(ix, &read) {
       return Err("unexpected GIF front page cache arguments".into());
    }
    super::abi::Abi::sret(&[super::abi::Arg::Ptr, super::abi::Arg::Ptr]).check(
@@ -417,6 +418,18 @@ pub fn gif_front_page(ix: &Index<'_>) -> Found<usize> {
       read.start,
    )?;
    Ok(read.start)
+}
+
+/// Whether `func` takes every argument in a register. Linux and macOS put
+/// unwind cleanup after the last return, where the frame is already gone for
+/// the walk and a local reads as an argument.
+fn in_registers(ix: &Index<'_>, func: &Func<'_>) -> bool {
+   let end = func
+      .steps()
+      .iter()
+      .rfind(|step| step.op == Op::Ret)
+      .map_or(func.end, |step| step.at);
+   super::stack_arity_where(ix, func, |step| step.at < end).is_none()
 }
 
 fn writes_miss(ix: &Index<'_>, func: &Func<'_>) -> bool {
