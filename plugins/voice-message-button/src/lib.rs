@@ -2,6 +2,10 @@ use std::cell::RefCell;
 
 use exports::sunbird::plugin::ui_handler::Event;
 use sunbird::plugin::{
+   log::{
+      Level,
+      write,
+   },
    types::{
       Icon,
       Place,
@@ -12,9 +16,11 @@ use sunbird::plugin::{
       Component,
       Mounted,
       Node,
+      Visualizer,
       mount,
       record_voice_message,
       toast,
+      visualize_recorder,
    },
 };
 use sunbird_sdk::Slot;
@@ -30,16 +36,86 @@ const GLYPH: &str = concat!(
 
 thread_local! {
    static BUTTON: RefCell<Option<(Node, Mounted)>> = const { RefCell::new(None) };
+   static DRAWN: RefCell<Option<Mounted>> = const { RefCell::new(None) };
+}
+
+#[derive(Clone, Copy, sunbird_sdk::Choice)]
+enum Show {
+   #[choice(value = "spectrum", label = "Spectrum")]
+   Spectrum,
+   #[choice(value = "oscilloscope", label = "Oscilloscope")]
+   Oscilloscope,
+   #[choice(value = "both", label = "Both")]
+   Both,
+}
+
+#[derive(sunbird_sdk::Settings)]
+struct Options {
+   #[setting(
+      key = "show",
+      title = "Show",
+      description = "What the recorder draws of your voice, in place of Discord's bars",
+      default = Show::Spectrum
+   )]
+   show:                Show,
+   #[setting(
+      key = "customSpectrumColor",
+      title = "Custom spectrum color",
+      default = false
+   )]
+   custom_spectrum:     bool,
+   #[setting(
+      key = "spectrumColor",
+      title = "Spectrum color",
+      default = "#5865f2",
+      color
+   )]
+   spectrum_color:      String,
+   #[setting(
+      key = "customOscilloscopeColor",
+      title = "Custom oscilloscope color",
+      default = false
+   )]
+   custom_oscilloscope: bool,
+   #[setting(
+      key = "oscilloscopeColor",
+      title = "Oscilloscope color",
+      default = "#5865f2",
+      color
+   )]
+   oscilloscope_color:  String,
+}
+
+/// Has recordings drawn as `options` say. The button works without that.
+fn draw(options: &Options) {
+   let rgb = |custom: bool, color: &str| {
+      let digits = color.strip_prefix('#').filter(|_| custom)?;
+      u32::from_str_radix(digits, 16).ok()
+   };
+   let drawn = visualize_recorder(Visualizer {
+      oscilloscope:       !matches!(options.show, Show::Spectrum),
+      spectrograph:       !matches!(options.show, Show::Oscilloscope),
+      oscilloscope_color: rgb(options.custom_oscilloscope, &options.oscilloscope_color),
+      spectrograph_color: rgb(options.custom_spectrum, &options.spectrum_color),
+   });
+   match drawn {
+      Ok(drawn) => DRAWN.set(Some(drawn)),
+      Err(err) => write(
+         Level::Warn,
+         &format!("recordings keep Discord's bars: {}", err.name()),
+      ),
+   }
 }
 
 struct VoiceMessageButton;
 
 #[sunbird_sdk::plugin(
+   settings: Options,
    grants: [],
-   description: "Puts Record Voice Message in the chat bar on Windows and Linux, where Discord keeps it in the + menu",
-   version: "1.0.0",
+   description: "Puts Record Voice Message in the chat bar on Windows and Linux, where Discord keeps it in the + menu, and draws what you record as a spectrum, a wave or both",
+   version: "1.1.0",
    platform: ["windows-x86_64", "linux-x86_64"],
-   min_sunbird: "2026.12.23.2200",
+   min_sunbird: "2026.12.25.0313",
    author: "DarkPhilosophy",
 )]
 impl Plugin for VoiceMessageButton {
@@ -57,7 +133,12 @@ impl Plugin for VoiceMessageButton {
       let mounted = mount(Slot::ComposerActions.name(), &button)
          .map_err(|err| format!("no composer button: {}", err.name()))?;
       BUTTON.set(Some((button, mounted)));
+      draw(&Options::load());
       Ok(())
+   }
+
+   async fn setting_changed(_key: OptionsKey, options: Options) {
+      draw(&options);
    }
 
    async fn ui_event(_tag: u32, event: Event, place: Place) {
