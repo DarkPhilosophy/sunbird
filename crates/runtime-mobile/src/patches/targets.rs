@@ -25,6 +25,7 @@ use crate::patches::{
       MessagePart,
       message_part,
    },
+   events::row_place,
    menu::SheetBody,
    profile::profile_avatar,
    tabs,
@@ -113,7 +114,10 @@ impl Target {
       match self {
          Self::Header => aid == aids::SEARCH_ENTRY,
          Self::Composer => aid == aids::COMPOSER_EXPRESSIONS,
-         Self::Content => matches!(message_part(aid), Some((MessagePart::Content, _))),
+         // A message without text has no content node, so its row stands in.
+         Self::Content => {
+            matches!(message_part(aid), Some((MessagePart::Content, _))) || aid == aids::MESSAGE_ROW
+         },
          Self::Timestamp => matches!(message_part(aid), Some((MessagePart::Timestamp, _))),
          Self::Mark => {
             matches!(
@@ -148,6 +152,7 @@ impl Target {
                place:  Place::Screen,
             })
          },
+         Self::Content if aid == aids::MESSAGE_ROW => place_without_text(mirror, id),
          Self::Content => {
             Some(Placement {
                parent: id,
@@ -283,7 +288,7 @@ impl Target {
    /// Whether this target is a sheet, drawn anew each time it opens, about
    /// something that may have changed since it was last open.
    pub const fn reopens(self) -> bool {
-      matches!(self, Self::Action | Self::ActionTop | Self::Status)
+      self.menu() || matches!(self, Self::Action | Self::ActionTop | Self::Status)
    }
 
    /// The name in DM row `id` when it stretches across its row, as it does
@@ -729,7 +734,7 @@ impl Templates {
                })
                .collect()
          },
-         Target::Mark => marks(contributions, outcome),
+         Target::Mark => marks(contributions, place, outcome),
          Target::Action | Target::ChannelAction | Target::ChannelActionTop | Target::Status => {
             self.group(Self::action_rows(contributions, place, outcome))
          },
@@ -1098,6 +1103,55 @@ fn decoration(rendered: &Rendered, text: bool) -> Option<Draft> {
    Some(row)
 }
 
+/// Where the lines under a message's text go in message row `row` when the
+/// message has none: under its header, or first in a row without one. `None`
+/// when the row has text to hang them on.
+fn place_without_text(mirror: &Mirror, row: i32) -> Option<Placement> {
+   const DEPTH: usize = 8;
+   let part = |wanted| {
+      mirror.find_down(
+         row,
+         &|aid| message_part(aid).is_some_and(|(part, _)| part == wanted),
+         DEPTH,
+      )
+   };
+   if part(MessagePart::Content).is_some() {
+      return None;
+   }
+   if let Some(timestamp) = part(MessagePart::Timestamp) {
+      // column > [header > [name, timestamp], media]
+      let header = mirror.parent(timestamp)?;
+      let column = mirror.parent(header)?;
+      let (_, id) = message_part(mirror.accessibility_id(timestamp)?)?;
+      return Some(Placement {
+         parent: column,
+         before: mirror
+            .kids(column)
+            .iter()
+            .copied()
+            .skip_while(|kid| *kid != header)
+            .nth(1),
+         place:  Place::Message(id.to_owned()),
+      });
+   }
+   // row > [flash, line > [gutter, column > [media]]]
+   let list = mirror.parent(row)?;
+   let place = row_place(mirror, list, mirror.row_index(list, row)?)?;
+   let plain =
+      |id: i32| mirror.kind(id) == Some(&ViewKind::View) && mirror.accessibility_id(id).is_none();
+   let line = mirror.kids(row).iter().copied().find(|kid| plain(*kid))?;
+   let [gutter, column] = *mirror.kids(line) else {
+      return None;
+   };
+   (plain(gutter) && mirror.kids(gutter).is_empty() && plain(column)).then(|| {
+      Placement {
+         parent: column,
+         before: mirror.kids(column).first().copied(),
+         place,
+      }
+   })
+}
+
 /// Where a message's mark goes for the anchor `id`: after its timestamp, or
 /// in the gutter beside its text where the row has no header.
 fn place_mark(mirror: &Mirror, id: i32, aid: &str) -> Option<Placement> {
@@ -1128,6 +1182,7 @@ fn place_mark(mirror: &Mirror, id: i32, aid: &str) -> Option<Placement> {
 /// The marks `contributions` draw on a message.
 fn marks(
    contributions: &[&Contribution],
+   place: &Place,
    outcome: &impl Fn(&Contribution) -> Option<Outcome>,
 ) -> Vec<Draft> {
    contributions
@@ -1136,7 +1191,22 @@ fn marks(
          let Some(Outcome::Text(Some(rendered))) = outcome(contribution) else {
             return None;
          };
-         mark(&rendered)
+         let mut mark = mark(&rendered)?;
+         if !super::wasm::takes_taps(contribution.id) {
+            return Some(mark);
+         }
+         let label = [&rendered.text, &contribution.label]
+            .into_iter()
+            .find(|text| !text.trim().is_empty())
+            .unwrap_or(&contribution.plugin);
+         mark.set(Prop::ACCESSIBILITY_LABEL, Some(Value::Str(label.clone())));
+         // Expand the 16dp icon to a 48dp touch target without moving the row.
+         mark.set(prop!("hitSlop"), Some(Value::F64(16.0)));
+         Some(tabs::pressable(mark, Handler::Press {
+            contribution: contribution.id,
+            place:        place.clone(),
+            dismiss:      false,
+         }))
       })
       .collect()
 }

@@ -4,7 +4,10 @@
 //! click that opens the row's menu, and the menu presses that item for it.
 
 use std::{
-   cell::Cell,
+   cell::{
+      Cell,
+      RefCell,
+   },
    ffi::c_void,
    ptr,
    sync::{
@@ -88,6 +91,152 @@ static WASM_CLICKS: AtomicBool = AtomicBool::new(false);
 thread_local! {
    // A child such as the edit box can keep a press from bubbling to the row.
    static PRESSED_ROW: Cell<Option<(usize, u64)>> = const { Cell::new(None) };
+   /// The decorator whose drawing the press now bubbling landed on. A row's
+   /// listener hears the press after the ones on what the row holds.
+   static PRESSED_DECORATION: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+static DECORATION_PRESS_VTBL: RcFnVtbl = RcFnVtbl::zst(decoration_press as *const c_void);
+
+/// An icon a decorator drew in a message's header. Headers are Discord's own
+/// nodes, which take no listener, so the icon's node gets a fill no one can
+/// see that names its slot here, and painting that fill tells where it is.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct HeaderIcon {
+   message: u64,
+   owner:   u64,
+   /// `x`, `y`, width and height in the window, once painted.
+   bounds:  Option<[f32; 4]>,
+}
+
+#[derive(Default)]
+struct HeaderIcons {
+   list: Vec<HeaderIcon>,
+   next: usize,
+}
+
+/// Header icons kept at once, more than a window shows.
+const HEADER_ICONS: usize = 1024;
+/// The saturation and lightness of the fill, which no theme uses.
+const FILL_MARK: [f32; 2] = [0.514_159_2, 0.271_828_2];
+/// Rounds to nothing on screen, and is no zero, which GPUI would not paint.
+const FILL_ALPHA: f32 = 1.0 / 2048.0;
+
+impl HeaderIcons {
+   /// The fill for the icon `owner` drew in the header of `message`.
+   fn fill(&mut self, message: u64, owner: u64) -> [f32; 4] {
+      let known = self
+         .list
+         .iter()
+         .position(|icon| icon.message == message && icon.owner == owner);
+      let slot = known.unwrap_or_else(|| {
+         let icon = HeaderIcon {
+            message,
+            owner,
+            bounds: None,
+         };
+         let slot = self.next;
+         self.next = (slot + 1) % HEADER_ICONS;
+         if let Some(old) = self.list.get_mut(slot) {
+            *old = icon;
+         } else {
+            self.list.push(icon);
+         }
+         slot
+      });
+      #[expect(clippy::cast_precision_loss, reason = "a slot is below 1024")]
+      let hue = slot as f32 / HEADER_ICONS as f32;
+      [hue, FILL_MARK[0], FILL_MARK[1], FILL_ALPHA]
+   }
+
+   /// Forgets where the icons in the header of `message` were, as it is drawn
+   /// anew, maybe without them.
+   fn redrawn(&mut self, message: u64) {
+      for icon in &mut self.list {
+         if icon.message == message {
+            icon.bounds = None;
+         }
+      }
+   }
+
+   /// Notes where a quad filled with `color` is, if it is an icon's.
+   fn painted(&mut self, color: [f32; 4], bounds: [f32; 4]) {
+      if color[1..3] != FILL_MARK {
+         return;
+      }
+      #[expect(
+         clippy::cast_possible_truncation,
+         clippy::cast_precision_loss,
+         clippy::cast_sign_loss,
+         reason = "the hue of a slot, and a cast out of range saturates"
+      )]
+      let slot = (color[0] * HEADER_ICONS as f32) as usize;
+      if let Some(icon) = self.list.get_mut(slot) {
+         icon.bounds = Some(bounds);
+      }
+   }
+
+   /// Whose icon in the header of `message` is at `x`, `y`.
+   fn at(&self, message: u64, (x, y): (f32, f32)) -> Option<u64> {
+      self
+         .list
+         .iter()
+         .find(|icon| {
+            icon.message == message
+               && icon.bounds.is_some_and(|[left, top, width, height]| {
+                  (left..left + width).contains(&x) && (top..top + height).contains(&y)
+               })
+         })
+         .map(|icon| icon.owner)
+   }
+}
+
+thread_local! {
+   static HEADER_DRAWN: RefCell<HeaderIcons> = RefCell::default();
+}
+
+/// Whether a wasm plugin asks about single clicks.
+pub fn wasm_clicks() -> bool {
+   WASM_CLICKS.load(Ordering::Acquire)
+}
+
+/// The fill that has a press on the icon wasm decorator `owner` drew in the
+/// header of `message` reach its plugin, while one listens.
+pub fn header_icon_fill(message: u64, owner: Option<u64>) -> Option<[f32; 4]> {
+   let owner = owner.filter(|_| crate::elements::header_clicks())?;
+   HEADER_DRAWN
+      .try_with(|icons| icons.borrow_mut().fill(message, owner))
+      .ok()
+}
+
+/// Notes a painted quad's fill and bounds for [`header_icon_fill`].
+pub fn quad_painted(color: [f32; 4], bounds: [f32; 4]) {
+   let _ = HEADER_DRAWN.try_with(|icons| icons.borrow_mut().painted(color, bounds));
+}
+
+/// Has a press on `div`, which wasm decorator `owner` drew on a message,
+/// reach that decorator's plugin alone. The listener is zero-sized, so the
+/// id rides in its data pointer, which GPUI never reads or frees.
+pub fn listen_decoration(div: &mut crate::gpui::RawDiv, owner: Option<u64>) {
+   if let Some(owner) = owner.filter(|_| wasm_clicks()) {
+      modal::listen_mouse_down(div, owner as *mut u8, &DECORATION_PRESS_VTBL);
+   }
+}
+
+/// Rust ABI like the `Fn::call` slot it fills, see `modal::scrim_press`.
+unsafe fn decoration_press(
+   data: *const u8,
+   _event: *mut u8,
+   phase: u8,
+   hitbox: *const c_void,
+   window: *const c_void,
+   _app: *mut u8,
+) {
+   let _ = std::panic::catch_unwind(|| {
+      if phase == modal::PHASE_BUBBLE && modal::hovered(hitbox, window) {
+         PRESSED_DECORATION.set(Some(data as u64));
+      }
+   });
 }
 
 /// The message whose menu a double click pressed, and when: Discord builds a
@@ -113,17 +262,7 @@ pub struct Press {
    pub app:    *mut c_void,
 }
 
-static ROW_PRESS_VTBL: RcFnVtbl = RcFnVtbl {
-   drop_in_place: noop_drop as *const c_void,
-   size:          0,
-   align:         1,
-   call_once:     row_press as *const c_void,
-   call_mut:      row_press as *const c_void,
-   call:          row_press as *const c_void,
-   extra:         ptr::null(),
-};
-
-const unsafe extern "C" fn noop_drop(_data: *mut u8) {}
+static ROW_PRESS_VTBL: RcFnVtbl = RcFnVtbl::zst(row_press as *const c_void);
 
 /// Whether JS plugins listen for double clicks and for single clicks.
 pub fn set_active(double: bool, single: bool) {
@@ -138,7 +277,10 @@ pub fn set_wasm_active(active: bool) {
 
 /// Whether a wasm plugin asks about single clicks.
 pub fn set_wasm_clicks(active: bool) {
-   WASM_CLICKS.store(active, Ordering::Release);
+   if WASM_CLICKS.swap(active, Ordering::AcqRel) != active {
+      // The quad hook that finds header icons comes and goes with it.
+      crate::mana_theme::request_apply();
+   }
 }
 
 pub fn active() -> bool {
@@ -155,14 +297,14 @@ fn row_json(message: u64) -> String {
    )
 }
 
-/// Whether a JS or wasm plugin took a single click on `message`. Each one
-/// listening hears it.
-fn clicked(message: u64, held: Option<HeldKeys>) -> bool {
-   let js = CLICKS.load(Ordering::Acquire)
+/// Only a plain row click is broadcast to JS and wasm listeners.
+fn clicked(message: u64, held: Option<HeldKeys>, decorator: Option<u64>) -> bool {
+   let js = decorator.is_none()
+      && CLICKS.load(Ordering::Acquire)
       && phoenix_runtime::engine()
          .is_some_and(|engine| crate::js::ui::row_click(&engine, message, held));
-   let wasm = WASM_CLICKS.load(Ordering::Acquire)
-      && phoenix_runtime::wasm_message_click(&row_json(message));
+   let wasm = wasm_clicks()
+      && phoenix_runtime::wasm_message_click(&row_json(message), decorator);
    js || wasm
 }
 
@@ -182,6 +324,9 @@ fn wasm_item(message: u64, modifiers: phoenix_runtime::TapModifiers) -> Option<S
 /// listens for presses on message `message`. The listener is zero-sized, so
 /// the id rides in its data pointer, which GPUI never reads or frees.
 pub fn wrap_row(sret: *mut RawAnyElement, message: u64) {
+   // A row can lose its entire header. Keep old hits until the row is
+   // rebuilt, then let the next paint supply only the bounds still visible.
+   let _ = HEADER_DRAWN.try_with(|icons| icons.borrow_mut().redrawn(message));
    if !active() || message == 0 {
       return;
    }
@@ -255,6 +400,10 @@ pub mod pane {
          Mutex,
          OnceLock,
          PoisonError,
+         atomic::{
+            AtomicUsize,
+            Ordering,
+         },
       },
    };
    #[cfg(any(x86_desktop, target_os = "macos"))]
@@ -277,11 +426,23 @@ pub mod pane {
    /// How much of the list's frame to search for the pane's handle.
    const FRAME: usize = 0x1000;
    const MAX_ROWS: usize = 4096;
+   /// Channels whose pane is kept, more than anyone has open.
+   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+   const MAX_CHANNELS: usize = 64;
+   /// How far into a row's frame its pane's handle was last found.
+   static HANDLE_AT: AtomicUsize = AtomicUsize::new(0);
 
    type CommandFn =
       unsafe extern "C" fn(*const Handle, *const *mut u8, *const u64, *const c_void) -> usize;
 
    static COMMANDS: OnceLock<PaneCommands> = OnceLock::new();
+   /// The pane each drawn channel is in.
+   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+   static SHOWN: LazyLock<Mutex<HashMap<u64, Handle>>> =
+      LazyLock::new(|| Mutex::new(HashMap::new()));
+   /// The handler that opens the voice message recorder in a channel.
+   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+   static RECORD_VOICE: OnceLock<usize> = OnceLock::new();
    /// The pane each drawn message's row belongs to.
    static PANES: LazyLock<Mutex<HashMap<u64, Handle>>> =
       LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -296,9 +457,16 @@ pub mod pane {
 
    #[cfg(any(x86_desktop, target_os = "macos"))]
    struct Queued {
-      message: u64,
-      gesture: Gesture,
+      command: Command,
       at:      Instant,
+   }
+
+   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[derive(Clone, Copy)]
+   enum Command {
+      Gesture { message: u64, gesture: Gesture },
+      #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+      RecordVoice { channel: u64 },
    }
 
    pub fn install(ix: &crate::located::LazyIndex<'_>) {
@@ -307,6 +475,13 @@ pub mod pane {
             let _ = COMMANDS.set(found);
          },
          Err(err) => log::warn!("double click: {err}, replies and edits open the menu"),
+      }
+      #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+      match crate::located::RECORD_VOICE.get(ix) {
+         Ok(found) => {
+            let _ = RECORD_VOICE.set(found);
+         },
+         Err(err) => log::warn!("voice messages: {err}, plugins can't open the recorder"),
       }
    }
 
@@ -322,17 +497,22 @@ pub mod pane {
       if message == 0 {
          return;
       }
-      let mut panes = PANES.lock().unwrap_or_else(PoisonError::into_inner);
-      if panes.contains_key(&message) {
-         return;
-      }
       let found = |frame: usize| -> Option<Handle> {
+         // Every row's frame has the handle in one place, so it is looked for
+         // there first. A row drawn again can be in a new pane.
+         let known = HANDLE_AT.load(Ordering::Relaxed);
+         let there = phoenix_hook::x86::read_memory(frame + known, HANDLE)
+            .filter(|bytes| bytes.get(TYPE_AT..HANDLE) == Some(&commands.pane_type[..]));
+         if let Some(bytes) = there {
+            return Handle::try_from(&bytes[..]).ok();
+         }
          // A checked read, since how far the frame reaches is not known.
          let bytes = phoenix_hook::x86::read_memory(frame, FRAME)?;
          let at = bytes
             .windows(16)
             .position(|window| window == commands.pane_type)?
             .checked_sub(TYPE_AT)?;
+         HANDLE_AT.store(at, Ordering::Relaxed);
          Handle::try_from(bytes.get(at..at + HANDLE)?).ok()
       };
       let Some(handle) = frames
@@ -340,9 +520,15 @@ pub mod pane {
          .filter(|&&frame| frame != 0)
          .find_map(|&frame| found(frame))
       else {
+         // The pane of an earlier draw may be gone.
+         PANES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&message);
          return;
       };
-      if panes.len() >= MAX_ROWS {
+      let mut panes = PANES.lock().unwrap_or_else(PoisonError::into_inner);
+      if panes.len() >= MAX_ROWS && !panes.contains_key(&message) {
          panes.clear();
       }
       panes.insert(message, handle);
@@ -362,12 +548,67 @@ pub mod pane {
       {
          return Err(UiRefusal::Failed);
       }
+      wait_for_input(Command::Gesture { message, gesture });
+      Ok(())
+   }
+
+   /// Queues opening the voice message recorder in `channel` for the next
+   /// input, as [`queue`] does a gesture.
+   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+   pub fn queue_voice(channel: u64) -> Result<(), UiRefusal> {
+      if !crate::gpui_shortcuts::ready()
+         || COMMANDS.get().is_none()
+         || RECORD_VOICE.get().is_none()
+      {
+         return Err(UiRefusal::NotFoundInThisBuild);
+      }
+      if pane_of(channel).is_none() {
+         return Err(UiRefusal::Failed);
+      }
+      wait_for_input(Command::RecordVoice { channel });
+      Ok(())
+   }
+
+   #[cfg(any(x86_desktop, target_os = "macos"))]
+   fn wait_for_input(command: Command) {
       *QUEUED.lock().unwrap_or_else(PoisonError::into_inner) = Some(Queued {
-         message,
-         gesture,
+         command,
          at: Instant::now(),
       });
-      Ok(())
+   }
+
+   /// Notes that the pane which draws `message` shows `channel`.
+   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+   pub fn note_channel(message: u64, channel: u64) {
+      if RECORD_VOICE.get().is_none() {
+         return;
+      }
+      let pane = PANES
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .get(&message)
+         .copied();
+      let Some(pane) = pane else {
+         return;
+      };
+      let mut shown = SHOWN.lock().unwrap_or_else(PoisonError::into_inner);
+      if shown.len() >= MAX_CHANNELS
+         && !shown.contains_key(&channel)
+         && let Some(other) = shown.keys().next().copied()
+      {
+         shown.remove(&other);
+      }
+      shown.insert(channel, pane);
+   }
+
+   /// The pane that last drew a message of `channel`.
+   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+   fn pane_of(channel: u64) -> Option<Handle> {
+      SHOWN
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .get(&channel)
+         .copied()
    }
 
    /// Runs the queued command, from the input dispatch of `window` and `app`
@@ -378,12 +619,24 @@ pub mod pane {
       let Some(queued) = queued.filter(|queued| queued.at.elapsed() <= QUEUED_FOR) else {
          return;
       };
-      let item = match queued.gesture {
-         Gesture::Reply => "reply",
-         Gesture::Edit => "edit",
-      };
-      if !run(item, queued.message, window, app) {
-         log::warn!("start gesture: {} has no pane any more", queued.message);
+      match queued.command {
+         Command::Gesture { message, gesture } => {
+            let item = match gesture {
+               Gesture::Reply => "reply",
+               Gesture::Edit => "edit",
+            };
+            if !run(item, message, window, app) {
+               log::warn!("start gesture: {message} has no pane any more");
+            }
+         },
+         #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+         Command::RecordVoice { channel } => {
+            let (Some(&handler), Some(pane)) = (RECORD_VOICE.get(), pane_of(channel)) else {
+               log::warn!("voice messages: {channel} has no pane any more");
+               return;
+            };
+            call(handler, &pane, channel, window, app);
+         },
       }
    }
 
@@ -406,20 +659,25 @@ pub mod pane {
       else {
          return false;
       };
-      // SAFETY: the handler the menu item calls, `(pane, &app, &message,
-      // window)`. It upgrades the pane handle and does nothing once the pane
-      // is gone; `handle` is a copy of the row's, which needs no count of its
-      // own while the call holds its upgrade.
+      call(handler, &handle, message, window, app);
+      true
+   }
+
+   /// Calls a located menu item's `handler` with the message or channel `id`.
+   fn call(handler: usize, pane: &Handle, id: u64, window: *const c_void, app: *mut u8) {
+      // SAFETY: the handler the menu item calls, `(pane, &app, &id, window)`.
+      // It upgrades the pane handle and does nothing once the pane is gone;
+      // `pane` is a copy of the row's, which needs no count of its own while
+      // the call holds its upgrade.
       unsafe {
          let handler = std::mem::transmute::<usize, CommandFn>(handler);
          handler(
-            &raw const handle,
+            std::ptr::from_ref(pane),
             &raw const app,
-            &raw const message,
+            &raw const id,
             window,
          );
       }
-      true
    }
 }
 
@@ -453,6 +711,7 @@ unsafe fn row_press(
       if count == 1 && phase == modal::PHASE_CAPTURE {
          // Capture reaches every row, including when the user clicked outside.
          PRESSED_ROW.set(None);
+         PRESSED_DECORATION.set(None);
          return;
       }
       if !modal::hovered(hitbox, window) {
@@ -462,7 +721,14 @@ unsafe fn row_press(
       let row = (window as usize, message);
       if count == 1 && phase == modal::PHASE_BUBBLE {
          PRESSED_ROW.set(Some(row));
-         if clicked(message, Os::keys_held()) {
+         let decorator = PRESSED_DECORATION.take().or_else(|| {
+            if !crate::elements::header_clicks() {
+               return None;
+            }
+            let at = press_position(event.cast_const().cast())?;
+            HEADER_DRAWN.with_borrow(|icons| icons.at(message, at))
+         });
+         if clicked(message, Os::keys_held(), decorator) {
             // SAFETY: GPUI lends the live App to the listener.
             unsafe { modal::stop_propagation(app) };
          }
@@ -498,4 +764,57 @@ unsafe fn row_press(
       // SAFETY: the event GPUI hands every listener in turn, on this stack.
       unsafe { event.add(BUTTON).write(RIGHT) };
    });
+}
+
+#[cfg(test)]
+mod tests {
+   use super::{
+      HEADER_ICONS,
+      HeaderIcons,
+   };
+
+   #[test]
+   fn rebuilding_a_row_without_decorators_forgets_its_header_hits() {
+      let hit = |id| super::HEADER_DRAWN.with_borrow(|icons| icons.at(id, (5.0, 5.0)));
+      super::HEADER_DRAWN.with_borrow_mut(|icons| {
+         for id in [1, 2] {
+            let fill = icons.fill(id, 7);
+            icons.painted(fill, [0.0, 0.0, 16.0, 16.0]);
+         }
+      });
+      assert_eq!(hit(1), Some(7));
+      // Without a client there is no GPUI wrapper to build.
+      super::wrap_row(std::ptr::null_mut(), 1);
+      assert_eq!(hit(1), None);
+      assert_eq!(hit(2), Some(7));
+      super::HEADER_DRAWN.take();
+   }
+
+   #[test]
+   fn a_press_finds_the_header_icon_painted_under_it() {
+      let mut icons = HeaderIcons::default();
+      let first = icons.fill(1, 7);
+      let second = icons.fill(2, 7);
+      let neighbor = icons.fill(1, 8);
+      icons.painted(neighbor, [34.0, 10.0, 16.0, 16.0]);
+      assert_eq!(icons.at(1, (36.0, 15.0)), Some(8));
+      assert_eq!(icons.at(1, (15.0, 15.0)), None, "nothing is painted yet");
+      icons.painted(first, [10.0, 10.0, 16.0, 16.0]);
+      icons.painted(second, [10.0, 50.0, 16.0, 16.0]);
+      icons.painted([first[0], 0.5, 0.5, 1.0], [0.0, 0.0, 900.0, 900.0]);
+      assert_eq!(icons.at(1, (15.0, 15.0)), Some(7));
+      assert_eq!(icons.at(1, (30.0, 15.0)), None, "beside the icon");
+      assert_eq!(icons.at(2, (15.0, 15.0)), None, "another message's icon");
+      assert_eq!(icons.fill(1, 7), first, "a header drawn again keeps its slot");
+      icons.redrawn(1);
+      assert_eq!(icons.at(1, (15.0, 15.0)), None, "drawn anew without the icon");
+      assert_eq!(icons.at(2, (15.0, 55.0)), Some(7), "the other header stands");
+      icons.painted(first, [10.0, 10.0, 16.0, 16.0]);
+      assert_eq!(icons.at(1, (15.0, 15.0)), Some(7), "and with it again");
+
+      for message in 0..HEADER_ICONS as u64 {
+         icons.fill(100 + message, 7);
+      }
+      assert_eq!(icons.at(1, (15.0, 15.0)), None, "its slot went to another");
+   }
 }

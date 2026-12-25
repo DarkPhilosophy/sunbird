@@ -67,6 +67,8 @@ use sunbird::plugin::{
    ui::{
       Action,
       Choice as Row,
+      ClickSpot,
+      clicked_on,
       Decorator,
       MediaAction,
       MessageAction,
@@ -126,8 +128,9 @@ struct Options {
    #[setting(
       key = "clickToShow",
       title = "Click to show",
-      description = "A click on a hidden message shows its media. Off, use Show media in the \
-                     message menu, and links in hidden messages open as usual",
+      description = "A click on the note under a hidden message shows its media, on phones a \
+                     tap on the message. Off, use Show media in the message menu, and links in \
+                     hidden messages open as usual",
       default = true
    )]
    click:       bool,
@@ -1369,8 +1372,8 @@ struct HideMedia;
    // from, as Discord sent it.
    grants: [gateway, rewrite, discord_write, http],
    description: "Hides attachments, link previews and stickers until you show them",
-   version: "1.0.5",
-   min_sunbird: "2026.12.22.0110",
+   version: "1.0.6",
+   min_sunbird: "2026.12.22.1140",
    author: "DarkPhilosophy",
 )]
 impl Plugin for HideMedia {
@@ -1478,6 +1481,12 @@ impl Plugin for HideMedia {
    }
 
    fn message_clicked(_tag: u32, message: &Message) -> bool {
+      // Only the note under the message shows its media, where the client
+      // tells what a click landed on. A phone tells of a tap on the row.
+      let phone = matches!(running_on(), Platform::Android | Platform::Ios);
+      if !phone && clicked_on() != ClickSpot::Decoration {
+         return false;
+      }
       let Some(id) = message
          .id()
          .filter(|id| missing(*id, &message.json()).any())

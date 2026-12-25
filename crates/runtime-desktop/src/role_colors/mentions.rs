@@ -66,7 +66,9 @@ unsafe extern "C" fn style_at_detour(out: *mut u8, markup: *const u8, at: usize)
          && let Some(color) = super::Label::Mention(message, user).color()
       {
          out.offset(found.tag).cast::<u32>().write_unaligned(ROLE);
-         out.offset(found.color).cast::<u32>().write_unaligned(color);
+         out.offset(found.color)
+            .cast::<u32>()
+            .write_unaligned(super::mention(color, message));
       }
    }
    style

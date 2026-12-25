@@ -14,6 +14,7 @@ mod aids;
 pub mod banners;
 pub mod colors;
 pub mod commands;
+mod composer;
 pub mod delete_confirm;
 pub mod double_tap;
 mod emoji;
@@ -38,6 +39,11 @@ mod tints;
 pub mod tweak;
 pub mod wasm;
 mod worker;
+
+/// Queues re-laying out the message box after its setting changes.
+pub fn arrange_composer() {
+   worker::queue(worker::Job::ArrangeComposer);
+}
 
 use std::{
    collections::{
@@ -342,6 +348,13 @@ enum Handler {
       key:   u32,
       value: String,
    },
+   /// Tap on a select of a wasm page, which opens the sheet of its entries.
+   TreeSelect {
+      page:     u32,
+      key:      u32,
+      entries:  Vec<phoenix_runtime::SelectEntry>,
+      selected: Option<String>,
+   },
    /// Tap on an in-app notification banner card.
    BannerPress(u32),
    /// Tap on an in-app notification banner's dismiss button.
@@ -497,6 +510,10 @@ struct Patches {
    hidden:         HashMap<String, usize>,
    /// `(handle, plugin, aid)` entries for `phoenix.ui.hide`.
    hidden_entries: Vec<(u64, String, String)>,
+   /// The width of the message box's bar, once laid out.
+   composer_width: Option<f32>,
+   /// The message box while it is above the buttons beside it.
+   raised:         Option<composer::Raised>,
    /// Node ids on which `phoenix.ui.hide` currently holds `hidden: true`
    /// (`View.GONE`). Reconciled on every batch so dynamic swaps (like
    /// `"Record Voice Message"` -> `"send"` inside the same wrapper) restore
@@ -642,8 +659,22 @@ pub fn remove(id: ContributionId) {
 pub fn update(id: ContributionId, place: Option<Place>) {
    let mut state = patches();
    if let Some(place) = place {
-      if state.pending.insert((id, place.clone())) {
-         queue(Job::Evaluate(id, place));
+      // The message may be one whose row names it nowhere.
+      let near = state
+         .slots
+         .iter()
+         .filter(|slot| {
+            slot.kind == SlotKind::Target(Target::Content)
+               && matches!(slot.place, Place::MessageNear { .. })
+         })
+         .map(|slot| slot.place.clone())
+         .collect::<Vec<_>>();
+      for place in std::iter::once(place).chain(near) {
+         if state.pending.insert((id, place.clone())) {
+            queue(Job::Evaluate(id, place));
+         } else {
+            state.stale.insert((id, place));
+         }
       }
       return;
    }

@@ -32,6 +32,7 @@ use phoenix_runtime::{
    ButtonSpec,
    ChoiceSpec,
    CommandRefusal,
+   Decoration,
    DmListLayoutSpec,
    Face,
    Gesture,
@@ -91,6 +92,7 @@ use rquickjs::{
 };
 
 use crate::{
+   RawRequest,
    app::Api,
    discord::Discord,
 };
@@ -103,6 +105,7 @@ type Delivery = Box<dyn FnOnce() + Send>;
 struct State {
    query:    Option<[Delivery; 2]>,
    answer:   Option<Delivery>,
+   fetch:    Option<Delivery>,
    drawn:    Option<(u64, Arc<str>)>,
    trace:    Vec<String>,
    /// How many holds were handed out.
@@ -121,6 +124,8 @@ struct State {
    toasts:   Vec<String>,
    /// The links the plugins opened in the browser.
    opened:   Vec<String>,
+   /// The channels the plugins opened the voice message recorder in.
+   voice:    Vec<u64>,
    copied:   Vec<String>,
    /// Text the plugins typed into the message box, oldest first.
    composed: Vec<String>,
@@ -144,6 +149,8 @@ struct State {
    parallel: bool,
    /// The URLs the plugins asked of them, oldest first.
    fetched:  Vec<String>,
+   /// Every request the plugins made, there and to Discord, oldest first.
+   raw:      Vec<RawRequest>,
    /// The panel drawn above the account's own, when one is.
    panel:    Option<PanelSpec>,
    /// The custom Home DM list layout when a plugin holds it.
@@ -290,6 +297,7 @@ impl Recorder {
          State {
             query:    None,
             answer:   None,
+            fetch:    None,
             drawn:    None,
             trace:    Vec::new(),
             holds:    0,
@@ -301,6 +309,7 @@ impl Recorder {
             requests: Vec::new(),
             toasts:   Vec::new(),
             opened:   Vec::new(),
+            voice:    Vec::new(),
             copied:   Vec::new(),
             composed: Vec::new(),
             draft:    String::new(),
@@ -316,6 +325,7 @@ impl Recorder {
             switch:   None,
             parallel: false,
             fetched:  Vec::new(),
+            raw:      Vec::new(),
             panel:    None,
             dm_list:  None,
             lens:     None,
@@ -343,6 +353,10 @@ impl Recorder {
 
    pub fn before_answer(&self, deliver: Delivery) {
       self.with(|state| state.answer = Some(deliver));
+   }
+
+   pub fn on_fetch(&self, deliver: Delivery) {
+      self.with(|state| state.fetch = Some(deliver));
    }
 
    pub fn draw(&self, id: u64, message: String) {
@@ -463,6 +477,10 @@ impl Recorder {
       self.with(|state| state.fetched.clone())
    }
 
+   pub fn raw_requests(&self) -> Vec<RawRequest> {
+      self.with(|state| state.raw.clone())
+   }
+
    pub fn pick_sound(&self, result: Result<bool, UiRefusal>) {
       self.with(|state| state.file = Some(result));
    }
@@ -498,6 +516,10 @@ impl Recorder {
 
    pub fn banners(&self) -> Vec<(String, String)> {
       self.with(|state| state.banners.clone())
+   }
+
+   pub fn recorders(&self) -> Vec<u64> {
+      self.with(|state| state.voice.clone())
    }
 
    pub fn opened(&self) -> Vec<String> {
@@ -596,9 +618,20 @@ impl Platform for Recorder {
       record(format!("http {} {}", request.method, request.url));
       self.with(|state| {
          state.fetched.push(request.url.clone());
+         state.raw.push(RawRequest {
+            method:  request.method.clone(),
+            url:     request.url.clone(),
+            headers: request.headers.clone(),
+            body:    request.body.clone().unwrap_or_default(),
+         });
          if let Some(user) = state.switch.take() {
             state.front = user;
          }
+      });
+      if let Some(deliver) = self.with(|state| state.fetch.take()) {
+         deliver();
+      }
+      self.with(|state| {
          state
             .web
             .iter()
@@ -656,7 +689,7 @@ impl Platform for Recorder {
       &self,
       method: &str,
       path: &str,
-      _headers: Vec<(String, String)>,
+      headers: Vec<(String, String)>,
       body: Vec<u8>,
    ) -> Result<Response, DiscordError> {
       record(format!(
@@ -664,6 +697,14 @@ impl Platform for Recorder {
          String::from_utf8_lossy(&body)
       ));
       let request = Api::parse(method, path, &body).ok_or(DiscordError::Unsupported)?;
+      self.with(|state| {
+         state.raw.push(RawRequest {
+            method: method.to_owned(),
+            url: path.to_owned(),
+            headers,
+            body,
+         });
+      });
       if let Some(deliver) = self.with(|state| state.answer.take()) {
          deliver();
       }
@@ -1010,6 +1051,16 @@ impl Platform for Recorder {
       self.free(&format!("completions {id}"));
    }
 
+   fn supports_decoration(&self, decoration: Decoration) -> Result<(), UiRefusal> {
+      self.with(|state| {
+         match (decoration, state.host) {
+            (Decoration::TimeoutTooltip, Host::Linux | Host::Windows) => Ok(()),
+            (Decoration::TimeoutTooltip, _) => Err(UiRefusal::NotOnThisPlatform),
+            _ => Ok(()),
+         }
+      })
+   }
+
    fn decorator_removed(&self, decorator: &WasmDecorator) {
       record(format!("decorator_removed {decorator:?}"));
       self.free(&format!("decorator {}", decorator.id));
@@ -1119,6 +1170,16 @@ impl Platform for Recorder {
    fn start_gesture(&self, message: u64, gesture: Gesture) -> Result<(), UiRefusal> {
       record(format!("start_gesture {message} {gesture:?}"));
       Ok(())
+   }
+
+   fn record_voice(&self, channel: u64) -> Result<(), UiRefusal> {
+      self.with(|state| {
+         if !matches!(state.host, Host::Linux | Host::Windows) {
+            return Err(UiRefusal::NotOnThisPlatform);
+         }
+         state.voice.push(channel);
+         Ok(())
+      })
    }
 
    fn command_added(&self, command: &WasmCommand) -> Result<(), CommandRefusal> {
