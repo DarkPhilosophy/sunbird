@@ -710,6 +710,7 @@ mod tests {
    use super::*;
    use crate::patches::{
       Contribution,
+      Piece,
       Rendered,
       worker::queued,
    };
@@ -767,11 +768,11 @@ mod tests {
       patches.results.insert(
          (id, Place::Message(MESSAGE.to_owned())),
          Outcome::Text(Some(Rendered {
-            text:      String::new(),
-            color:     None,
-            tint:      None,
-            icons:     vec!["res://icon".to_owned()],
-            icon_tint: Some(BLUE),
+            pieces: vec![Piece {
+               icons: vec![("res://icon".to_owned(), Some(BLUE))],
+               ..Piece::default()
+            }],
+            tint:   None,
          })),
       );
 
@@ -877,18 +878,17 @@ mod tests {
             .is_empty()
       );
       assert_eq!(touched, HashSet::from([13, 23]));
+      let hidden = || {
+         Outcome::Text(Some(Rendered {
+            pieces: vec![Piece {
+               text: "Media hidden".to_owned(),
+               ..Piece::default()
+            }],
+            tint:   None,
+         }))
+      };
       for (place, column) in [(&first, 13), (&second, 23)] {
-         let ops = patches.evaluated(
-            id,
-            place.clone(),
-            Outcome::Text(Some(Rendered {
-               text:      "Media hidden".to_owned(),
-               color:     None,
-               tint:      None,
-               icons:     Vec::new(),
-               icon_tint: None,
-            })),
-         );
+         let ops = patches.evaluated(id, place.clone(), hidden());
          assert!(
             ops.iter()
                .any(|op| matches!(op, Op::Children { id, .. } if *id == column)),
@@ -949,13 +949,7 @@ mod tests {
       // A new row at that distance draws nothing kept about the one before.
       asked(id, &second);
       patches.retire(|slot| slot.anchor == 20);
-      let kept = Outcome::Text(Some(Rendered {
-         text:      "Media hidden".to_owned(),
-         color:     None,
-         tint:      None,
-         icons:     Vec::new(),
-         icon_tint: None,
-      }));
+      let kept = hidden();
       patches.results.insert((id, second.clone()), kept);
       patches.place(Target::Content, 20, &mut Vec::new());
       assert!(patches.merged(23).is_empty());
