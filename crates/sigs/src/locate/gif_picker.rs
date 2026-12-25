@@ -21,7 +21,10 @@ use crate::{
       },
       op,
    },
-   locate::regs_of,
+   locate::{
+      regs_of,
+      user_panel::node_component,
+   },
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -362,6 +365,73 @@ pub fn gif_picker(ix: &Index<'_>) -> Found<GifPicker> {
       search_bar,
       header_row,
    })
+}
+
+/// `child(row, search) -> row`, the call adding the search box to the header
+/// row of Discord's own GIF tab. `None` on builds without the tab.
+///
+/// From 2.0.101989 the tab opens in the place of [`gif_picker`]'s, but for
+/// accounts in the reaction menu redesign. Its render names the row, hands it
+/// through calls that return it, the search box's last, and adds it to the
+/// header with the callee that added the box. That callee has to store the
+/// child as [`NodeComponent::push`] stores the runtime's component.
+///
+/// [`NodeComponent::push`]: super::user_panel::NodeComponent::push
+pub fn gif_tab_row(ix: &Index<'_>) -> Found<Option<usize>> {
+   const NAME: &[u8] = b"gif-picker-header-row";
+   if ix.text(b"expression_picker_view::gif::GifTab").is_empty() {
+      return Ok(None);
+   }
+   let render = ix.literal(NAME).one("GIF tab render")?;
+   let names = ix.text(NAME);
+   let steps = render.flat_steps();
+   let load = steps
+      .iter()
+      .position(|step| matches!(step.op, Op::Addr { target, .. } if names.contains(&target)))
+      .ok_or("GIF tab render does not name its header row")?;
+   let (Some(first), Some(second)) = (ix.isa.arg(0), ix.isa.arg(1)) else {
+      return Err("no argument registers".to_owned());
+   };
+   let mut at = load
+      + steps[load..]
+         .iter()
+         .position(flow::calls)
+         .ok_or("GIF tab header row gets no name")?;
+   let mut search = None;
+   let (site, child) = loop {
+      let mut next = None;
+      flow::walk_returned(ix.isa, &steps[at..], |index, step, regs| {
+         let row = |reg: Reg| regs[usize::from(reg)] == Val::Returned(0);
+         if index > 0 && next.is_none() && flow::calls(step) && (row(first) || row(second)) {
+            next = Some((at + index, row(first)));
+         }
+      });
+      let (to, returns) = next.ok_or("GIF tab header row is added to no header")?;
+      if returns {
+         search = Some(to);
+         at = to;
+         continue;
+      }
+      match (search.map(|search: usize| steps[search]), steps[to].op) {
+         (Some(step), Op::Call(child)) if step.op == Op::Call(child) => break (step.at, child),
+         _ => return Err("GIF tab header row gets no search box".to_owned()),
+      }
+   };
+   let last_call = |func: usize| {
+      let steps = ix.function(func)?.flat_steps();
+      let end = steps.iter().position(|step| step.op == Op::Ret)?;
+      steps[..end].iter().rev().find_map(|step| {
+         match step.op {
+            Op::Call(target) => Some(target),
+            _ => None,
+         }
+      })
+   };
+   let keeps = last_call(child);
+   if keeps.is_none() || keeps != last_call(node_component(ix)?.push) {
+      return Err("GIF tab header row takes other children than the runtime's nodes".to_owned());
+   }
+   Ok(Some(site))
 }
 
 /// `<ChatPaneView as PanePickers>::chat_send_gif_link`, which sends the link
