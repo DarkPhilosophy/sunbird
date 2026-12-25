@@ -31,7 +31,6 @@ use phoenix_runtime::{
    PageKind,
    PageNode,
    PageSpec,
-   Platform,
    PluginState,
    Rendered,
    ShortcutSpec,
@@ -2943,25 +2942,17 @@ impl Page<'_> {
    /// When the page is closed or has no such toggle, or the plugin is still
    /// running ten seconds later.
    pub fn flip(&self, toggle: usize) -> bool {
-      let (_, mut shown) = RECORDER
-         .page()
-         .filter(|(id, _)| *id == self.id)
-         .expect("the page is open");
-      let mut toggles = Vec::new();
-      let footer = shown.dialog.as_mut().and_then(|dialog| dialog.footer.as_mut());
-      let mut rest = footer.into_iter().collect::<Vec<&mut PageNode>>();
-      rest.push(&mut shown.root);
-      while let Some(node) = rest.pop() {
-         if let PageKind::Toggle { on, .. } = &mut node.kind {
-            toggles.push((node.key, on));
-         }
-         rest.extend(node.children.iter_mut().rev());
-      }
-      let (key, on) = toggles.swap_remove(toggle);
-      *on = !*on;
-      let on = *on;
-      // A client's switch shows the click until the plugin draws the page.
-      RECORDER.update_page(self.id, &shown);
+      let shown = self.app.page();
+      assert_eq!(shown.id, self.id, "the page is open");
+      let (key, on) = shown
+         .nodes()
+         .into_iter()
+         .filter_map(|node| match node.kind {
+            PageKind::Toggle { on, .. } => Some((node.key, !on)),
+            _ => None,
+         })
+         .nth(toggle)
+         .expect("the page has the toggle");
       phoenix_runtime::wasm_page_event(self.id, PageEvent::Toggled(key, on));
       self.app.settle();
       on

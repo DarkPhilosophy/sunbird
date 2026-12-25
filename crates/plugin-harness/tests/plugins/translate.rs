@@ -1274,6 +1274,16 @@ scenario!(the_dialog_has_your_messages_go_out_translated, |app| {
    assert_eq!(posted.content(), "buna");
 });
 
+scenario!(a_second_click_in_the_open_dialog_switches_back, |app| {
+   let sent = app.setting("translateSent");
+   open_dialog(app);
+
+   assert!(app.page().flip(AUTO_TRANSLATE));
+   assert!(sent.is_on());
+   assert!(!app.page().flip(AUTO_TRANSLATE));
+   assert!(!sent.is_on());
+});
+
 scenario!(the_settings_page_shows_what_the_dialog_switched, |app| {
    let sent = app.setting("translateSent");
    let everywhere = app.setting("everywhere");
