@@ -156,6 +156,8 @@ pub mod mana_theme;
 #[cfg(desktop_locators)]
 mod metallib;
 #[cfg(desktop_locators)]
+mod spirv;
+#[cfg(desktop_locators)]
 pub mod select;
 
 use phoenix_hook::{
@@ -4056,7 +4058,7 @@ pub(crate) fn passes_on(ix: &Index<'_>, func: &Func<'_>) -> Found<()> {
    passes_on_limit(ix, func, 8)
 }
 
-/// Only the Win64 SVG painter has a separate ninth place.
+/// Only the SVG painter takes a ninth argument, which its hook passes on.
 #[cfg(desktop_locators)]
 fn passes_on_limit(ix: &Index<'_>, func: &Func<'_>, passed: usize) -> Found<()> {
    let mut floats = None::<usize>;
