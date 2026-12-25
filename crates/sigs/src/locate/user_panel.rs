@@ -115,8 +115,9 @@ const RBP: Reg = 5;
 const PROLOGUE: usize = 320;
 /// A `call rel32` or `call [rip + slot]`, the calls `hook_call` redirects.
 const CALL_LENS: [u8; 2] = [5, 6];
-/// How many steps before the wrap call set up its arguments.
-const SETUP: usize = 8;
+/// How many steps before the wrap call set up its arguments. macOS x86-64
+/// 2.0.102170 fills in the element between them.
+const SETUP: usize = 12;
 /// The most arguments the runtime's detour forwards.
 pub const MOST_ARGS: usize = 8;
 
