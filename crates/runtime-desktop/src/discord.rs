@@ -897,6 +897,7 @@ mod deferred {
       StreamedResult,
       body_stream,
       finish,
+      outgoing,
       with_sent,
    };
 
@@ -1085,10 +1086,9 @@ mod deferred {
       // SAFETY: `this` is the box `wrap` leaked, dropped once.
       let mut deferred = unsafe { Box::from_raw(this.cast::<Deferred>()) };
       if let Some(held) = deferred.held.take() {
-         // The body holds the connection. The head has no destructor to call
-         // here, so a request given up mid-body leaks its headers.
-         // SAFETY: a held response still owns its body, dropped once.
-         unsafe { body_stream::discard(held.body) };
+         // SAFETY: Discord's `poll` handed this response back, and Discord
+         // never got it.
+         unsafe { outgoing::drop_response(held) };
       }
       let inner = deferred.inner.take().unwrap_or_else(|| {
          // Dropped before the hooks decided: the request still goes through
@@ -1223,6 +1223,7 @@ mod body_stream {
       RawPinnedFuture,
       StreamedResult,
       make_owned_bytes,
+      outgoing,
    };
 
    /// `Poll<Option<Result<Bytes, Error>>>`.
@@ -1430,9 +1431,15 @@ mod body_stream {
          },
          END => Next::End,
          PENDING => Next::Pending,
-         // SAFETY: an error item keeps its error where a chunk keeps its `Bytes`.
-         _ => Next::Failed(unsafe { ptr::from_ref(&item.bytes).cast::<[usize; 4]>().read() }),
+         _ => Next::Failed(error_words(&item)),
       }
+   }
+
+   /// The error an error `item` holds.
+   const fn error_words(item: &Item) -> [usize; 4] {
+      // SAFETY: an error item keeps its error where a chunk keeps its `Bytes`,
+      // four words long.
+      unsafe { ptr::from_ref(&item.bytes).cast::<[usize; 4]>().read() }
    }
 
    unsafe fn drop(this: *mut c_void) {
@@ -1446,8 +1453,13 @@ mod body_stream {
             run_response_hooks(in_flight, status, body)
          }));
       }
-      if let Some(item) = wrapped.settled.take_if(|item| item.tag == CHUNK) {
-         take_chunk(&item, &mut Vec::new());
+      if let Some(item) = wrapped.settled.take() {
+         match item.tag {
+            CHUNK => take_chunk(&item, &mut Vec::new()),
+            END => {},
+            // SAFETY: the stream's error, which Discord never read.
+            _ => unsafe { outgoing::drop_error(error_words(&item)) },
+         }
       }
       let vtable = inner_vtable(&wrapped);
       // SAFETY: drops Discord's stream in place, once.
