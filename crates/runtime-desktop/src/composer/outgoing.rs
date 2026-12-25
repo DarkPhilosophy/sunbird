@@ -19,7 +19,7 @@ const WORDS: usize = 32;
 /// thread, where Discord submits too.
 pub(super) fn of(pane: usize, channel: u64, text: &str) -> Outgoing {
    let Some(client) = crate::clients::drawing(pane) else {
-      return Outgoing::guess(text);
+      return Outgoing::Unknown;
    };
    // One of the `Arc`s `clients` keeps alive, passed as the one-word `&Client`
    // Discord's own callers use.
@@ -33,7 +33,7 @@ pub(super) fn of(pane: usize, channel: u64, text: &str) -> Outgoing {
       Some(answer)
    });
    match submitted {
-      None => Outgoing::guess(text),
+      None => Outgoing::Unknown,
       Some(Answer::Text(text)) if !command.get() && !types_plugin_command(&text) => {
          Outgoing::posting(&text)
       },

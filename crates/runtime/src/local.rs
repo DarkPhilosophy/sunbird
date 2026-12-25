@@ -285,6 +285,20 @@ pub const fn made_up(id: u64) -> bool {
    id & 0x3F_FFFF == MARK && id >> 22 > FIRST
 }
 
+/// Whether the message in `json` is one only this device has. An id its text
+/// quotes says nothing of the message.
+pub(crate) fn made_up_message(json: &str) -> bool {
+   #[derive(Deserialize)]
+   struct Message {
+      id: serde_json::Value,
+   }
+   serde_json::from_str::<Message>(json).is_ok_and(|Message { id }| {
+      id.as_u64()
+         .or_else(|| id.as_str()?.parse().ok())
+         .is_some_and(made_up)
+   })
+}
+
 fn unsent() -> MutexGuard<'static, BTreeSet<String>> {
    UNSENT.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -314,6 +328,21 @@ pub(crate) fn said(message: &[u8]) {
    }
 }
 
+/// `path` with its percent escapes read, as Discord reads them.
+fn unescaped(path: &str) -> Vec<u8> {
+   let mut read = Vec::with_capacity(path.len());
+   let mut rest = path.as_bytes();
+   while let [byte, after @ ..] = rest {
+      let code = after
+         .first_chunk::<2>()
+         .filter(|_| *byte == b'%')
+         .and_then(|hex| u8::from_str_radix(str::from_utf8(hex).ok()?, 16).ok());
+      read.push(code.unwrap_or(*byte));
+      rest = if code.is_some() { &after[2..] } else { after };
+   }
+   read
+}
+
 /// Whether a request to `path` with `body` is about a message shown only here.
 pub(crate) fn named_in(path: &str, body: &[u8]) -> bool {
    // Discord suggests a thread's title from the text alone, without an id.
@@ -321,11 +350,29 @@ pub(crate) fn named_in(path: &str, body: &[u8]) -> bool {
       .starts_with("/ai/title")
       .then(|| serde_json::from_slice::<Said>(body).ok())
       .flatten();
-   [path.as_bytes(), body]
-      .into_iter()
-      .flat_map(|text| text.split(|byte| !byte.is_ascii_digit()))
-      .filter_map(|digits| str::from_utf8(digits).ok()?.parse().ok())
-      .any(made_up)
+   // An id in escapes is the same one to Discord. Few requests have any.
+   let address = if path.contains('%') {
+      unescaped(path)
+   } else {
+      Vec::new()
+   };
+   let decoded = body
+      .windows(2)
+      .any(|pair| pair == br"\u")
+      .then(|| serde_json::from_slice::<serde_json::Value>(body).ok())
+      .flatten()
+      .map(|json| json.to_string())
+      .unwrap_or_default();
+   [
+      path.as_bytes(),
+      body,
+      address.as_slice(),
+      decoded.as_bytes(),
+   ]
+   .into_iter()
+   .flat_map(|text| text.split(|byte| !byte.is_ascii_digit()))
+   .filter_map(|digits| str::from_utf8(digits).ok()?.parse().ok())
+   .any(made_up)
       || titled.is_some_and(|titled| unsent().contains(&titled.content))
 }
 
@@ -408,10 +455,36 @@ mod tests {
       let reply = format!(r#"{{"message_reference":{{"message_id":"{id}"}}}}"#);
       assert!(named_in("/channels/1/messages", reply.as_bytes()));
 
+      let escaped =
+         |escape: fn(u8) -> String| id.to_string().bytes().map(escape).collect::<Vec<_>>();
+      let reply = format!(
+         r#"{{"message_reference":{{"message_id":"{}"}}}}"#,
+         escaped(|digit| format!("\\u{digit:04x}")).concat()
+      );
+      assert!(named_in("/channels/1/messages", reply.as_bytes()));
+      let path = escaped(|digit| format!("%{digit:02x}")).concat();
+      assert!(named_in(&format!("/channels/1/messages/{path}"), b""));
+
       assert!(!named_in(&format!("/channels/1/messages/{}", id + 1), b""));
+      assert!(!named_in(
+         "/channels/1/messages?around=%",
+         br#"{"content":"\u0031"}"#
+      ));
       // A longer number that only holds the id's digits is another id.
       assert!(!named_in(&format!("/channels/1/messages/9{id}"), b"{}"));
       assert!(!named_in("/channels/1/messages", b"\xFF\x00 not text"));
+   }
+
+   #[test]
+   fn a_message_quoting_an_id_shown_here_is_discords() {
+      let id = next_id(0);
+      assert!(made_up_message(&format!(
+         r#"{{"id":"{id}","content":"hi"}}"#
+      )));
+      assert!(!made_up_message(&format!(
+         r#"{{"id":"900","content":"see {id}"}}"#
+      )));
+      assert!(!made_up_message("not json"));
    }
 
    #[test]

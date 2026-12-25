@@ -1260,6 +1260,8 @@ pub enum Outgoing {
    Message { content: String, flags: u64 },
    /// Runs a command, changes another message or posts nothing.
    Other,
+   /// This build can't ask Discord.
+   Unknown,
 }
 
 impl Outgoing {
@@ -1279,16 +1281,6 @@ impl Outgoing {
          content: content.to_owned(),
          flags,
       }
-   }
-
-   /// [`Self::posting`] where Discord can't be asked. Smileys and names typed
-   /// by hand stay as they are, and any slash counts as a command.
-   #[must_use]
-   pub fn guess(text: &str) -> Self {
-      if text.trim_start().starts_with('/') {
-         return Self::Other;
-      }
-      Self::posting(text)
    }
 }
 

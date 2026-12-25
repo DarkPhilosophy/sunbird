@@ -6,7 +6,9 @@ use std::{
    ffi::c_void,
    slice,
    sync::{
+      Arc,
       Mutex,
+      MutexGuard,
       OnceLock,
       PoisonError,
       atomic::{
@@ -15,6 +17,7 @@ use std::{
       },
       mpsc::{
          self,
+         Receiver,
          Sender,
       },
    },
@@ -29,9 +32,11 @@ use phoenix_sigs::locate::outgoing::{
 };
 
 struct Question {
-   channel: u64,
-   text:    String,
-   answer:  Sender<Outgoing>,
+   channel:  u64,
+   text:     String,
+   answer:   Sender<Outgoing>,
+   /// Set once nobody waits for the answer.
+   given_up: Arc<AtomicBool>,
 }
 
 static ASKED: Mutex<Vec<Question>> = Mutex::new(Vec::new());
@@ -50,24 +55,43 @@ struct Answer([u64; 8]);
 type TextFn =
    unsafe extern "C" fn(state: *const c_void, channel: u64, text: *const u8, len: usize) -> Answer;
 
+fn asked() -> MutexGuard<'static, Vec<Question>> {
+   ASKED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Queues a question for the next handler call. Its answer comes on the first
+/// of the two, and [`take_back`] ends it by the second.
+fn queue(channel: u64, text: &str) -> (Receiver<Outgoing>, Arc<AtomicBool>) {
+   let (answer, answered) = mpsc::channel();
+   let given_up = Arc::new(AtomicBool::new(false));
+   asked().push(Question {
+      channel,
+      text: text.to_owned(),
+      answer,
+      given_up: Arc::clone(&given_up),
+   });
+   (answered, given_up)
+}
+
+/// Takes a question back, also from a handler call that has yet to come to it.
+fn take_back(given_up: &AtomicBool) {
+   given_up.store(true, Ordering::Release);
+   asked().retain(|question| !question.given_up.load(Ordering::Acquire));
+}
+
 /// What Discord does with `text` sent from `channel`'s message box. Blocks
 /// until a gateway handler ran, so call it off the guest's thread.
 pub fn ask(channel: u64, text: &str) -> Option<Outgoing> {
    (*FUNCTIONS.get_or_init(locate))?;
-   let (answer, answered) = mpsc::channel();
-   ASKED
-      .lock()
-      .unwrap_or_else(PoisonError::into_inner)
-      .push(Question {
-         channel,
-         text: text.to_owned(),
-         answer,
-      });
+   let (answered, given_up) = queue(channel, text);
    WAITING.store(true, Ordering::Release);
    phoenix_runtime::gateway::wake();
    answered
       .recv_timeout(PATIENCE)
-      .inspect_err(|_| log::warn!("outgoing message: no gateway handler ran to ask in"))
+      .inspect_err(|_| {
+         log::warn!("outgoing message: no gateway handler ran to ask in");
+         take_back(&given_up);
+      })
       .ok()
 }
 
@@ -87,11 +111,14 @@ pub unsafe fn answer(state: *const c_void) {
    if !WAITING.swap(false, Ordering::AcqRel) {
       return;
    }
-   let asked = std::mem::take(&mut *ASKED.lock().unwrap_or_else(PoisonError::into_inner));
+   let asked = std::mem::take(&mut *asked());
    let Some(Some(functions)) = FUNCTIONS.get() else {
       return;
    };
    for question in asked {
+      if question.given_up.load(Ordering::Acquire) {
+         continue;
+      }
       // SAFETY: the functions are the running client's, and the state is
       // forwarded from the caller.
       let outgoing = unsafe { sent(functions, state, question.channel, &question.text) };
@@ -242,6 +269,16 @@ mod tests {
       assert_eq!(send("  1+1=2 \n"), message("1+1=2", 0));
       assert_eq!(send("hi @alex :)"), message("hi <@42> 🙂", 0));
       assert_eq!(send("@silent 1+1=2"), message("1+1=2", 1 << 12));
+   }
+
+   #[test]
+   fn a_question_taken_back_is_not_asked() {
+      let (_late, given_up) = queue(7, "late");
+      let (_waiting, _) = queue(7, "waiting");
+      take_back(&given_up);
+      let left = std::mem::take(&mut *asked());
+      let left = left.iter().map(|question| &*question.text);
+      assert_eq!(left.collect::<Vec<_>>(), ["waiting"]);
    }
 
    #[test]
