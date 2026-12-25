@@ -575,6 +575,23 @@ scenario!(
 );
 
 scenario!(
+   every_channel_is_about_incoming_messages_not_yours,
+   |app| {
+      google(app, "Salut", "en");
+      app.setting("translateSent").switch(true);
+      app.setting("everywhere").switch(true);
+      let listed = app.server();
+      on_server(app, TRANSLATE_NEW, listed);
+      let _ = app.server().channel().open();
+
+      let posted = app.post(Draft::new("hello")).expect("the message goes out");
+
+      assert_eq!(posted.content(), "hello");
+      assert!(!asked_with(app, "query.text=hello"));
+   }
+);
+
+scenario!(
    shows_your_message_as_you_typed_it_when_it_comes_back,
    |app| {
       google(app, "Hello", "es");

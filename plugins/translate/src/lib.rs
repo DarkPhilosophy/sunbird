@@ -886,10 +886,15 @@ const TURNED_OFF: &str = "translating your messages was turned off, sent as type
 /// meanwhile lets it go as typed, so a message is never lost.
 async fn release_translated(token: u64, held: Held) {
    let translated = async {
-      if !held.listed && !server_of(held.channel).await.is_some_and(listed_server) {
+      let server = if held.listed {
+         None
+      } else {
+         server_of(held.channel).await
+      };
+      if !sends_translated(held.channel, server) {
          write(
             Level::Info,
-            "this channel is not in a listed server, sent as typed",
+            "this channel is not listed, nor its server, sent as typed",
          );
          return None;
       }
@@ -1637,8 +1642,14 @@ async fn server_of(channel: u64) -> Option<u64> {
       .filter(|server| *server != 0)
 }
 
-fn listed_server(server: u64) -> bool {
-   Prefs::load().everywhere || chosen(SERVERS).contains(&server)
+/// Whether your messages in `channel` of `server` go out translated: in every
+/// chat while no place is listed, else only in the listed ones. What
+/// [`EVERYWHERE`] says is about the messages that come in.
+fn sends_translated(channel: u64, server: Option<u64>) -> bool {
+   let (servers, channels) = (chosen(SERVERS), chosen(CHANNELS));
+   (servers.is_empty() && channels.is_empty())
+      || channels.contains(&channel)
+      || server.is_some_and(|server| servers.contains(&server))
 }
 
 fn base_language(code: &str) -> String {
@@ -2538,12 +2549,9 @@ impl Plugin for Translate {
       let Some(channel) = request.channel else {
          return keep;
       };
-      let (servers, channels) = (chosen(SERVERS), chosen(CHANNELS));
-      // Every chat while nothing is picked, else only the
-      // picked ones.
-      let listed = (servers.is_empty() && channels.is_empty()) || channels.contains(&channel);
       // A channel's server takes a query, so the release checks it.
-      if !listed && servers.is_empty() {
+      let listed = sends_translated(channel, None);
+      if !listed && chosen(SERVERS).is_empty() {
          return keep;
       }
       let Some(text) = body.text() else {
