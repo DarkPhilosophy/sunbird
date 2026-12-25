@@ -67,8 +67,9 @@ SOURCES = {
    # The discord.com stylesheets with the theme blocks, by web build (2026-12-11 and
    # 2026-12-25). Each mobile build names the one of its time: a token the web adds
    # later may fit an older table too, and would leave a slot there without a name.
-   # Discord serves only current assets: once one 404s, take the stylesheet the
+   # Discord serves only current assets: once the newest 404s, take the stylesheet the
    # live client loads that defines `.theme-dark` blocks and update all three fields.
+   # That can't stand in for an older one, whose lists would lose names.
    "web-692354": {
       "file": "web/952007.df6648b5564f03da.css",
       "url": "https://discord.com/assets/952007.df6648b5564f03da.css",
