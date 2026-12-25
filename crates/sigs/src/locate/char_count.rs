@@ -101,11 +101,10 @@ pub fn char_count(ix: &Index<'_>) -> Found<CharCount> {
    })
 }
 
-/// On Windows x64 a 19-byte string can pass the same length. The formatter
+/// From 2.0.101989 a 19-byte string can pass the same length. The formatter
 /// takes a local output buffer as its second argument and the size must reach
 /// the call.
 fn digit_sites(isa: Isa, elements: impl IntoIterator<Item = Vec<Step>>) -> Found<Vec<usize>> {
-   let win64 = matches!(isa, Isa::X86_64 { win64: true });
    let buf = isa.arg(1).ok_or("no second argument register")?;
    let third = isa.arg(2).ok_or("no third argument register")?;
    let mut sites = Vec::new();
@@ -115,9 +114,8 @@ fn digit_sites(isa: Isa, elements: impl IntoIterator<Item = Vec<Step>>) -> Found
             && steps[at.saturating_sub(3)..at]
                .iter()
                .any(|before| matches!(before.op, Op::Imm { reg, value: DIGITS } if reg == third))
-            && (!win64
-               || (matches!(regs[usize::from(buf)], Val::Stack(_))
-                  && regs[usize::from(third)] == Val::Imm(DIGITS)))
+            && matches!(regs[usize::from(buf)], Val::Stack(_))
+            && regs[usize::from(third)] == Val::Imm(DIGITS)
          {
             sites.push((target, step.at));
          }
