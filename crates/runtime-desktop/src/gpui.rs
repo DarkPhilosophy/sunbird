@@ -2470,7 +2470,7 @@ fn beside_time(marks: &[Piece]) -> Option<Piece> {
 /// Whether a mark draws under the content: text always does, and icons where
 /// none shows over the row (`hovered`). One whose icon could not be drawn may
 /// hold neither.
-fn under_content(mark: &Piece, hovered: bool) -> bool {
+const fn under_content(mark: &Piece, hovered: bool) -> bool {
    if mark.icons.is_empty() {
       !mark.text.is_empty()
    } else {
