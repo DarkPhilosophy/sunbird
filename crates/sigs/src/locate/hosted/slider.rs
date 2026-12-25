@@ -13,7 +13,6 @@ use crate::{
    Found,
    index::{
       Index,
-      Isa,
       Native,
       Op,
       Reg,
@@ -115,8 +114,7 @@ pub fn slider(ix: &Index<'_>) -> Found<Option<Slider>> {
    let candidates = match made {
       Some(new) => vec![new],
       None if inlines => return Ok(None),
-      None if matches!(ix.isa, Isa::X86_64 { win64: true }) => windows_candidates(ix),
-      None => Vec::new(),
+      None => shared_candidates(ix),
    };
    if candidates.is_empty() {
       return Err(misses.join("; "));
@@ -167,9 +165,9 @@ fn constructors(calls: Vec<Call>, hit: usize, anchor: &[u8]) -> impl Iterator<It
       .map(|call| call.callee)
 }
 
-/// Windows 101989 uses the zoom and volume ids on multiple pages. A call
-/// taking one of those ids may build another kind of control.
-fn windows_candidates(ix: &Index<'_>) -> Vec<usize> {
+/// From 101989 the zoom and volume ids are on multiple pages. A call taking
+/// one of those ids may build another kind of control.
+fn shared_candidates(ix: &Index<'_>) -> Vec<usize> {
    let mut candidates = Vec::new();
    for anchor in ANCHORS {
       for hit in ix.text(anchor) {
