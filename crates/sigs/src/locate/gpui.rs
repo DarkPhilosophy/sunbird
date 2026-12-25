@@ -1074,8 +1074,7 @@ fn force_update_arm64(ix: &Index<'_>) -> Found<ForceUpdate> {
             handler_check(ix, &steps[past..steps.len().min(past + REACH)])?;
          Some((handler, compare, ix.isa.arg(2)?, offset))
       };
-      let (Some(bound), Some((holder, from, msg, validation))) =
-         (bound, inline.or_else(handled))
+      let (Some(bound), Some((holder, from, msg, validation))) = (bound, inline.or_else(handled))
       else {
          continue;
       };
