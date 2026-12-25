@@ -63,15 +63,21 @@ const MAX_PATH: u16 = 260;
 /// `SHCNE_UPDATEITEM` with `SHCNF_PATHW`: this file changed.
 const UPDATE_ITEM: (i32, u32) = (0x2000, 0x0005);
 
-/// `IShellLinkW`'s vtable, with the slots this does not call left as padding.
+/// The common prefix of every COM interface's vtable.
 #[repr(C)]
-struct ShellLink {
+struct Unknown {
    query_interface: unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> i32,
    _add_ref:        usize,
    release:         unsafe extern "system" fn(*mut c_void) -> u32,
-   get_path:        unsafe extern "system" fn(*mut c_void, *mut u16, i32, *mut c_void, u32) -> i32,
-   _to_icon:        [usize; 13],
-   set_icon:        unsafe extern "system" fn(*mut c_void, *const u16, i32) -> i32,
+}
+
+/// `IShellLinkW`'s vtable, with the slots this does not call left as padding.
+#[repr(C)]
+struct ShellLink {
+   unknown:  Unknown,
+   get_path: unsafe extern "system" fn(*mut c_void, *mut u16, i32, *mut c_void, u32) -> i32,
+   _to_icon: [usize; 13],
+   set_icon: unsafe extern "system" fn(*mut c_void, *const u16, i32) -> i32,
 }
 
 /// `IPersistFile`'s vtable up to `Save`.
@@ -121,7 +127,7 @@ impl Com {
 impl Drop for Com {
    fn drop(&mut self) {
       // SAFETY: the object is live and this guard holds its reference.
-      unsafe { (self.vtable::<ShellLink>().release)(self.0) };
+      unsafe { (self.vtable::<Unknown>().release)(self.0) };
    }
 }
 
@@ -180,7 +186,7 @@ fn point(shortcut: &Path, launcher: &Path, icon: &[u16]) -> Result<(), Error> {
    let mut raw = ptr::null_mut();
    // SAFETY: a live `IShellLinkW`.
    check(
-      unsafe { (shell.query_interface)(link.0, &IPERSIST_FILE, &raw mut raw) },
+      unsafe { (shell.unknown.query_interface)(link.0, &IPERSIST_FILE, &raw mut raw) },
       "QueryInterface",
    )?;
    let file = Com(raw);
