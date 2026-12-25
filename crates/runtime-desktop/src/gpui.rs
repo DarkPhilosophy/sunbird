@@ -2379,22 +2379,15 @@ pub fn wrap_with_accessories(
       return false;
    }
 
-   // Marks show beside the text while the pointer is over the row, where a
-   // row can tell, else with the header pieces under the content.
-   let marks = marks
+   // An icon shows beside the time while the pointer is over the row, where a
+   // row can tell. The other marks stand with the header pieces under the
+   // content.
+   let hovered = mark_layer(&b, marks);
+   let under = header
       .iter()
-      // One whose icon could not be drawn, say.
-      .filter(|mark| !mark.icons.is_empty() || !mark.text.is_empty())
+      .chain(marks.iter().filter(|mark| under_content(mark, hovered.is_some())))
       .cloned()
       .collect::<Vec<_>>();
-   let hovered = (!marks.is_empty())
-      .then(|| mark_layer(&b, &marks))
-      .flatten();
-   let under = if hovered.is_some() {
-      header.to_vec()
-   } else {
-      [header, &marks].concat()
-   };
    if !under.is_empty() || !lines.is_empty() {
       let mut acc_box = b.v_stack(2.0);
       // Indent accessories under the message text column, which starts
@@ -2463,21 +2456,31 @@ const MARK_TOP: f32 = 0.46875;
 #[cfg(x86_desktop)]
 const MARK_PX: f32 = 8.0;
 
-/// The first of `marks` with its first icon alone, all that fits beside the
-/// time. `None` when it is text.
+/// The first icon of `marks`, all that fits beside the time.
 #[cfg(x86_desktop)]
 fn beside_time(marks: &[Piece]) -> Option<Piece> {
    let mut mark = marks
-      .first()
-      .filter(|mark| !mark.icons.is_empty())?
+      .iter()
+      .find(|mark| !mark.icons.is_empty())?
       .clone();
    mark.icons.truncate(1);
    Some(mark)
 }
 
-/// The first of `marks` over the row of a message without a header, left of
-/// its time and seen only while the pointer is over the row, so it takes no
-/// line. `None` where a `Div` takes no hover style, and for text.
+/// Whether a mark draws under the content: text always does, and icons where
+/// none shows over the row (`hovered`). One whose icon could not be drawn may
+/// hold neither.
+fn under_content(mark: &Piece, hovered: bool) -> bool {
+   if mark.icons.is_empty() {
+      !mark.text.is_empty()
+   } else {
+      !hovered
+   }
+}
+
+/// The first icon of `marks` over the row of a message without a header, left
+/// of its time and seen only while the pointer is over the row, so it takes no
+/// line. `None` without one, and where a `Div` takes no hover style.
 #[cfg(x86_desktop)]
 fn mark_layer(b: &Builder, marks: &[Piece]) -> Option<RawDiv> {
    /// Set once a layer took no hover style, after which none is tried.
@@ -3325,11 +3328,21 @@ mod tests {
 
    #[cfg(x86_desktop)]
    #[test]
-   fn one_icon_shows_beside_the_time() {
+   fn one_icon_shows_beside_the_time_and_text_under_the_content() {
       let shown = |icons: &[usize]| super::beside_time(&marks(icons)).map(|mark| mark.icons.len());
       assert_eq!(shown(&[1]), Some(1));
       assert_eq!(shown(&[3, 1]), Some(1));
-      assert_eq!(shown(&[0, 1]), None, "text has no room there");
+      assert_eq!(shown(&[0, 1]), Some(1), "text takes no icon's place");
+      assert_eq!(shown(&[0]), None, "text has no room there");
       assert_eq!(shown(&[]), None);
+
+      let under = |hovered| {
+         marks(&[1, 0, 2])
+            .iter()
+            .map(|mark| super::under_content(mark, hovered))
+            .collect::<Vec<_>>()
+      };
+      assert_eq!(under(true), [false, true, false]);
+      assert_eq!(under(false), [true, true, true]);
    }
 }
