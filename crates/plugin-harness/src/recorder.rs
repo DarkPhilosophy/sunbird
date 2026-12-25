@@ -136,6 +136,8 @@ struct State {
    composed: Vec<String>,
    /// Whether files wait in the open channel's message box.
    files:    bool,
+   /// Whether Discord would hear of a message only this device has.
+   tells:    bool,
    /// The banners the plugins showed, as title and body.
    banners:  Vec<(String, String)>,
    /// The themes and fonts the plugins have on.
@@ -319,6 +321,7 @@ impl Recorder {
             copied:   Vec::new(),
             composed: Vec::new(),
             files:    false,
+            tells:    false,
             banners:  Vec::new(),
             looks:    Vec::new(),
             sounds:   Vec::new(),
@@ -562,6 +565,10 @@ impl Recorder {
 
    pub fn attach_file(&self) {
       self.with(|state| state.files = true);
+   }
+
+   pub fn tells_of_local(&self) {
+      self.with(|state| state.tells = true);
    }
 
    /// Whether a picker or a recording has an answer waiting.
@@ -1253,7 +1260,7 @@ impl Platform for Recorder {
    }
 
    fn hides_local(&self) -> bool {
-      true
+      self.with(|state| !state.tells)
    }
 
    fn start_gesture(&self, message: u64, gesture: Gesture) -> Result<(), UiRefusal> {

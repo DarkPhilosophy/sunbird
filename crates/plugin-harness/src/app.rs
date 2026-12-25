@@ -2198,6 +2198,12 @@ impl App {
       RECORDER.attach_file();
    }
 
+   /// Makes this a build that can't keep a message only this device has from
+   /// Discord.
+   pub fn tells_of_local(&self) {
+      RECORDER.tells_of_local();
+   }
+
    /// Whether the client's own `method` request to `path` with `body` reaches
    /// Discord.
    #[must_use]

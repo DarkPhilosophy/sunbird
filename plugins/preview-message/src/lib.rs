@@ -5,10 +5,13 @@ use std::cell::{
 
 use exports::sunbird::plugin::ui_handler::Event;
 use sunbird::plugin::{
+   host::current_user,
    messages::{
       LocalMessage,
       PreviewError,
       composer_draft,
+      sent_as,
+      show_local,
    },
    types::{
       Icon,
@@ -20,6 +23,7 @@ use sunbird::plugin::{
       Component,
       Mounted,
       Node,
+      current_place,
       mount,
       toast,
    },
@@ -41,6 +45,21 @@ thread_local! {
    static BUTTON: RefCell<Option<(Node, Mounted)>> = const { RefCell::new(None) };
    static PRESS: Cell<u64> = const { Cell::new(0) };
    static PREVIEW: RefCell<Option<LocalMessage>> = const { RefCell::new(None) };
+}
+
+/// Shows `text` as a made-up bot's message, for builds where Discord would hear
+/// of one of the user's own. A bot's never counts as read by them.
+async fn as_a_bot(
+   place: Place,
+   user: Option<u64>,
+   text: String,
+) -> Result<LocalMessage, PreviewError> {
+   let sent = sent_as(place, text).await.ok_or(PreviewError::KeptBack)?;
+   // Slow hooks can finish after a switch to another channel or account.
+   if place.channel != current_place().channel || current_user() != user {
+      return Err(PreviewError::Unavailable);
+   }
+   show_local(place, &sent, "Preview").ok_or(PreviewError::Unavailable)
 }
 
 struct PreviewMessage;
@@ -70,10 +89,11 @@ impl Plugin for PreviewMessage {
       Ok(())
    }
 
-   async fn ui_event(_tag: u32, event: Event, _place: Place) {
+   async fn ui_event(_tag: u32, event: Event, place: Place) {
       if !matches!(event, Event::Press) {
          return;
       }
+      let user = current_user();
       let press = PRESS.get().wrapping_add(1);
       PRESS.set(press);
       drop(PREVIEW.take());
@@ -89,7 +109,10 @@ impl Plugin for PreviewMessage {
          });
          return;
       }
-      let preview = draft.preview().await;
+      let preview = match draft.preview().await {
+         Err(PreviewError::Unavailable) => as_a_bot(place, user, draft.text()).await,
+         preview => preview,
+      };
       // Slow hooks can finish after a newer press, which has its own preview.
       if PRESS.get() != press {
          return;
