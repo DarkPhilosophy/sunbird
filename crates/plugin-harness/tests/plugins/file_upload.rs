@@ -23,6 +23,7 @@ const HIDDEN: &str = "[\u{2065}](https://poo.wang/f/1a2b3c4d5)";
 const LITTERBOX: &str = "https://litterbox.catbox.moe/resources/internals/api.php";
 const RELAY: &str = "https://poo.wang/api/relay";
 const SENT: &str = "Sent, and the link is in your clipboard";
+const SWITCHED: &str = "You switched accounts, so the link is in your clipboard";
 
 /// Has poo.wang take a file in parts of four bytes and say it is at `link`.
 fn taking(app: &App, link: &str) {
@@ -322,6 +323,37 @@ scenario!(hands_over_a_link_discord_does_not_take, |app| {
    let toasts = app.toasts();
    assert!(toasts[0].starts_with("Discord didn't take it"));
    assert!(toasts[0].ends_with("so the link is in your clipboard"));
+});
+
+scenario!(sends_as_who_picked_the_file_after_a_switch, |app| {
+   let channel = posting(app, HIDDEN);
+   taking(app, LINK);
+   app.switch_on_fetch(42);
+
+   upload(app, "photo.png", "poo.wang");
+
+   assert_eq!(app.copied(), [LINK]);
+   if matches!(app.host(), Host::Android | Host::Ios) {
+      // A phone sends as the account in front alone.
+      assert_eq!(app.toasts(), [SWITCHED]);
+   } else {
+      assert_eq!(app.toasts(), [SENT]);
+      assert_eq!(app.requests(), [message(channel, HIDDEN)]);
+      let requests = app.raw_requests();
+      assert_eq!(requests.last().and_then(|last| last.user), Some(app.me()));
+   }
+});
+
+scenario!(types_no_link_into_the_message_of_another_account, |app| {
+   posting(app, HIDDEN);
+   taking(app, LINK);
+   app.setting("after").pick("insert");
+   app.switch_on_fetch(42);
+
+   upload(app, "photo.png", "poo.wang");
+
+   assert_eq!(app.toasts(), [SWITCHED]);
+   assert_eq!(app.copied(), [LINK]);
 });
 
 scenario!(shows_where_the_setting_says, |app| {
