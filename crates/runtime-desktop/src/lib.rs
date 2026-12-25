@@ -599,8 +599,11 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("completions", || completions::install(&image, &ix));
    feature("double_click", || double_click::pane::install(&ix));
    feature("clients", || clients::install(&image, &ix));
+   #[cfg(not(x86_desktop))]
+   log::info!("channel marks: not located on arm64, messages can't be previewed");
    // Before anything else hooks the store's code: sunhook reads on past the end
    // of a function, and refuses it over half an instruction another hook left.
+   #[cfg(x86_desktop)]
    feature("channel_marks", || {
       match located::CHANNEL_MARKS.get(&ix) {
          Ok(found) => {

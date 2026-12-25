@@ -705,7 +705,13 @@ pub const LOCATORS: &[Locator] = &[
    Locator {
       name:     "pending reply",
       families: DESKTOP,
-      run:      |ix| chat::pending_reply(ix).map(|found| format!("{found:#x}")),
+      run:      |ix| {
+         // Only previews read it, which arm64 has none of.
+         if menu::linux_arm64(ix) {
+            return Ok("Linux arm64 not supported yet".to_owned());
+         }
+         chat::pending_reply(ix).map(|found| format!("{found:#x}"))
+      },
    },
    #[cfg(desktop_locators)]
    Locator {
@@ -1286,19 +1292,31 @@ pub const LOCATORS: &[Locator] = &[
          }
       },
    },
+   #[cfg(desktop_locators)]
    Locator {
       name:     "channel marks",
-      families: ALL,
+      families: DESKTOP,
       run:      |ix| {
+         // The handler marks what you read itself there, in no function a hook
+         // could take.
+         if ix.isa == crate::index::Isa::Aarch64 {
+            return Ok("not located on arm64".to_owned());
+         }
          let found = marks::marks_of(ix)?;
-         #[cfg(desktop_locators)]
          for func in [found.last, found.read] {
             hookable(ix, func)?;
          }
-         Ok(format!(
-            "last {:#x} (message id +{:#x}), read {:#x}",
-            found.last, found.id, found.read
-         ))
+         Ok(found.to_string())
+      },
+   },
+   Locator {
+      name:     "channel marks",
+      families: MOBILE,
+      run:      |ix| {
+         if ix.isa != crate::index::Isa::Aarch64 {
+            return Ok("arm64 only".to_owned());
+         }
+         marks::marks_of(ix).map(|found| found.to_string())
       },
    },
    Locator {
