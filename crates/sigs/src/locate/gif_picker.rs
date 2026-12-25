@@ -520,10 +520,10 @@ pub fn gif_search(ix: &Index<'_>) -> Found<GifSearch> {
          {
             let (query_changed, search) = if near.contains(&a) { (a, b) } else { (b, a) };
             found.insert((search, query_changed, spawn.start));
-         } else if ix.isa == (Isa::X86_64 { win64: true })
-            && from.len() == 3
+         } else if from.len() == 3
             && spawns(&spawn)
-            && let Some((search, changed)) = win64_searches(ix, &spawn, &from, &near)
+            && let Some((search, changed)) =
+               (0..2).find_map(|delay| delayed_searches(ix, &spawn, &from, &near, delay))
          {
             found.insert((search, changed, spawn.start));
          }
@@ -539,30 +539,37 @@ pub fn gif_search(ix: &Index<'_>) -> Found<GifSearch> {
    })
 }
 
-/// Windows 2.0.101989 adds another caller of the delayed search. Only the
-/// field change handler runs from the constructor. The category search has
-/// no delay. All three replace the previous task using the same drop glue.
-fn win64_searches(
+/// From 2.0.101989 the refreshed picker is another caller of the delayed
+/// search. Only the field change handler runs from the constructor. The
+/// category search has no delay. All three replace the previous task using the
+/// same drop glue.
+///
+/// `delay` counts the arguments before the delay's nanoseconds: its seconds,
+/// which only Linux still passes.
+fn delayed_searches(
    ix: &Index<'_>,
    spawn: &Func<'_>,
    from: &[usize],
    near: &[usize],
+   delay: usize,
 ) -> Option<(usize, usize)> {
    use super::abi::{
       Abi,
       Arg,
    };
 
-   if super::stack_arity(ix, spawn).is_some() {
+   const ARGS: &[Arg] = &[Arg::Scalar, Arg::Scalar, Arg::Ptr, Arg::Ptr];
+
+   if !in_registers(ix, spawn) {
       return None;
    }
-   Abi::sret(&[Arg::Scalar, Arg::Ptr, Arg::Ptr])
+   Abi::sret(&ARGS[1 - delay..])
       .check(ix, "GIF search task", spawn.start)
       .ok()?;
    let mut sites = Vec::new();
    let mut replace = None;
    let cx = ix.isa.arg(2)?;
-   let task_cx = ix.isa.arg(3)?;
+   let task_cx = ix.isa.slot_arg(delay + 2)?;
    for &caller in from {
       let func = ix.function(caller)?;
       let steps = func.steps();
@@ -581,8 +588,12 @@ fn win64_searches(
          return None;
       }
       let regs = regs_of(ix, &steps[..=at]);
-      let arg = |n| Some(regs[at][usize::from(ix.isa.arg(n)?)]);
-      let (Val::Stack(out), Val::Imm(delay), Val::Stack(text)) = (arg(0)?, arg(1)?, arg(2)?) else {
+      let held = |reg: Option<Reg>| Some(regs[at][usize::from(reg?)]);
+      let (Val::Stack(out), Val::Imm(nanos), Val::Stack(text)) = (
+         held(ix.isa.slot())?,
+         held(ix.isa.slot_arg(delay))?,
+         held(ix.isa.slot_arg(delay + 1))?,
+      ) else {
          return None;
       };
       if out == text {
@@ -594,8 +605,8 @@ fn win64_searches(
             forwards = holds(task_cx);
          }
       });
-      let compatible = forwards && super::stack_arity(ix, &func).is_none();
-      sites.push((delay, near.contains(&caller), compatible, caller));
+      let compatible = forwards && in_registers(ix, &func);
+      sites.push((nanos, near.contains(&caller), compatible, caller));
    }
    search_pair(&mut sites)
 }
