@@ -6,7 +6,7 @@ use std::sync::{
    Mutex,
    Weak,
    atomic::{
-      AtomicU64,
+      AtomicU32,
       AtomicUsize,
       Ordering,
    },
@@ -41,7 +41,7 @@ struct Registration {
 static REGISTRATIONS: Mutex<Vec<Registration>> = Mutex::new(Vec::new());
 /// Registrations per [`Decoration`], read on Discord's render paths without
 /// the lock.
-static COUNTS: [AtomicUsize; 16] = [const { AtomicUsize::new(0) }; 16];
+static COUNTS: [AtomicUsize; 17] = [const { AtomicUsize::new(0) }; 17];
 
 const fn slot(decoration: Decoration) -> usize {
    match decoration {
@@ -61,6 +61,7 @@ const fn slot(decoration: Decoration) -> usize {
       Decoration::MessageMedia => 13,
       Decoration::MessageMark => 14,
       Decoration::ComposerCount => 15,
+      Decoration::TimeoutTooltip => 16,
    }
 }
 
@@ -73,6 +74,7 @@ pub fn named(name: &str) -> Option<Decoration> {
       "message-content-markup" => Decoration::MessageContentMarkup,
       "message-header" => Decoration::MessageHeader,
       "message-mark" => Decoration::MessageMark,
+      "timeout-tooltip" => Decoration::TimeoutTooltip,
       "message-text" => Decoration::MessageText,
       "member-name" => Decoration::MemberName,
       "author-name" => Decoration::AuthorName,
@@ -109,11 +111,15 @@ impl Guest {
       priority: i32,
       title: String,
    ) -> Result<Resource<Decorator>, ui::UiError> {
-      static NEXT: AtomicU64 = AtomicU64::new(1);
+      static NEXT: AtomicU32 = AtomicU32::new(1);
       if let Some(platform) = crate::platform() {
          platform.supports_decoration(decoration).map_err(refusal)?;
       }
-      let id = NEXT.fetch_add(1, Ordering::Relaxed);
+      // GPUI packs the registration and piece into a single listener pointer.
+      let id = NEXT
+         .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+         .map_err(|_| ui::UiError::Failed)?;
+      let id = u64::from(id);
       let decorator = WasmDecorator {
          id,
          plugin: self.plugin.name.clone(),
@@ -204,13 +210,12 @@ pub fn render(decoration: Decoration, id: u64) -> Vec<Rendered> {
    drawn
 }
 
-/// The session of the plugin that registered `decorator`, while it is
-/// registered.
-pub(crate) fn owner(decorator: u64) -> Option<Weak<Session>> {
+/// The session and plugin tag of `decorator`, while it is registered.
+pub(crate) fn owner(decorator: u64) -> Option<(Weak<Session>, u32)> {
    lock(&REGISTRATIONS)
       .iter()
       .find(|registration| registration.decorator.id == decorator)
-      .map(|registration| registration.session.clone())
+      .map(|registration| (registration.session.clone(), registration.tag))
 }
 
 /// Non-blocking variant of [`render`]: returns `None` if any active decorator's
@@ -276,8 +281,10 @@ fn render_one_with(decorator: u64, id: u64, wait: bool) -> Result<Option<Rendere
    let pieces = rendered
       .pieces
       .into_iter()
-      .map(|piece| {
+      .zip(0_u32..)
+      .map(|(piece, index)| {
          Piece {
+            index,
             text:  piece.text,
             color: piece.color,
             icons: piece.icons.into_iter().map(Glyph::from).collect(),
