@@ -581,7 +581,7 @@ impl Patches {
                .unwrap_or(Outcome::Text(None))
          },
          Outcome::Unsaved => {
-            let tries = self.busy.entry(key.clone()).or_default();
+            let tries = self.waited.entry(key.clone()).or_default();
             *tries += 1;
             if *tries < SAVE_TRIES {
                if self.unsaved.is_empty() {
@@ -598,6 +598,7 @@ impl Patches {
          outcome => outcome,
       };
       self.busy.remove(&key);
+      self.waited.remove(&key);
       self.pending.remove(&key);
       let again = self.stale.remove(&key);
       let Some(target) = self
@@ -1002,6 +1003,15 @@ mod tests {
       assert_eq!(asked(id, &place), 1);
       patches.evaluated(id, place.clone(), Outcome::Text(None));
       assert!(patches.results.contains_key(&key));
+
+      // The wait takes none of the asks a busy plugin gets.
+      patches.evaluated(id, place.clone(), Outcome::Unsaved);
+      patches.ask_unsaved();
+      for _ in 0..BUSY_TRIES {
+         assert_eq!(asked(id, &place), 1);
+         patches.evaluated(id, place.clone(), Outcome::Busy);
+      }
+      assert_eq!(asked(id, &place), 0);
 
       // One that is never saved is not asked about forever.
       let mut asks = 0;

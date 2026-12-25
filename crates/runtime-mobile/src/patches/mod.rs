@@ -489,6 +489,8 @@ struct Patches {
    grown:          HashSet<i32>,
    /// Questions about messages Phoenix had not saved yet.
    unsaved:        Vec<(ContributionId, Place)>,
+   /// How often each of them was asked.
+   waited:         HashMap<(ContributionId, Place), u8>,
    /// Ops for Phoenix's own nodes, sent after the batch that creates them.
    late:           Vec<Op>,
    /// Message text color plugins asked for, by message id.

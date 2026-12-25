@@ -809,12 +809,16 @@ pub fn press_context(place: &Place) -> UiContext {
    context
 }
 
-/// Whether the message at `place` is newer than what Phoenix has saved.
+/// Whether the message at `place`, which was not found, may only be too new for
+/// Phoenix to have saved it.
 fn unsaved(place: &Place) -> bool {
    /// The messages saved after one in its channel, whose keys start with it.
    const AFTER: &str = "SELECT (SELECT count(*) FROM messages m WHERE m.k > a.k AND m.k < \
                         substr(a.k, 1, 20) || ';') AS n FROM messages a WHERE a.k LIKE ? LIMIT 1";
-   const NEWEST: &str = "SELECT max(substr(k, 22)) < ? AS n FROM messages";
+   /// Whether one is not much older than the newest saved in any channel. Ten
+   /// seconds in an id make up for messages that came out of order.
+   const RECENT: &str = "SELECT max(CAST(substr(k, 22) AS INTEGER)) - (10000 << 22) < CAST(? AS \
+                         INTEGER) AS n FROM messages";
    let (anchor, offset) = match place {
       Place::Message(id) => (id, 0),
       Place::MessageNear { anchor, offset } if *offset > 0 => (anchor, *offset),
@@ -835,8 +839,9 @@ fn unsaved(place: &Place) -> bool {
       }
    };
    match number(AFTER, format!("%:{anchor:0>20}")) {
-      Some(after) => after < i64::from(offset),
-      None => number(NEWEST, format!("{anchor:0>20}")) == Some(1),
+      // One asked for by its own id was saved since it was looked for.
+      Some(after) => offset == 0 || after < i64::from(offset),
+      None => number(RECENT, anchor.clone()) == Some(1),
    }
 }
 
