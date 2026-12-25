@@ -660,6 +660,9 @@ pub fn remove(id: ContributionId) {
       .retain(|(contribution, _), _| *contribution != id);
    // An answer on its way for it asks nothing further.
    state.stale.retain(|(contribution, _)| *contribution != id);
+   state
+      .waited
+      .retain(|(contribution, _), _| *contribution != id);
    drop(state);
    queue(Job::Refresh(target));
 }
@@ -895,6 +898,9 @@ pub fn forget(plugin: &str) {
    state
       .stale
       .retain(|(contribution, _)| !gone.contains(contribution));
+   state
+      .waited
+      .retain(|(contribution, _), _| !gone.contains(contribution));
    let had_commands = state
       .commands
       .iter()

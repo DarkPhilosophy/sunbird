@@ -43,8 +43,8 @@ use crate::patches::{
 /// seen busy with READY on a phone, while the worker's other jobs go between.
 const BUSY_TRIES: u8 = 16;
 /// How often and how far apart it is asked about a message Phoenix has yet to
-/// save, which took it up to 2.5 seconds.
-const SAVE_TRIES: u8 = 5;
+/// save, which took it up to 2.6 seconds. The first wait can be shorter.
+const SAVE_TRIES: u8 = 6;
 const SAVE_WAIT: Duration = Duration::from_secs(1);
 
 impl Patches {
