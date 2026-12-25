@@ -2010,11 +2010,13 @@ fn lookup_modal_action(id: u64) -> Option<ModalAction> {
    modal_actions().held.get(&id).map(|(_, action)| action.clone())
 }
 
-/// Whether a panel's card or a slider's thumb is being dragged, or a released
-/// thumb is settling. Both follow the OS pointer between frames, so frames
-/// have to keep coming while one is.
+/// Whether a drag or a released slider thumb's settling is live. Drags follow
+/// the OS pointer between frames, so frames have to keep coming meanwhile.
 pub fn drag_live() -> bool {
-   crate::floating_panels::dragging() || crate::slider::held() || crate::dm_list::dragging()
+   crate::floating_panels::dragging()
+      || crate::slider::held()
+      || crate::dm_list::dragging()
+      || crate::notices::swiping()
 }
 
 // ---------------------------------------------------------------------------
@@ -5944,7 +5946,7 @@ impl Tree<'_> {
       let chosen = options
          .iter()
          .find_map(|(label, chosen, _)| chosen.then_some(label.as_str()))
-         .unwrap_or_default();
+         .unwrap_or("Select");
       let mut block = gpui::v_stack(0.0)?;
       gpui::style_div(&mut block, |s| s.length(s.at.size[0], W_FULL));
       crate::floating_panels::leave_press_to_control(&mut block);

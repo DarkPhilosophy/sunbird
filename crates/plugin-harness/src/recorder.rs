@@ -32,6 +32,7 @@ use phoenix_runtime::{
    ButtonSpec,
    ChoiceSpec,
    CommandRefusal,
+   Decoration,
    DmListLayoutSpec,
    Face,
    Gesture,
@@ -1088,6 +1089,16 @@ impl Platform for Recorder {
    fn completions_removed(&self, id: u64) {
       record(format!("completions_removed {id:?}"));
       self.free(&format!("completions {id}"));
+   }
+
+   fn supports_decoration(&self, decoration: Decoration) -> Result<(), UiRefusal> {
+      self.with(|state| {
+         match (decoration, state.host) {
+            (Decoration::TimeoutTooltip, Host::Linux | Host::Windows) => Ok(()),
+            (Decoration::TimeoutTooltip, _) => Err(UiRefusal::NotOnThisPlatform),
+            _ => Ok(()),
+         }
+      })
    }
 
    fn decorator_removed(&self, decorator: &WasmDecorator) {
