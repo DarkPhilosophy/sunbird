@@ -390,6 +390,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "magnet-links"
+version = "0.1.1"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "member-count"
 version = "1.1.0"
 dependencies = [

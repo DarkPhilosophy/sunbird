@@ -18,6 +18,7 @@ use phoenix_runtime::{
    Chosen,
    CommandOutcome,
    Decoration,
+   DecorationHit,
    DmListLayoutSpec,
    DmSectionEvent,
    Gesture,
@@ -2003,9 +2004,29 @@ impl App {
    }
 
    /// Press a particular decoration, including a stale one, or the row itself.
+   #[must_use]
    pub fn click_on(&self, message: &Message, held: HeldKeys, decorator: Option<u64>) -> bool {
+      self.click_piece(
+         message,
+         held,
+         decorator.map(|decorator| {
+            DecorationHit {
+               decorator,
+               piece: 0,
+            }
+         }),
+      )
+   }
+
+   /// Press a particular piece, or the message itself.
+   pub fn click_piece(
+      &self,
+      message: &Message,
+      held: HeldKeys,
+      hit: Option<DecorationHit>,
+   ) -> bool {
       RECORDER.hold(held);
-      let taken = phoenix_runtime::wasm_message_click(&message.json(), decorator);
+      let taken = phoenix_runtime::wasm_message_click(&message.json(), hit);
       RECORDER.hold(HeldKeys::default());
       self.session.wait().expect("the plugin settles");
       taken

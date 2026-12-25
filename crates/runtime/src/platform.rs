@@ -174,6 +174,14 @@ pub struct PanelSpec {
 /// The wait for the shortcut [`Platform::record_shortcut`] started recording.
 pub type ShortcutWait = Box<dyn FnOnce() -> Option<ShortcutSpec> + Send>;
 
+pub type ChoiceWait = Box<dyn FnOnce() -> Result<Option<u32>, UiRefusal>>;
+
+/// A choice that can be dismissed while its caller waits off the UI thread.
+pub struct OpenChoice {
+   pub wait:    ChoiceWait,
+   pub dismiss: Box<dyn FnOnce() + Send>,
+}
+
 /// Why the platform could not do what a wasm plugin asked.
 #[derive(Clone, Copy, Debug)]
 pub enum UiRefusal {
@@ -396,7 +404,7 @@ pub enum SoundSource {
 }
 
 /// Where a wasm plugin's decorator draws, and what an item's id names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Decoration {
    /// Under a message's content, by message id.
    MessageContent,
@@ -459,9 +467,18 @@ pub struct Glyph {
 /// One run of what a wasm decorator drew. Colors are 32-bit ARGB.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Piece {
+   /// Position in the plugin's list before empty runs were skipped.
+   pub index: u32,
    pub text:  String,
    pub color: Option<u32>,
    pub icons: Vec<Glyph>,
+}
+
+/// A press on a piece of a registered message decorator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DecorationHit {
+   pub decorator: u64,
+   pub piece:     u32,
 }
 
 /// What one wasm decorator drew for one item.
@@ -1889,6 +1906,12 @@ pub trait Platform: Sync {
       None
    }
 
+   /// Message `id` as JSON, as the client fetched it, for messages its cache
+   /// does not store. Asked once the cache has none.
+   fn fetched_message(&self, _id: u64) -> Option<Arc<str>> {
+      None
+   }
+
    /// Asks every visible window for a frame, for a native library drawing
    /// something that moves.
    fn request_frames(&self) {}
@@ -1917,10 +1940,20 @@ pub trait Platform: Sync {
    /// Discord's UI threads.
    fn choose(
       &self,
+      title: Option<&str>,
+      message: Option<&str>,
+      options: &[ChoiceSpec],
+   ) -> Result<Option<u32>, UiRefusal> {
+      (self.open_choice(title, message, options)?.wait)()
+   }
+
+   /// Publish the dialog before returning, without waiting for an answer.
+   fn open_choice(
+      &self,
       _title: Option<&str>,
       _message: Option<&str>,
       _options: &[ChoiceSpec],
-   ) -> Result<Option<u32>, UiRefusal> {
+   ) -> Result<OpenChoice, UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
    }
 

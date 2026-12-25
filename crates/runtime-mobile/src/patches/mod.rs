@@ -168,19 +168,21 @@ pub enum Place {
    Guild(Option<String>),
 }
 
-#[derive(Clone)]
-pub struct Rendered {
+#[derive(Clone, Default)]
+pub struct Piece {
+   pub index: u32,
    pub text:  String,
    pub color: Option<i64>,
+   /// Image URI and optional fill color.
+   pub icons: Vec<(String, Option<i64>)>,
+}
+
+#[derive(Clone)]
+pub struct Rendered {
+   pub pieces: Vec<Piece>,
    /// Under a message's content: the color of its author and text (32-bit
    /// ARGB).
-   pub tint:  Option<i64>,
-   /// Images drawn after names by member and header decorations, and as a
-   /// message's mark.
-   pub icons: Vec<String>,
-   /// The color a message's mark fills its images with (32-bit ARGB), which
-   /// other places show as they are.
-   pub icon_tint: Option<i64>,
+   pub tint:   Option<i64>,
 }
 
 /// A plugin's answer for one place: the text it renders, or whether its row
@@ -298,6 +300,7 @@ pub struct UiContext {
 #[derive(Clone)]
 enum Handler {
    Press {
+      piece:        Option<u32>,
       contribution: ContributionId,
       place:        Place,
       dismiss:      bool,
