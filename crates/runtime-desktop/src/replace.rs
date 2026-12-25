@@ -47,6 +47,14 @@ const REACH: usize = 0x400;
 /// Hooks the parse from [`crate::prepare`], once the registry is read and
 /// before Discord's threads run.
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+   // The parse takes its return slot as an argument of its own there, where
+   // the detour's thunk expects it in `x8`.
+   if cfg!(not(x86_desktop)) {
+      log::info!(
+         "message replace: arm64 not supported yet, plugins can't take stickers off drawn messages"
+      );
+      return;
+   }
    let found = crate::located::get("message::update_parse", || {
       let handler =
          gateway::original_handler("MESSAGE_UPDATE").ok_or("no MESSAGE_UPDATE handler")?;
