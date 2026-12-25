@@ -308,11 +308,12 @@ impl Patches {
    fn pressed(&self, node: i32, handler: Handler, frames: &mut Vec<Vec<u8>>) {
       match handler {
          Handler::Press {
+            piece,
             contribution,
             place,
             dismiss,
          } => {
-            queue(Job::Press(contribution, place));
+            queue(Job::Press(contribution, place, piece));
             let slot = self.slots.iter().find(|slot| slot.all.contains(&node));
             if !dismiss {
                return;

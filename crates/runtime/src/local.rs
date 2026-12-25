@@ -21,7 +21,10 @@ use std::{
 use serde::Serialize;
 use serde_json::value::RawValue;
 
-use crate::gateway;
+use crate::{
+   DecorationHit,
+   gateway,
+};
 
 const DISCORD_EPOCH_MS: u64 = 1_420_070_400_000;
 const EPHEMERAL: u32 = 1 << 6;
@@ -50,10 +53,19 @@ pub fn progress(id: u64) -> Option<f32> {
 }
 
 /// The label of the link under message `id`, when it has one. A press on it is
-/// a click on what decorator `id` drew.
+/// [`action_hit`].
 #[must_use]
 pub fn action(id: u64) -> Option<Arc<str>> {
    actions().get(&id).cloned()
+}
+
+/// A press on the link under message `id`, which stands in for a decorator.
+#[must_use]
+pub const fn action_hit(id: u64) -> DecorationHit {
+   DecorationHit {
+      decorator: id,
+      piece:     0,
+   }
 }
 
 /// Whether any message shown here has a bar or a link.
