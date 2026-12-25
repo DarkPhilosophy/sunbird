@@ -3023,6 +3023,15 @@ impl Setting<'_> {
       self.shown().title
    }
 
+   /// The text it holds.
+   #[must_use]
+   pub fn typed(&self) -> String {
+      match self.shown().control {
+         phoenix_runtime::Control::Text(text) => text,
+         _ => panic!("{} holds no text", self.key),
+      }
+   }
+
    /// Whether its switch shows as on.
    #[must_use]
    pub fn is_on(&self) -> bool {

@@ -1086,19 +1086,33 @@ fn pick(key: &str, id: u64, on: bool) {
 }
 
 /// Moves IDs an earlier build kept in storage from the menus into their
-/// setting.
+/// setting. The stored list goes on a later start, one that finds them all in
+/// the setting: before that it is not known to be saved.
 fn adopt_stored(key: &str) {
    let Some(json) = storage::get(key) else {
       return;
    };
    let mut list = chosen(key);
+   let saved = list.len();
    for id in ids(json.trim().trim_matches('"')) {
       if !list.contains(&id) {
          list.push(id);
       }
    }
-   keep_chosen(key, &list);
-   storage::delete(key);
+   if list.len() == saved {
+      storage::delete(key);
+   } else {
+      keep_chosen(key, &list);
+   }
+}
+
+/// Has a stored list [`adopt_stored`] left follow its setting, or the next
+/// start would bring back a place taken off since.
+fn follow_setting(key: &str) {
+   if storage::get(key).is_some() {
+      let list = chosen(key).iter().map(u64::to_string).collect::<Vec<_>>();
+      store_text(key, &list.join(","));
+   }
 }
 
 /// Moves a switch an earlier build kept in storage as `old` into setting
@@ -2406,7 +2420,11 @@ impl Plugin for Translate {
       match key {
          // Off is also what the dialog sets for no chat at all.
          OptionsKey::Everywhere if options.everywhere => store_flag(NOWHERE, false),
-         OptionsKey::Servers | OptionsKey::Channels => store_flag(NOWHERE, false),
+         OptionsKey::Servers | OptionsKey::Channels => {
+            store_flag(NOWHERE, false);
+            follow_setting(SERVERS);
+            follow_setting(CHANNELS);
+         },
          OptionsKey::Target => store_text(INCOMING, options.target.trim()),
          OptionsKey::SentTarget => store_text(OUTGOING, options.sent_target.trim()),
          OptionsKey::Replace => store_flag(IN_PLACE, options.replace),

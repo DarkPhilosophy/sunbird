@@ -1250,6 +1250,38 @@ scenario!(the_settings_page_shows_what_the_dialog_switched, |app| {
    assert!(!sent.is_on() && !everywhere.is_on());
 });
 
+/// What the plugin's storage file holds.
+fn stored() -> String {
+   let path = phoenix_runtime::state().unwrap().storage_path("translate");
+   std::fs::read_to_string(path).unwrap()
+}
+
+scenario!(
+   keeps_an_earlier_list_until_the_setting_is_saved,
+   storage = Some(r#"{"servers":"42,43","channels":"44"}"#),
+   |app| {
+      assert_eq!(app.setting("servers").typed(), "42,43");
+      assert!(stored().contains("42,43") && stored().contains("44"));
+
+      app.restart();
+      assert_eq!(app.setting("servers").typed(), "42,43");
+      assert_eq!(app.setting("channels").typed(), "44");
+      assert!(!stored().contains("42") && !stored().contains("44"));
+   }
+);
+
+scenario!(
+   never_brings_back_a_place_taken_off_an_earlier_list,
+   storage = Some(r#"{"servers":"42,43"}"#),
+   |app| {
+      app.setting("servers").text("43");
+
+      app.restart();
+
+      assert_eq!(app.setting("servers").typed(), "43");
+   }
+);
+
 scenario!(
    takes_the_switches_an_earlier_build_stored,
    storage = Some(r#"{"autoOutgoing":true,"everywhereChosen":false}"#),
