@@ -53,6 +53,7 @@ use phoenix_runtime::update::{
 use phoenix_runtime::{
    ButtonSpec,
    ChoiceSpec,
+   Decoration,
    Error,
    FilePick,
    Here,
@@ -157,6 +158,17 @@ impl Platform for Mobile {
       body: Vec<u8>,
    ) -> Result<Response, DiscordError> {
       discord::send(method, path, headers, body)
+   }
+
+   fn discord_as(
+      &self,
+      user: u64,
+      method: &str,
+      path: &str,
+      headers: Vec<(String, String)>,
+      body: Vec<u8>,
+   ) -> Result<Response, DiscordError> {
+      discord::send_as(user, method, path, headers, body)
    }
 
    fn authorize(&self, request: &Authorization) -> Result<String, DiscordError> {
@@ -602,6 +614,13 @@ impl Platform for Mobile {
    fn place_action(&self, id: u64, side: MenuSide, row: &str) -> Result<(), UiRefusal> {
       side.on_mobile(row)?;
       patches::wasm::action_to_top(id)
+   }
+
+   fn supports_decoration(&self, decoration: Decoration) -> Result<(), UiRefusal> {
+      if decoration == Decoration::TimeoutTooltip {
+         return Err(UiRefusal::NotOnThisPlatform);
+      }
+      Ok(())
    }
 
    fn decorator_added(&self, decorator: &WasmDecorator) {
