@@ -347,19 +347,18 @@ pub enum SectionArgs {
 
 /// The User Settings renderer and the first page byte it reads.
 ///
-/// Windows x64 2.0.101989 dropped `privacy-loading`. When it's absent,
-/// require the Accessibility and Developer Options ids in the same renderer.
+/// 2.0.101989 dropped `privacy-loading`. When it's absent, require the
+/// Accessibility and Developer Options ids in the same renderer.
 pub fn settings_section(ix: &Index<'_>) -> Found<Section> {
    const HEAD: usize = 96;
 
    let privacy = ix.literal(b"privacy-loading");
-   let renderers =
-      if privacy.is_empty() && matches!(ix.isa, crate::index::Isa::X86_64 { win64: true }) {
-         ix.literal(b"accessibility-loading")
-            .and(&ix.literal(b"developer-options-loading"))
-      } else {
-         privacy
-      };
+   let renderers = if privacy.is_empty() {
+      ix.literal(b"accessibility-loading")
+         .and(&ix.literal(b"developer-options-loading"))
+   } else {
+      privacy
+   };
    let func = renderers.one("settings page loading ids load")?;
    // The hidden return pointer takes the first argument register on x86-64
    // and x8 on arm64, so `self` arrives second or first.
