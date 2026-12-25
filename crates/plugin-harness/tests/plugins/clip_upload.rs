@@ -340,6 +340,18 @@ scenario!(says_when_the_channel_takes_no_files, |app| {
    assert_eq!(sent(app), cleaned_up(channel)[..1]);
 });
 
+scenario!(says_when_the_account_has_no_session, |app| {
+   let channel = app.server().channel().open();
+
+   // The harness gives a request with no answer set up as one without a session.
+   clip(app, video("isom"), None);
+
+   assert_eq!(app.toasts(), [
+      "Discord has no session for this account, so nothing was sent"
+   ]);
+   assert_eq!(app.requests(), [reservation(channel)]);
+});
+
 scenario!(sends_as_who_picked_the_file_after_a_switch, |app| {
    let channel = accepting(app, 200);
    app.switch_on_fetch(42);

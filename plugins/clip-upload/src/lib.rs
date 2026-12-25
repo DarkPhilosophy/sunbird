@@ -248,7 +248,15 @@ async fn reserve(file: &File, channel: u64, me: u64) -> Result<Slot, String> {
       body:   Some(reservation.to_json()),
    })
    .await
-   .map_err(|_| "Could not reach Discord".to_owned())
+   .map_err(|err| {
+      match err {
+         RequestError::NoSessionYet => {
+            "Discord has no session for this account, so nothing was sent"
+         },
+         _ => "Could not reach Discord",
+      }
+      .to_owned()
+   })
    .and_then(accepted)?;
    Slots::parse(&slots)
       .and_then(|slots| slots.attachments.into_iter().next())
