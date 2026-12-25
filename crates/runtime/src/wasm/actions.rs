@@ -616,7 +616,7 @@ pub fn clicked(message: &str, decorator: Option<u64>) -> bool {
          continue;
       };
       let root = lease.root();
-      let took = session.blocking("message click", async |accessor, exports| {
+      let took = session.clicking(async |accessor, exports| {
          let Some(handler) = exports.click.as_ref() else {
             return Ok(false);
          };

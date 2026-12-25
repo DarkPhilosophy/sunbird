@@ -260,11 +260,11 @@ impl Patches {
    /// row. Returns whether it is kept from Discord until they answer.
    fn hook_view(&self, node: i32, event: Key, payload: &Value, raw: &[u8]) -> bool {
       let hooked = self.event_hooks.iter().any(|hook| hook.event == event);
-      let message_id = payload
+      let place = payload
          .field(Prop::INDEX.key())
          .and_then(Value::as_i32)
-         .and_then(|index| self.row_message(node, index));
-      let clicked = double_tap::clicks(event) && message_id.is_some();
+         .and_then(|index| self.row_place(node, index));
+      let clicked = double_tap::clicks(event) && place.is_some();
       if !hooked && !clicked {
          return false;
       }
@@ -279,7 +279,7 @@ impl Patches {
          event,
          payload: payload.clone(),
          aid,
-         message_id,
+         place,
          frame: intercept.then(|| raw.to_vec()),
       });
       intercept

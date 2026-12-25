@@ -203,7 +203,7 @@ pub enum Job {
       event:      Key,
       payload:    Value,
       aid:        Option<String>,
-      message_id: Option<String>,
+      place:      Option<Place>,
       frame:      Option<Vec<u8>>,
    },
    /// A node matching one or more `phoenix.ui.onNode` watchers was created.
@@ -369,7 +369,7 @@ pub fn run(job: Job) -> Vec<Op> {
          event,
          payload,
          aid,
-         message_id,
+         place,
          frame,
       } => {
          view_event(
@@ -377,7 +377,7 @@ pub fn run(job: Job) -> Vec<Op> {
             event,
             &payload,
             aid.as_deref(),
-            message_id.as_deref(),
+            place.as_ref(),
             frame,
          )
       },
@@ -619,10 +619,10 @@ fn view_event(
    event: Key,
    payload: &Value,
    aid: Option<&str>,
-   message_id: Option<&str>,
+   place: Option<&Place>,
    frame: Option<Vec<u8>>,
 ) -> Vec<Op> {
-   let context = message_id.map(|id| press_context(&Place::Message(id.to_owned())));
+   let context = place.map(press_context);
    let message = context.as_ref().and_then(|context| context.message.as_deref());
    if message.is_some_and(|message| double_tap::tapped(node, event, payload, message)) {
       return Vec::new();
