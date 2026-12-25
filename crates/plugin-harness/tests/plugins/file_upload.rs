@@ -462,8 +462,7 @@ scenario!(asks_before_it_uploads_what_discord_refuses, |app| {
       return;
    }
    let shown = relaying(app, "png");
-   let hidden = format!("[\u{2065}]({shown})");
-   let channel = posting(app, &hidden);
+   let channel = posting(app, &shown);
 
    // Dismissed, which leaves Discord's own dialog away all the same.
    assert!(refused(app, channel, &["photo.png"]));
@@ -475,7 +474,7 @@ scenario!(asks_before_it_uploads_what_discord_refuses, |app| {
 
    app.pick(0);
    assert!(refused(app, channel, &["photo.png"]));
-   assert_eq!(app.requests(), [message(channel, &hidden)]);
+   assert_eq!(app.requests(), [message(channel, &shown)]);
 });
 
 scenario!(stops_asking_once_told_to_always_upload, |app| {
@@ -483,15 +482,14 @@ scenario!(stops_asking_once_told_to_always_upload, |app| {
       return;
    }
    let shown = relaying(app, "png");
-   let hidden = format!("[\u{2065}]({shown})");
-   let channel = posting(app, &hidden);
+   let channel = posting(app, &shown);
 
    app.pick(1);
    assert!(refused(app, channel, &["photo.png", "other.png"]));
    // A question would go unanswered here, and nothing would be sent.
    assert!(refused(app, channel, &["photo.png"]));
 
-   assert_eq!(app.requests(), [0; 3].map(|_| message(channel, &hidden)));
+   assert_eq!(app.requests(), [0; 3].map(|_| message(channel, &shown)));
 });
 
 scenario!(leaves_refused_files_to_discord_when_told_to, |app| {
@@ -499,12 +497,11 @@ scenario!(leaves_refused_files_to_discord_when_told_to, |app| {
       return;
    }
    let shown = relaying(app, "png");
-   let hidden = format!("[\u{2065}]({shown})");
-   let channel = posting(app, &hidden);
+   let channel = posting(app, &shown);
    app.setting("refused").pick("never");
    assert!(!refused(app, channel, &["photo.png"]));
 
    app.setting("refused").pick("always");
    assert!(refused(app, channel, &["photo.png"]));
-   assert_eq!(app.requests(), [message(channel, &hidden)]);
+   assert_eq!(app.requests(), [message(channel, &shown)]);
 });
