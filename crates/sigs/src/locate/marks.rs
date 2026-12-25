@@ -63,6 +63,7 @@ pub fn marks(ix: &Index<'_>, handler: usize) -> Found<Marks> {
    calls.dedup();
    let mut last = Vec::new();
    let mut read = Vec::new();
+   let mut handed_on = Vec::new();
    for callee in calls {
       let Some(func) = ix.function(callee) else {
          continue;
@@ -70,6 +71,8 @@ pub fn marks(ix: &Index<'_>, handler: usize) -> Found<Marks> {
       let steps = flow_ended(func.steps());
       if raises(ix, &steps, id) {
          read.push(callee);
+      } else if hands_on(ix, &steps, id) {
+         handed_on.push(callee);
       }
       last.extend(
          fields(ix, &steps, message)
@@ -77,6 +80,9 @@ pub fn marks(ix: &Index<'_>, handler: usize) -> Found<Marks> {
             .filter(|&(at, field, _)| raises(ix, &steps[at + 1..], field))
             .map(|(.., offset)| (callee, offset)),
       );
+   }
+   if read.is_empty() {
+      read = handed_on;
    }
    let (last, id) = one("channel's last message", &last)?;
    Ok(Marks {
@@ -154,6 +160,24 @@ fn raises(ix: &Index<'_>, steps: &[Step], entry: Reg) -> bool {
             size: 8,
          } => found |= holds(value) && seen.contains(&(base, offset)),
          _ => {},
+      }
+   });
+   found
+}
+
+/// Whether `steps` hand what `entry` holds as they start to a function that
+/// [`raises`] an option to it, as on Android since 360.12.
+fn hands_on(ix: &Index<'_>, steps: &[Step], entry: Reg) -> bool {
+   let mut found = false;
+   flow::follow(ix.isa, steps, entry, |step, holds| {
+      let Op::Call(callee) = step.op else {
+         return;
+      };
+      let given = (0..4)
+         .filter_map(|index| ix.isa.arg(index))
+         .find(|&reg| holds(reg));
+      if let (Some(given), Some(func)) = (given, ix.function(callee)) {
+         found |= raises(ix, &flow_ended(func.steps()), given);
       }
    });
    found

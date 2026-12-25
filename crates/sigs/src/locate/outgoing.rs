@@ -33,13 +33,14 @@ pub const REFUSED: u64 = u64::MAX;
 ///
 /// The chat session's function for a send takes the state's lock and calls
 /// `mentions`, then `content`. The composer's send tries `shortcut` before it.
+/// 360.8 has both crates by another name.
 pub fn outgoing(ix: &Index<'_>) -> Found<Outgoing> {
    /// The message flag `@silent` stands for.
    const SILENT: u64 = 1 << 12;
 
    let named = ix.source("expressions/src/plain_mentions.rs").callers();
    let sessions = ix
-      .source("wasm-app-workspace/src/chat_session.rs")
+      .source("-workspace/src/chat_session.rs")
       .iter()
       .filter_map(|func| {
          let calls = func.calls();
@@ -67,7 +68,7 @@ pub fn outgoing(ix: &Index<'_>) -> Found<Outgoing> {
          .is_some_and(|func| edits.iter().any(|edit| edit.start == func.start))
    };
    let mut shortcuts = ix
-      .source("wasm-app-chat/src/session/composer.rs")
+      .source("-chat/src/session/composer.rs")
       .and(&session.callers())
       .iter()
       .flat_map(Func::calls)
