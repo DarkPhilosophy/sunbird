@@ -1600,6 +1600,7 @@ fn item_field(ix: &Index<'_>, func: &Func<'_>) -> Option<usize> {
 fn only_the_published_column_has_a_caller_adding_the_rail_back() {
    use crate::index::test_image::{BASE, macho};
    const NOP: u32 = 0xD503_201F;
+   const BL_READER: u32 = 0x97FF_FFFE;
 
    let find = |copy: u32, second_edge: u32| {
       // Two column functions read the width and the rail. Only one is used to
@@ -1631,7 +1632,7 @@ fn only_the_published_column_has_a_caller_adding_the_rail_back() {
       };
       published_column(&ix, &sidebar)
    };
-   for copy in [NOP, 0x97FF_FFFE] { // bl reader
+   for copy in [NOP, BL_READER] {
       let column = find(copy, NOP).unwrap();
       assert_eq!(column.func, BASE + 16);
       assert_eq!(column.edges, [BASE + 48]);

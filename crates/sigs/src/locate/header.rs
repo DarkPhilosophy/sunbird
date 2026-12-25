@@ -1181,7 +1181,9 @@ fn added_style(ix: &Index<'_>, steps: &[Step], at: usize) -> Option<(u32, usize)
       .iter()
       .position(|step| matches!(step.op, Op::Call(_)))?;
    let passed = if reg == arg1 {
-      window[..call].iter().all(|step| step.writes & 1 << arg1 == 0)
+      window[..call]
+         .iter()
+         .all(|step| step.writes & 1 << arg1 == 0)
    } else {
       window[..call].iter().any(|step| {
          step.op

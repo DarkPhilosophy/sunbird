@@ -547,7 +547,10 @@ fn action_id(ix: &Index<'_>, func: usize, number: usize) -> Option<Vec<u8>> {
    // macOS x86-64 2.0.101557 jumps from each case to a shared `pop rbp; ret`,
    // and 2.0.102170 from some to a shared `mov edx, len` first.
    for _ in 0..JUMPS {
-      if let Some(jump) = block.iter().take(8).position(|step| matches!(step.op, Op::Jump(_)))
+      if let Some(jump) = block
+         .iter()
+         .take(8)
+         .position(|step| matches!(step.op, Op::Jump(_)))
          && !block[..jump].iter().any(|step| step.op == Op::Ret)
          && let Op::Jump(tail) = block[jump].op
          && (func.start..func.end).contains(&tail)
