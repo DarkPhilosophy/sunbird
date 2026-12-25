@@ -1259,8 +1259,8 @@ mod tests {
          .unwrap_or_else(std::sync::PoisonError::into_inner);
       let original = hook!("original", note).detour as *mut std::ffi::c_void;
       let passed = Call {
-         x: [1, 2, 3, 4, 5, 6, 7, 8],
-         d: std::array::from_fn(|at| f64::from(9 + u8::try_from(at).unwrap_or(0))),
+         x: std::array::from_fn(|at| 1 + at),
+         d: std::array::from_fn(|at| f64::from(10 + u8::try_from(at).unwrap_or(0))),
       };
       FRAMES.set(vec![Frame::default()]);
       for hook in [&DIV, &NODE, &SVG].into_iter().chain(&HOOKS) {
