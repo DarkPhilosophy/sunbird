@@ -90,6 +90,8 @@ pub mod lens;
 mod gray;
 mod paint;
 mod path;
+#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+mod players;
 #[cfg(all(windows, x86_desktop))]
 pub mod sharp;
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -158,6 +160,11 @@ use phoenix_themes::{
    },
 };
 
+#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+pub use self::paint::{
+   Shape,
+   paint_shapes,
+};
 use crate::{
    gpui_font::Handed,
    mana_theme::color_to_hsla,
@@ -309,6 +316,16 @@ fn lensing() -> bool {
 
 #[cfg(not(all(x86_desktop, any(windows, target_os = "linux"))))]
 const fn lensing() -> bool {
+   false
+}
+
+#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+fn sounding() -> bool {
+   crate::players::wanted() && supported()
+}
+
+#[cfg(not(all(x86_desktop, any(windows, target_os = "linux"))))]
+const fn sounding() -> bool {
    false
 }
 
@@ -474,7 +491,7 @@ fn hooks(sheet: Option<&Sheet>) -> [(&'static Hook, bool); 7] {
       // Painting tells where the icons in message headers are.
       (
          quad,
-         ending(Target::Box) || lens || row || header_clicks(),
+         ending(Target::Box) || lens || row || header_clicks() || sounding(),
       ),
    ]
 }
@@ -650,7 +667,7 @@ struct Flushed {
    /// Whether the hooks went in for the debug shell.
    recording:  bool,
    /// Extra paints needed outside a theme.
-   paints:     (bool, bool, bool, bool),
+   paints:     (bool, bool, bool, bool, bool),
    /// Whether they went in for the body's padding.
    padding:    bool,
 }
@@ -705,7 +722,7 @@ impl Flushed {
          _ => false,
       };
       let recording = inspecting() || crate::edits::clicking();
-      let paints = (graying(), lensing(), gradient::wanted(), header_clicks());
+      let paints = (graying(), lensing(), gradient::wanted(), header_clicks(), sounding());
       let paints_changed = std::mem::replace(&mut self.paints, paints) != paints;
       let padding = padding();
       let padded = std::mem::replace(&mut self.padding, padding) != padding;
@@ -897,6 +914,21 @@ impl Hook {
       let original = unsafe { std::mem::transmute::<*mut c_void, PassFn>(original) };
       // SAFETY: forwarded from the caller.
       unsafe { call.invoke(original) }
+   }
+
+   /// What runs the hooked function at `target` past the detour: the original
+   /// while the hook is in, and the function itself while it is out.
+   #[cfg(x86_desktop)]
+   fn entry(&self, target: usize) -> PassFn {
+      let inline = self.inline.lock().unwrap_or_else(PoisonError::into_inner);
+      let entry = if inline.is_some() {
+         self.original.load(Ordering::Acquire)
+      } else {
+         target as *mut c_void
+      };
+      drop(inline);
+      // SAFETY: either is an entry of the one function, which `PassFn` spells.
+      unsafe { std::mem::transmute::<*mut c_void, PassFn>(entry) }
    }
 
    /// Puts the hook on `target` in or takes it out: whether that changed it.

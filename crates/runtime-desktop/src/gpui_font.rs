@@ -248,10 +248,13 @@ mod dwrite {
       },
    };
 
-   type Com = *mut *const usize;
-
-   #[repr(C)]
-   struct Guid(u32, u16, u16, [u8; 8]);
+   use crate::com::{
+      Com,
+      Guid,
+      method,
+      out,
+      release,
+   };
 
    static IID_IDWRITE_FACTORY: Guid = Guid(0xB859_EE5A, 0xD838, 0x4B5B, [
       0xA2, 0xE8, 0x1A, 0xDC, 0x7D, 0x93, 0xDB, 0x48,
@@ -260,25 +263,6 @@ mod dwrite {
    #[link(name = "dwrite")]
    unsafe extern "system" {
       fn DWriteCreateFactory(kind: u32, iid: *const Guid, factory: *mut Com) -> i32;
-   }
-
-   /// Method `index` of `this`'s vtable, as `F`.
-   ///
-   /// # Safety
-   ///
-   /// `this` is a live COM object whose method at `index` has the signature
-   /// `F`.
-   unsafe fn method<F: Copy>(this: Com, index: usize) -> F {
-      // SAFETY: forwarded from the caller; a vtable slot is a function pointer.
-      unsafe { std::mem::transmute_copy(&*(*this).add(index)) }
-   }
-
-   /// # Safety
-   ///
-   /// `this` is a live COM object the caller owns a reference to.
-   unsafe fn release(this: Com) {
-      // SAFETY: `IUnknown::Release` is slot 2 of every COM vtable.
-      unsafe { method::<unsafe extern "system" fn(Com) -> u32>(this, 2)(this) };
    }
 
    /// What Electron Discord draws Japanese with on Windows in English, then
@@ -309,16 +293,6 @@ mod dwrite {
 
    static ORIGINAL: OnceLock<CreateTextLayout> = OnceLock::new();
    static FALLBACK: AtomicPtr<*const usize> = AtomicPtr::new(std::ptr::null_mut());
-
-   /// The `*out` a successful `call` wrote.
-   fn out(what: &str, call: impl FnOnce(*mut Com) -> i32) -> Result<Com, String> {
-      let mut object = std::ptr::null_mut();
-      let hr = call(&raw mut object);
-      if hr < 0 || object.is_null() {
-         return Err(format!("{what} failed: {hr:#x}"));
-      }
-      Ok(object)
-   }
 
    unsafe extern "system" fn create_text_layout(
       this: Com,

@@ -571,6 +571,10 @@ pub static DM_KEYBIND_RETURN: Locator<usize> = Locator::new("dm_list::keybind_re
    locate::dm_list::keybind_return(ix, DM_LIST.get(ix)?.private_channel_ids)
 });
 
+#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+pub static VOICE_READ: Locator<usize> =
+   Locator::new("players::voice_read", |ix| locate::players::voice_read(ix));
+
 /// Runs the slowest locators this build has no saved result for on every
 /// core, before any hook changes the code they read, so their call sites find
 /// them saved. Run serially they took most of a 3.3 s cold start on Linux.
@@ -607,6 +611,8 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &HIDDEN_CURSOR,
       #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
       &PICTURE,
+      #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+      &VOICE_READ,
       &TARGET_MENUS,
       &STATUS_MENU,
       #[cfg(x86_desktop)]

@@ -495,7 +495,7 @@ fn fits(
 }
 
 /// The `N` words at `addr`, `None` where it isn't mapped.
-fn peek<const N: usize>(addr: usize) -> Option<[usize; N]> {
+pub fn peek<const N: usize>(addr: usize) -> Option<[usize; N]> {
    let bytes = Os::read_memory(addr, N * WORD)?;
    let mut words = [0; N];
    for (word, chunk) in words.iter_mut().zip(bytes.as_chunks::<WORD>().0) {
@@ -511,7 +511,9 @@ fn peek_string(addr: usize) -> Option<[usize; 3]> {
    (len <= cap && isize::try_from(cap).is_ok() && (cap == 0 || ptr != 0)).then_some([cap, ptr, len])
 }
 
-fn peek_text(addr: usize, most: usize) -> Option<String> {
+/// The text of the `String` at `addr`, when it reads as one of `most` bytes at
+/// most.
+pub fn peek_text(addr: usize, most: usize) -> Option<String> {
    let [_, ptr, len] = peek_string(addr)?;
    if len == 0 {
       return Some(String::new());

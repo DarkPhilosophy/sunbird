@@ -19,6 +19,7 @@ mod channels;
 #[cfg(x86_desktop)] mod char_count;
 mod clients;
 mod codecs;
+#[cfg(windows)] mod com;
 mod commands;
 mod completions;
 mod composer;
@@ -101,6 +102,8 @@ mod notices;
 mod observers;
 mod onboarding;
 mod os;
+#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+mod players;
 #[cfg(x86_desktop)]
 mod profiles;
 mod rail_row;
@@ -150,6 +153,8 @@ mod channel;
 #[path = "../../inject/src/version_info.rs"]
 mod version_info;
 mod views;
+#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+mod visualizer;
 #[cfg(any(x86_desktop, target_os = "macos"))]
 mod voice;
 #[cfg(any(x86_desktop, arm64_desktop))]
@@ -679,6 +684,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("call_idle_afk", || call_idle::install_guild_afk(&image, &ix));
    feature("sound_volume", || sound_volume::install(&image, &ix));
    feature("custom_sounds", || custom_sounds::install(&image, &ix));
+   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+   feature("players", || players::install(&image, &ix));
    #[cfg(windows)]
    feature("idle_timeout", idle_timeout::windows::install);
    feature("gpui_font", || gpui_font::install(&image, &ix));
@@ -1561,6 +1568,18 @@ impl Platform for Desktop {
    #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
    fn image_lens(&self, lens: Option<(u64, phoenix_runtime::ImageLens)>) -> Result<(), UiRefusal> {
       elements::lens::set(lens)
+   }
+
+   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+   fn visualize(
+      &self,
+      sound: phoenix_runtime::Sound,
+      look: Option<phoenix_runtime::Visualizer>,
+   ) -> Result<(), UiRefusal> {
+      match sound {
+         phoenix_runtime::Sound::Played => players::set(look),
+         phoenix_runtime::Sound::Recorded => Err(UiRefusal::NotOnThisPlatform),
+      }
    }
 
    fn message_clicks(&self, on: bool) -> Result<(), UiRefusal> {

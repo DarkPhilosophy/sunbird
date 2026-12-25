@@ -63,12 +63,12 @@ pub static HOOKS: [Hook; 4] = [
    hook!("paint quad", painted::<QUAD>),
 ];
 
-type Floats = [f32; 4];
+pub type Floats = [f32; 4];
 
 thread_local! {
    /// What a hooked call reads in place of Discord's own argument.
    static FLOATS: Cell<Floats> = const { Cell::new([0.0; 4]) };
-   static QUAD_COPY: Cell<[u8; layout::PAINT_QUAD_CAP]> =
+   pub static QUAD_COPY: Cell<[u8; layout::PAINT_QUAD_CAP]> =
       const { Cell::new([0; layout::PAINT_QUAD_CAP]) };
    /// The rules each hook matched for the names on the last ID stack it saw.
    /// The glyphs of one run of text come one after another under the same
@@ -102,7 +102,12 @@ unsafe fn painted<const KIND: usize>(mut call: Call) -> usize {
    let mut clip = None;
    guard("painting", || {
       if KIND == QUAD {
+         #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
          // SAFETY: `paint_quad`'s own arguments, decoded by `paints`.
+         unsafe {
+            super::players::quad(&mut call.x);
+         }
+         // SAFETY: as above.
          clip = unsafe { turn_marker(&mut call.x) };
          // SAFETY: as above.
          unsafe { tell_header_icons(&call.x) };
@@ -325,9 +330,9 @@ unsafe fn tell_header_icons(x: &[usize; 8]) {
 
 /// A copy of a `PaintQuad`, its parts where `shape` has them.
 #[derive(Clone, Copy)]
-struct Quad {
-   bytes: [u8; layout::PAINT_QUAD_CAP],
-   shape: &'static QuadShape,
+pub struct Quad {
+   pub bytes: [u8; layout::PAINT_QUAD_CAP],
+   pub shape: &'static QuadShape,
 }
 
 impl Quad {
@@ -340,7 +345,7 @@ impl Quad {
 
    /// # Safety
    /// `at` points to a `PaintQuad` of `shape`.
-   const unsafe fn read(at: *const u8, shape: &'static QuadShape) -> Self {
+   pub const unsafe fn read(at: *const u8, shape: &'static QuadShape) -> Self {
       let mut quad = Self::empty(shape);
       // SAFETY: the caller's quad, `shape.bytes` long, which the locator
       // checked fits the copy.
@@ -348,26 +353,62 @@ impl Quad {
       quad
    }
 
-   fn get(&self, at: usize) -> Floats {
+   pub fn get(&self, at: usize) -> Floats {
       std::array::from_fn(|index| {
          let word = self.bytes[at + index * 4..at + index * 4 + 4].try_into().unwrap_or_default();
          f32::from_ne_bytes(word)
       })
    }
 
-   fn set(&mut self, at: usize, value: Floats) {
+   pub fn set(&mut self, at: usize, value: Floats) {
       for (index, float) in value.iter().enumerate() {
          self.bytes[at + index * 4..at + index * 4 + 4].copy_from_slice(&float.to_ne_bytes());
       }
    }
 
-   fn filled(&self) -> bool {
+   pub fn filled(&self) -> bool {
       let background = self.shape.background;
       self.bytes[background..background + 4] != [0; 4] || self.get(self.shape.solid())[3] > 0.0
    }
 
-   fn bordered(&self) -> bool {
+   pub fn bordered(&self) -> bool {
       self.get(self.shape.border_widths).iter().any(|&width| width > 0.0)
+   }
+}
+
+/// A filled box, its corners from the top left on, clockwise. GPUI smooths the
+/// edges only of a box with a round one.
+#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+pub struct Shape {
+   pub bounds: Floats,
+   pub radii:  Floats,
+   pub color:  Floats,
+}
+
+/// Paints `shapes` over what `window` shows so far.
+///
+/// # Safety
+/// `window` is the live window being painted, on its thread.
+#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+pub unsafe fn paint_shapes(window: usize, shapes: &[Shape]) {
+   let Some(paints) = FOUND.get().map(|found| &found.paints) else {
+      return;
+   };
+   let mut call = Call {
+      x: [0; 8],
+      d: [0.0; super::FLOATS],
+   };
+   call.x[0] = window;
+   let entry = HOOKS[QUAD].entry(paints.quad);
+   for shape in shapes {
+      let mut quad = Quad::empty(&paints.shape);
+      quad.set(paints.shape.solid(), shape.color);
+      quad.set(paints.shape.bounds, shape.bounds);
+      quad.set(paints.shape.corner_radii, shape.radii);
+      call.x[paints.subject[QUAD]] = quad.bytes.as_ptr() as usize;
+      // SAFETY: `paint_quad` with the caller's window and a whole quad. Its
+      // hook goes in and out on this thread, so not before the last shape.
+      unsafe { call.invoke(entry) };
    }
 }
 

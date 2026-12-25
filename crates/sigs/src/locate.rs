@@ -90,6 +90,8 @@ pub mod pending;
 #[cfg(x86_desktop)]
 pub mod picture_draw;
 #[cfg(desktop_locators)]
+pub mod players;
+#[cfg(desktop_locators)]
 pub mod profile_roles;
 #[cfg(desktop_locators)]
 pub mod profiles;
@@ -2015,6 +2017,12 @@ pub const LOCATORS: &[Locator] = &[
             },
          }
       },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "voice message samples",
+      families: DESKTOP,
+      run:      |ix| on_profiles_target(ix, || hookable(ix, players::voice_read(ix)?)),
    },
    #[cfg(desktop_locators)]
    Locator {
