@@ -379,7 +379,7 @@ fn constant(ix: &Index<'_>, regs: &Regs, value: Value) -> Option<u64> {
 
 /// Each 8-byte word a step stores, as `(base, offset, value)`.
 #[cfg(desktop_locators)]
-fn stored_words(ix: &Index<'_>, step: &Step) -> Vec<(Reg, isize, Value)> {
+pub(super) fn stored_words(ix: &Index<'_>, step: &Step) -> Vec<(Reg, isize, Value)> {
    match step.op {
       Op::Store {
          value,
