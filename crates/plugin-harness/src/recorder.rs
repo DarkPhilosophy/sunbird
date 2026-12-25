@@ -53,10 +53,12 @@ use phoenix_runtime::{
    ShareSources,
    ShortcutSpec,
    ShortcutWait,
+   Sound,
    SoundSource,
    ThemeInfo,
    Tweak,
    UiRefusal,
+   Visualizer,
    VoiceAction,
    WasmAction,
    WasmCommand,
@@ -155,6 +157,8 @@ struct State {
    /// The custom Home DM list layout when a plugin holds it.
    dm_list:  Option<(u64, DmListLayoutSpec)>,
    lens:     Option<(u64, ImageLens)>,
+   /// How each sound is drawn, while it is.
+   waves:    Vec<(Sound, Visualizer)>,
    /// The page the plugins last opened, as last drawn.
    page:     Option<(u64, PageSpec)>,
    /// The options the user takes in the pickers still to come.
@@ -328,6 +332,7 @@ impl Recorder {
             panel:    None,
             dm_list:  None,
             lens:     None,
+            waves:    Vec::new(),
             page:     None,
             picks:    VecDeque::new(),
             buttons:  Vec::new(),
@@ -443,6 +448,13 @@ impl Recorder {
 
    pub fn lens(&self) -> Option<(u64, ImageLens)> {
       self.with(|state| state.lens)
+   }
+
+   pub fn visualizer(&self, sound: Sound) -> Option<Visualizer> {
+      self.with(|state| {
+         let wave = state.waves.iter().find(|(of, _)| *of == sound);
+         wave.map(|&(_, look)| look)
+      })
    }
 
    pub fn dm_list(&self) -> Option<DmListLayoutSpec> {
@@ -1207,6 +1219,23 @@ impl Platform for Recorder {
       }
       self.set("image lens".to_owned(), lens.is_some());
       self.with(|state| state.lens = lens);
+      Ok(())
+   }
+
+   fn visualize(&self, sound: Sound, look: Option<Visualizer>) -> Result<(), UiRefusal> {
+      if let Some(look) = look {
+         self.asked(format!("visualize {sound:?} {look:?}"), |host| {
+            match host {
+               Host::Linux | Host::Windows => Ok(()),
+               _ => Err(UiRefusal::NotOnThisPlatform),
+            }
+         })?;
+      }
+      self.set(format!("visualizer {sound:?}"), look.is_some());
+      self.with(|state| {
+         state.waves.retain(|&(of, _)| of != sound);
+         state.waves.extend(look.map(|look| (sound, look)));
+      });
       Ok(())
    }
 

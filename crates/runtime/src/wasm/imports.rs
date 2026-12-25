@@ -64,9 +64,11 @@ use crate::{
    ProgressSpec,
    Setting,
    ShortcutSpec,
+   Sound,
    SoundSource,
    Tweak,
    UiRefusal,
+   Visualizer,
    discord::{
       Authorization,
       RequestAction,
@@ -2667,6 +2669,7 @@ pub enum Mounted {
    VoiceJoin(u64),
    Click(u64),
    Lens(u64),
+   Visualizer(u64),
    Edited(u64),
    Page(u64),
    FolderIcon(u64),
@@ -2703,6 +2706,7 @@ impl Drop for Mounted {
          Self::VoiceJoin(id) => actions::remove_voice_join(id),
          Self::Click(id) => actions::remove_click(id),
          Self::Lens(id) => actions::remove_lens(id),
+         Self::Visualizer(id) => actions::stop_visualizing(id),
          Self::Edited(id) => actions::remove_edited(id),
          Self::Page(id) => pages::close(id),
          Self::FolderIcon(id) => {
@@ -3606,6 +3610,25 @@ impl Guest {
       });
       self.table.push(mounted).map_err(|_| ui::UiError::Failed)
    }
+
+   fn visualize(
+      &mut self,
+      sound: Sound,
+      look: ui::Visualizer,
+   ) -> Result<Resource<Mounted>, ui::UiError> {
+      let id = next_id();
+      let look = Visualizer {
+         oscilloscope:       look.oscilloscope,
+         spectrograph:       look.spectrograph,
+         oscilloscope_color: look.oscilloscope_color,
+         spectrograph_color: look.spectrograph_color,
+      };
+      actions::visualize(id, sound, look)?;
+      self
+         .table
+         .push(Mounted::Visualizer(id))
+         .map_err(|_| ui::UiError::Failed)
+   }
 }
 
 impl global_shortcuts::Host for Guest {
@@ -3780,6 +3803,10 @@ impl ui::Host for Guest {
          .table
          .push(Mounted::Lens(id))
          .map_err(|_| ui::UiError::Failed)
+   }
+
+   fn visualize_players(&mut self, look: ui::Visualizer) -> Result<Resource<Mounted>, ui::UiError> {
+      self.visualize(Sound::Played, look)
    }
 
    fn add_edited_click(&mut self, tag: u32) -> Result<Resource<Mounted>, ui::UiError> {

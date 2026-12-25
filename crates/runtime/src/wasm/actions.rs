@@ -32,7 +32,9 @@ use crate::{
    MenuSide,
    MenuTarget,
    PickedGif,
+   Sound,
    TapModifiers,
+   Visualizer,
    WasmAction,
    WasmGifAction,
    WasmMediaAction,
@@ -687,6 +689,32 @@ pub fn lens_changed(id: u64, zoom: f64, size: f64) {
          handler.call_lens_changed(accessor, tag, zoom, size).await
       })
    }));
+}
+
+/// How plugins have each sound drawn, the last of which the platform shows.
+static VISUALIZERS: Mutex<Vec<(u64, Sound, Visualizer)>> = Mutex::new(Vec::new());
+
+pub(crate) fn visualize(id: u64, sound: Sound, look: Visualizer) -> Result<(), ui::UiError> {
+   let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
+   let mut looks = lock(&VISUALIZERS);
+   platform.visualize(sound, Some(look)).map_err(refusal)?;
+   looks.push((id, sound, look));
+   drop(looks);
+   Ok(())
+}
+
+pub(crate) fn stop_visualizing(id: u64) {
+   let mut looks = lock(&VISUALIZERS);
+   let Some(at) = looks.iter().position(|&(held, ..)| held == id) else {
+      return;
+   };
+   let (_, sound, _) = looks.remove(at);
+   if let Some(platform) = crate::platform() {
+      let _ = platform.visualize(
+         sound,
+         looks.iter().rfind(|&&(_, of, _)| of == sound).map(|&(.., look)| look),
+      );
+   }
 }
 
 fn lease_of(message: &str) -> Lease {

@@ -1176,6 +1176,27 @@ pub struct ImageLens {
    pub nearest:  bool,
 }
 
+/// The sounds plugins have drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sound {
+   /// Audio attachments and voice messages, in their players.
+   Played,
+   /// A voice message, in its recorder.
+   Recorded,
+}
+
+/// What a sound shows of itself, as it is heard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Visualizer {
+   /// Its wave, as a line.
+   pub oscilloscope:       bool,
+   /// How loud each pitch is, as a row of bars.
+   pub spectrograph:       bool,
+   /// `0xRRGGBB`, the theme's color when none.
+   pub oscilloscope_color: Option<u32>,
+   pub spectrograph_color: Option<u32>,
+}
+
 /// Keys held down in Discord's window, as a click on a message saw them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[expect(clippy::struct_excessive_bools, reason = "each field is one key")]
@@ -1661,6 +1682,11 @@ pub trait Platform: Sync {
    /// pressed, or stops. The zoom and size a press ends with reach
    /// [`crate::wasm_lens_changed`] with the id that came with its lens.
    fn image_lens(&self, _lens: Option<(u64, ImageLens)>) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// Draws `sound` as it is heard, or stops.
+   fn visualize(&self, _sound: Sound, _look: Option<Visualizer>) -> Result<(), UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
    }
 

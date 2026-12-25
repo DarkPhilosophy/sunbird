@@ -690,6 +690,20 @@ interface ui {
    /// ended. Until the result is dropped the latest lens shows, and the viewer's own zoom is off.
    /// Windows and Linux x86-64 only.
    add-image-lens: func(tag: u32, lens: image-lens) -> result<mounted, ui-error>;
+   /// How a sound is drawn, from the samples that are heard.
+   record visualizer {
+      /// The wave, as a line.
+      oscilloscope: bool,
+      /// How loud each pitch is, low ones on the left, as a row of bars.
+      spectrograph: bool,
+      /// `none` is the theme's own color.
+      oscilloscope-color: option<rgb>,
+      spectrograph-color: option<rgb>,
+   }
+
+   /// Draws each audio attachment and voice message over the timeline of its player while it plays.
+   /// Until the result is dropped, the latest look shows. Windows and Linux x86-64 only.
+   visualize-players: func(look: visualizer) -> result<mounted, ui-error>;
    /// Points over Discord's "(edited)" mark of each message and asks
    /// `edited-handler.edited-clicked` on a left click on one. Desktop only.
    add-edited-click: func(tag: u32) -> result<mounted, ui-error>;

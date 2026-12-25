@@ -33,8 +33,10 @@ use phoenix_runtime::{
    PluginState,
    Rendered,
    ShortcutSpec,
+   Sound,
    SoundSource,
    Tweak,
+   Visualizer,
    arguments::{
       Argument,
       Input,
@@ -1957,6 +1959,12 @@ impl App {
    #[must_use]
    pub fn lens(&self) -> Option<ImageLens> {
       RECORDER.lens().map(|(_, lens)| lens)
+   }
+
+   /// How plugins have `sound` drawn.
+   #[must_use]
+   pub fn visualizer(&self, sound: Sound) -> Option<Visualizer> {
+      RECORDER.visualizer(sound)
    }
 
    /// Ends a press on the media viewer's picture whose wheel left the lens at
