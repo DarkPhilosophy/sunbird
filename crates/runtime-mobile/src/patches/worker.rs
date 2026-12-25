@@ -252,6 +252,7 @@ static WORKER: LazyLock<Worker> = LazyLock::new(|| {
 });
 
 struct Worker {
+   #[cfg_attr(test, expect(dead_code, reason = "a test keeps its own jobs"))]
    sender:   Sender<Job>,
    receiver: Mutex<Option<Receiver<Job>>>,
 }
@@ -266,7 +267,6 @@ pub fn take_jobs() -> Option<Receiver<Job>> {
       .take()
 }
 
-#[cfg(not(test))]
 pub fn queue(job: Job) {
    let _ = try_queue(job);
 }
@@ -278,8 +278,14 @@ thread_local! {
 
 /// Keeps `job` for the test on this thread to read with [`queued`].
 #[cfg(test)]
-pub fn queue(job: Job) {
+fn send(job: Job) -> bool {
    QUEUED.with_borrow_mut(|jobs| jobs.push(job));
+   true
+}
+
+#[cfg(not(test))]
+fn send(job: Job) -> bool {
+   WORKER.sender.send(job).is_ok()
 }
 
 /// The jobs this thread's test queued since it last asked.
@@ -290,7 +296,7 @@ pub fn queued() -> Vec<Job> {
 
 /// [`queue`], returning whether the worker took the job.
 pub fn try_queue(job: Job) -> bool {
-   let sent = WORKER.sender.send(job).is_ok();
+   let sent = send(job);
    if !sent {
       log::warn!("patches: the worker is gone");
    }

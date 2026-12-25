@@ -41,6 +41,7 @@ use crate::{
       worker::{
          Job,
          queue,
+         try_queue,
       },
    },
 };
@@ -275,7 +276,7 @@ impl Patches {
             .iter()
             .any(|hook| hook.event == event && hook.intercept);
       let aid = self.mirror.accessibility_id(node).map(str::to_owned);
-      queue(Job::ViewEvent {
+      let taken = try_queue(Job::ViewEvent {
          node,
          event,
          payload: payload.clone(),
@@ -283,7 +284,7 @@ impl Patches {
          place,
          frame: intercept.then(|| raw.to_vec()),
       });
-      intercept
+      intercept && taken
    }
 
    fn pressed(&self, node: i32, handler: Handler, frames: &mut Vec<Vec<u8>>) {
