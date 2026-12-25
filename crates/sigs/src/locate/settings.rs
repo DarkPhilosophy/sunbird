@@ -31,6 +31,7 @@ use crate::{
          Arg,
       },
       arm64_b,
+      gpui::reads_tagged_byte,
       stack_arity,
       vec_push::{
          InlineSite,
@@ -1740,8 +1741,8 @@ pub fn optimistic_delete_of<'ix>(ix: &'ix Index<'ix>) -> Found<OptimisticDelete>
 /// Discord's settings setter, `fn(sret, client, key, key_len, value)`.
 ///
 /// Phoenix split edits out of `ops/settings.rs`. The setter has several
-/// callers and either applies each dotted key separately or looks up the
-/// common switches in a table.
+/// callers and either applies each dotted key separately or, from
+/// 2.0.101989, looks up the common switches in a table.
 pub fn user_settings_set(ix: &Index<'_>) -> Found<usize> {
    const CALLERS: usize = 4;
    const REPEATS: usize = 50;
@@ -1756,7 +1757,7 @@ pub fn user_settings_set(ix: &Index<'_>) -> Found<usize> {
       for (_, callee) in func.calls_at() {
          *counts.entry(callee).or_default() += 1;
       }
-      if counts.values().copied().max().unwrap_or(0) >= REPEATS || game_activity_edit(ix, &func) {
+      if counts.values().copied().max().unwrap_or(0) >= REPEATS || applies_switch_table(ix, &func) {
          found.push(func.start);
       }
    }
@@ -1766,69 +1767,40 @@ pub fn user_settings_set(ix: &Index<'_>) -> Found<usize> {
    Ok(setter)
 }
 
-/// Windows 2.0.101989 moved switches into a table, removing the
-/// repeated calls. The game activity branch still compares the two pieces
-/// of its key, checks the fifth argument's bool tag and reads its value.
-fn game_activity_edit(ix: &Index<'_>, func: &Func<'_>) -> bool {
+/// Whether `func` finds a switch by its key in a table of `{ key: &str, .. }`
+/// and applies the bool its value argument holds, as the setter does from
+/// 2.0.101989 instead of repeating the call for each switch.
+fn applies_switch_table(ix: &Index<'_>, func: &Func<'_>) -> bool {
    const BOOL_TAG: u64 = 0x8000_0000_0000_0001;
-   if !matches!(ix.isa, crate::index::Isa::X86_64 { win64: true })
-      || stack_arity(ix, func) != Some(5)
-   {
-      return false;
-   }
-   let compares = |step: &Step, key: &[u8]| {
-      let Op::Global {
-         target,
-         store: false,
-      } = step.op
-      else {
-         return false;
-      };
-      matches!(step.native, Native::X86(iced_x86::Mnemonic::Pcmpeqb))
-         && ix.image.read(target, key.len()) == Some(key)
-   };
-   let steps = func.steps();
-   let regs = crate::locate::regs_of(ix, &steps);
-   steps.array_windows::<11>().enumerate().any(|(i, branch)| {
-      let [tail, head, _, _, _, miss, tag, value, check, reject, byte] = branch;
-      let Op::Imm {
-         reg: tag_reg,
-         value: BOOL_TAG,
-      } = tag.op
-      else {
-         return false;
-      };
-      let Op::Load {
-         reg,
-         base,
-         offset,
-         size: 8,
-      } = value.op
-      else {
-         return false;
-      };
-      let Val::Stack(at) = regs[i + 7][usize::from(base)] else {
-         return false;
-      };
-      compares(tail, b"ent_game")
-         && compares(head, b"status.show_curr")
-         && matches!(miss.op, Op::Branch(_))
-         && reg != tag_reg
-         && crate::locate::stack_arg(ix, at + offset) == Some(4)
-         && matches!(check.native, Native::X86(iced_x86::Mnemonic::Cmp))
-         && crate::locate::rows::decode(ix, check).is_some_and(|cmp| {
-            cmp.op0_kind() == iced_x86::OpKind::Memory
-               && cmp.op1_register().is_gpr64()
-               && cmp.op1_register().number() == usize::from(tag_reg)
-               && crate::locate::memory_operand(&cmp) == Some((reg, 0, 8))
+   const ENTRY: usize = 0x20;
+   const SWITCHES: usize = 32;
+
+   let switch = |entry: usize| {
+      ix.image
+         .read_usize(entry)
+         .zip(ix.image.read_usize(entry + 8))
+         .filter(|&(_, len)| len < 0x80)
+         .and_then(|(key, len)| ix.image.read(key, len))
+         .is_some_and(|key| {
+            key.contains(&b'.')
+               && key
+                  .iter()
+                  .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'.'))
          })
-         && matches!(reject.op, Op::Branch(_))
-         && matches!(byte.op, Op::Load { base, offset: 8, size: 1, .. } if base == reg)
-   })
+   };
+   // arm64 keeps the address past the key it compares.
+   let table = |at: usize| {
+      [at, at.saturating_sub(16)]
+         .into_iter()
+         .any(|table| (0..SWITCHES).all(|index| switch(table + index * ENTRY)))
+   };
+   stack_arity(ix, func).is_none_or(|arity| arity == 5)
+      && func.loads().into_iter().any(table)
+      && reads_tagged_byte(ix, &func.flat_steps(), BOOL_TAG)
 }
 
 #[test]
-fn game_activity_requires_the_fifth_argument_to_be_a_tagged_bool() {
+fn a_switch_table_needs_the_fifth_argument_to_be_a_tagged_bool() {
    use crate::index::{
       Isa,
       test_image::{
@@ -1836,28 +1808,60 @@ fn game_activity_requires_the_fifth_argument_to_be_a_tagged_bool() {
          macho,
       },
    };
-   let matches = |slot, tag, cmp, value| {
-      let mut code = vec![
-         0x66, 0x0F, 0x74, 0x0D, 49, 0, 0, 0, // pcmpeqb xmm1, tail
-         0x66, 0x0F, 0x74, 0x05, 57, 0, 0, 0, // pcmpeqb xmm0, head
-         0x66, 0x0F, 0xDB, 0xC1, 0x66, 0x0F, 0xD7, 0xC0, // pand, pmovmskb
-         0x3D, 0xFF, 0xFF, 0, 0, 0x75, 25, // cmp eax, 0xffff; jne
+   const TABLE: usize = 0x40;
+   let matches = |isa, mut code: Vec<u8>, switches: usize| {
+      const KEY: &[u8] = b"text.show_embeds";
+      code.resize(TABLE + switches * 0x20, 0xCC);
+      let key = (BASE + code.len()).to_le_bytes();
+      for entry in code[TABLE..].as_chunks_mut::<0x20>().0 {
+         entry[..8].copy_from_slice(&key);
+         entry[8..16].copy_from_slice(&KEY.len().to_le_bytes());
+      }
+      code.extend_from_slice(KEY);
+      let image = macho(code, &[1]);
+      let ix = Index::new(&image, isa);
+      applies_switch_table(&ix, &ix.func(BASE).unwrap())
+   };
+   let win64 = |slot, tag, cmp, value| {
+      vec![
+         0x48, 0x8D, 0x05, 57, 0, 0, 0, // lea rax, table
          0x48, 0xB8, tag, 0, 0, 0, 0, 0, 0, 0x80, // movabs rax, tag
          0x48, 0x8B, 0x4C, 0x24, slot, // mov rcx, [rsp + slot]
-         0x48, 0x39, cmp, 0x75, 5, // cmp [rcx], rax; jne
-         0x44, 0x0F, 0xB6, 0x41, value, 0xC3, // movzx r8d, byte [rcx + value]; ret
-      ];
-      code.extend_from_slice(b"ent_game\0\0\0\0\0\0\0\0status.show_curr");
-      let image = macho(code, &[1, 57]);
-      let ix = Index::new(&image, Isa::X86_64 { win64: true });
-      game_activity_edit(&ix, &ix.func(BASE).unwrap())
+         0x48, 0x39, cmp, 0x75, 4, // cmp [rcx], rax; jne
+         0x0F, 0xB6, 0x51, value, 0xC3, // movzx edx, byte [rcx + value]; ret
+      ]
    };
-   assert!(matches(0x28, 1, 1, 8));
-   assert!(!matches(0x30, 1, 1, 8));
-   assert!(!matches(0x28, 2, 1, 8));
-   assert!(!matches(0x28, 1, 2, 8));
-   assert!(!matches(0x28, 1, 0x11, 8)); // cmp [rcx], rdx instead of the tag in rax
-   assert!(!matches(0x28, 1, 1, 16));
+   let windows = Isa::X86_64 { win64: true };
+   assert!(matches(windows, win64(0x28, 1, 1, 8), 40));
+   assert!(!matches(windows, win64(0x28, 1, 1, 8), 20));
+   assert!(!matches(windows, win64(0x30, 1, 1, 8), 40));
+   assert!(!matches(windows, win64(0x28, 2, 1, 8), 40));
+   assert!(!matches(windows, win64(0x28, 1, 2, 8), 40));
+   assert!(!matches(windows, win64(0x28, 1, 0x11, 8), 40)); // cmp [rcx], rdx, not the tag
+   assert!(!matches(windows, win64(0x28, 1, 1, 16), 40));
+
+   let linux = vec![
+      0x48, 0x8D, 0x05, 57, 0, 0, 0, // lea rax, table
+      0x4C, 0x89, 0x44, 0x24, 0xF8, // mov [rsp - 8], r8
+      0x48, 0xB8, 3, 0, 0, 0, 0, 0, 0, 0x80, // movabs rax, another tag
+      0x48, 0x83, 0xC0, 0xFE, // add rax, -2
+      0x48, 0x8B, 0x4C, 0x24, 0xF8, // mov rcx, [rsp - 8]
+      0x48, 0x39, 1, 0x75, 4, // cmp [rcx], rax; jne
+      0x0F, 0xB6, 0x51, 8, 0xC3, // movzx edx, byte [rcx + 8]; ret
+   ];
+   assert!(matches(Isa::X86_64 { win64: false }, linux, 40));
+
+   let arm64 = [
+      0x1000_0289_u32, // adr x9, table + 16
+      0xF940_0068,     // ldr x8, [x3]
+      0xB241_07E9,     // mov x9, tag
+      0xEB09_011F,     // cmp x8, x9
+      0x5400_0041,     // b.ne
+      0x3940_2062,     // ldrb w2, [x3, #8]
+      0xD65F_03C0,     // ret
+   ];
+   let arm64 = arm64.into_iter().flat_map(u32::to_le_bytes).collect();
+   assert!(matches(Isa::Aarch64, arm64, 40));
 }
 
 /// The Settings layer's render, `fn(sret: *mut AnyElement, layer, window, cx)`.
