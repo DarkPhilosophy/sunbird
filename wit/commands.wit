@@ -214,9 +214,9 @@ interface commands {
    resource refused-files;
 
    /// Asks `refused-files-handler` about files the user adds to a message (dropped, pasted or from
-   /// Discord's file dialog) that Discord refuses. It is not asked for accounts with Nitro, whose
-   /// videos Discord may still shrink. Phones, macOS and Discord builds it can't watch return an
-   /// error.
+   /// Discord's file dialog) that Discord refuses. With Nitro it is not asked about videos and
+   /// pictures, which Discord may still shrink. Phones, macOS and Discord builds it can't watch
+   /// return an error.
    on-refused-files: func(tag: u32) -> result<refused-files, string>;
 }
 

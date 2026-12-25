@@ -206,7 +206,8 @@ struct Options {
       key = "refused",
       title = "Files too large for Discord",
       description = "Files up to 1 GB you drop, paste or add that Discord won't take. Only on \
-                     Windows and Linux, and not with Nitro",
+                     Windows and Linux. With Nitro, Discord tries to shrink videos and pictures \
+                     itself, so those stay with it",
       default = Refused::Ask
    )]
    refused:     Refused,

@@ -4,8 +4,9 @@
 //! A drop, a paste and the file dialog all hand their files to one function,
 //! which stages them, or drops them and returns the error its callers show. A
 //! detour on it offers the ones over the account's limit to plugins. Once one
-//! takes them, Discord gets them apart from the rest, so it refuses and drops
-//! them as ever, and only what became of the rest reaches its caller.
+//! takes them, Discord gets them apart from the rest and as empty files, which
+//! it refuses and drops for any account, and only what became of the rest
+//! reaches its caller.
 
 use std::{
    ffi::{
@@ -16,6 +17,7 @@ use std::{
       AssertUnwindSafe,
       catch_unwind,
    },
+   path::Path,
    ptr,
    slice,
    sync::{
@@ -81,6 +83,11 @@ struct Hook {
 const POSTS: [u16; 2] = [15, 16];
 /// Enough for a file, which holds words and no vectors.
 const ALIGN: usize = 16;
+/// How the names of videos and pictures end.
+const MEDIA: [&str; 21] = [
+   "3gp", "avi", "avif", "bmp", "flv", "gif", "heic", "heif", "jfif", "jpeg", "jpg", "m4v", "mkv",
+   "mov", "mp4", "mpeg", "mpg", "png", "webm", "webp", "wmv",
+];
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static HOOK: OnceLock<Hook> = OnceLock::new();
@@ -153,7 +160,7 @@ extern "C" fn staging(
       if let Ok(Some((over, taken))) = taken {
          // SAFETY: `over` has an entry for each of the live files.
          let split = unsafe {
-            split(hook.found.file, &over, &*files, host_alloc, |out, files| {
+            split(&hook.found, &over, &*files, host_alloc, |out, files| {
                stage(out, files);
             })
          };
@@ -186,11 +193,6 @@ unsafe fn offer(
 ) -> Option<(Vec<bool>, TakenFiles)> {
    // SAFETY: the function asks both of the same client.
    let (nitro, limit) = unsafe { ((hook.nitro)(client), (hook.limit)(client, channel)) };
-   // With Nitro files are checked once they upload, videos after Discord
-   // shrank them, and nothing here tells a video apart.
-   if nitro {
-      return None;
-   }
    let each = || {
       (0..files.len).map(|at| {
          // SAFETY: a file in the live `Vec`.
@@ -201,10 +203,19 @@ unsafe fn offer(
       // SAFETY: the locator read where a file keeps its size.
       .map(|file| unsafe { file.add(hook.found.size).cast::<u64>().read_unaligned() })
       .collect::<Vec<_>>();
-   let over = sizes.iter().map(|&size| size > limit).collect::<Vec<_>>();
+   let over = each()
+      .zip(&sizes)
+      .map(|(file, &size)| {
+         // With Nitro Discord may convert these first, and checks their size
+         // once they upload.
+         // SAFETY: the locator read where a file keeps its data.
+         size > limit && !(nitro && unsafe { is_media(file.add(hook.found.source)) })
+      })
+      .collect::<Vec<_>>();
    let refused = sizes
       .into_iter()
-      .filter(|&size| size > limit)
+      .zip(&over)
+      .filter_map(|(size, &over)| over.then_some(size))
       .collect::<Vec<_>>();
    if refused.is_empty() || writes_post(channel) {
       return None;
@@ -226,12 +237,19 @@ fn writes_post(channel: u64) -> bool {
       .is_some_and(|kind| POSTS.contains(&kind))
 }
 
-/// Where a file's data is, or the data for a pasted picture.
+/// Where a file's data is.
+enum Source<'a> {
+   Path(&'a Path),
+   /// A pasted picture's own.
+   Bytes(&'a [u8]),
+}
+
+/// What `source` holds, as long as its file lives.
 ///
 /// # Safety
 ///
 /// `source` is a live file's, laid out as [`Uploads::source`] says.
-unsafe fn data(source: *const u8) -> Option<FilePick> {
+unsafe fn held<'a>(source: *const u8) -> Option<Source<'a>> {
    // SAFETY: forwarded from the caller.
    let tag = unsafe { source.read() };
    if tag > 1 {
@@ -245,13 +263,46 @@ unsafe fn data(source: *const u8) -> Option<FilePick> {
       slice::from_raw_parts(held.ptr, held.len)
    };
    Some(if tag == 0 {
-      FilePick::Bytes {
-         name:  picture_name(bytes).to_owned(),
-         bytes: bytes.to_vec(),
-      }
+      Source::Bytes(bytes)
    } else {
       // SAFETY: Phoenix's `PathBuf` encodes a path as this one does.
-      FilePick::Path(unsafe { OsStr::from_encoded_bytes_unchecked(bytes) }.into())
+      Source::Path(Path::new(unsafe { OsStr::from_encoded_bytes_unchecked(bytes) }))
+   })
+}
+
+/// Whether a file is a video or a picture by its name. One that can't be told
+/// counts as such, which leaves it to Discord.
+///
+/// # Safety
+///
+/// As for [`held`].
+unsafe fn is_media(source: *const u8) -> bool {
+   // SAFETY: forwarded from the caller.
+   let Some(Source::Path(path)) = (unsafe { held(source) }) else {
+      return true;
+   };
+   path.extension().is_some_and(|ending| {
+      MEDIA
+         .iter()
+         .any(|media| ending.eq_ignore_ascii_case(media))
+   })
+}
+
+/// A copy of what [`held`] tells.
+///
+/// # Safety
+///
+/// As for [`held`].
+unsafe fn data(source: *const u8) -> Option<FilePick> {
+   // SAFETY: forwarded from the caller.
+   Some(match unsafe { held(source) }? {
+      Source::Path(path) => FilePick::Path(path.into()),
+      Source::Bytes(bytes) => {
+         FilePick::Bytes {
+            name:  picture_name(bytes).to_owned(),
+            bytes: bytes.to_vec(),
+         }
+      },
    })
 }
 
@@ -293,26 +344,33 @@ impl Outcome {
    }
 }
 
-/// Has `stage` refuse the files `over` marks and then take the others.
+/// Has `stage` refuse the files `over` marks, as empty ones, and then take the
+/// others.
 ///
 /// Returns whether it did refuse them, and what became of the others. `None`
 /// when `alloc`, Discord's own, has no room, before any file moved.
 ///
 /// # Safety
 ///
-/// `files` is a live `Vec` of `over.len()` files of `size` bytes, whose
+/// `files` is a live `Vec` of `over.len()` files laid out as `found` says, whose
 /// ownership goes to `stage` unless this returns `None`.
 unsafe fn split(
-   size: usize,
+   found: &Uploads,
    over: &[bool],
    files: &RawVec,
    alloc: impl Fn(usize, usize) -> Option<*mut u8>,
    stage: impl Fn(&mut Outcome, &mut RawVec),
 ) -> Option<(bool, Outcome)> {
-   let (cap, ptr) = (files.cap, files.ptr);
+   let (stride, cap, ptr) = (found.file, files.cap, files.ptr);
+   // SAFETY: a file in one of the two buffers below, which hold it whole.
+   let empty = |file: *mut u8| unsafe { file.add(found.size).cast::<u64>().write_unaligned(0) };
    let refused = over.iter().filter(|&&over| over).count();
    let mut verdict = Outcome::NOTHING;
    if refused == over.len() {
+      for at in 0..refused {
+         // SAFETY: a file in the live `Vec`.
+         empty(unsafe { ptr.add(at * stride) });
+      }
       stage(&mut verdict, &mut RawVec {
          cap,
          ptr,
@@ -325,7 +383,7 @@ unsafe fn split(
       });
    }
 
-   let apart = alloc(refused * size, ALIGN)?;
+   let apart = alloc(refused * stride, ALIGN)?;
    let (mut gone, mut kept) = (0, 0);
    for (at, &over) in over.iter().enumerate() {
       let (to, count) = if over {
@@ -335,7 +393,14 @@ unsafe fn split(
       };
       // SAFETY: both buffers hold their files, which are Rust values and move
       // bytewise. The kept ones only move down, over files already moved.
-      unsafe { ptr::copy(ptr.add(at * size), to.add(*count * size), size) };
+      let file = unsafe {
+         let file = to.add(*count * stride);
+         ptr::copy(ptr.add(at * stride), file, stride);
+         file
+      };
+      if over {
+         empty(file);
+      }
       *count += 1;
    }
    stage(&mut verdict, &mut RawVec {
@@ -389,7 +454,6 @@ mod tests {
    use std::{
       alloc::Layout,
       cell::RefCell,
-      path::Path,
       sync::Mutex,
    };
 
@@ -400,6 +464,14 @@ mod tests {
    /// Files as pairs of id and size.
    type Held = Vec<(usize, usize)>;
    const LIMIT: usize = 10;
+   const FOUND: Uploads = Uploads {
+      stage:  0,
+      nitro:  0,
+      limit:  0,
+      file:   size_of::<File>(),
+      size:   size_of::<usize>(),
+      source: size_of::<[usize; 2]>(),
+   };
 
    fn vec(files: &[File]) -> RawVec {
       let files = files.to_vec().leak();
@@ -422,9 +494,11 @@ mod tests {
       files.iter().map(|file| (file[0], file[1])).collect()
    }
 
-   /// Stages files as Discord does: all of them, or none if one is too large.
-   fn discord(out: &mut Outcome, files: &[(usize, usize)]) {
-      out.refused = usize::from(files.iter().any(|&(_, size)| size > LIMIT));
+   /// Stages files as Discord does: all of them, or none if one is empty or,
+   /// without Nitro, too large.
+   fn discord(nitro: bool, out: &mut Outcome, files: &[(usize, usize)]) {
+      let refuses = |size| size == 0 || (!nitro && size > LIMIT);
+      out.refused = usize::from(files.iter().any(|&(_, size)| refuses(size)));
       if out.refused == 0 {
          let ids = files.iter().map(|&(id, _)| id as u64 + 100);
          let ids = ids.collect::<Vec<_>>().leak();
@@ -433,20 +507,20 @@ mod tests {
    }
 
    /// [`split`] over files of these sizes, with what Discord got to stage.
-   fn added(sizes: &[usize]) -> (bool, Vec<u64>, Vec<Vec<usize>>) {
+   fn added(nitro: bool, sizes: &[usize]) -> (bool, Vec<u64>, Vec<Vec<usize>>) {
       let files = (0..).zip(sizes).map(|(id, &size)| [id, size, 0, 0]);
       let over = sizes.iter().map(|&size| size > LIMIT).collect::<Vec<_>>();
       let staged = RefCell::new(Vec::new());
       // SAFETY: a `Vec` of that many files, which nothing frees.
       let (refused, outcome) = unsafe {
          split(
-            size_of::<File>(),
+            &FOUND,
             &over,
             &vec(&files.collect::<Vec<_>>()),
             alloc,
             |out, files| {
                let files = read(files);
-               discord(out, &files);
+               discord(nitro, out, &files);
                staged
                   .borrow_mut()
                   .push(files.into_iter().map(|(id, _)| id).collect());
@@ -460,17 +534,20 @@ mod tests {
 
    #[test]
    fn taken_files_are_refused_apart_and_the_rest_staged() {
-      assert_eq!(added(&[11]), (true, vec![], vec![vec![0]]));
-      assert_eq!(added(&[11, 12]), (true, vec![], vec![vec![0, 1]]));
-      assert_eq!(added(&[1, 11]), (true, vec![100], vec![vec![1], vec![0]]));
-      // The caller pairs ids with its previews of all five in order.
-      assert_eq!(
-         added(&[11, 1, 12, 13, 2]),
-         (true, vec![101, 101, 104, 104, 104], vec![
-            vec![0, 2, 3],
-            vec![1, 4]
-         ])
-      );
+      for nitro in [false, true] {
+         let added = |sizes: &[usize]| added(nitro, sizes);
+         assert_eq!(added(&[11]), (true, vec![], vec![vec![0]]));
+         assert_eq!(added(&[11, 12]), (true, vec![], vec![vec![0, 1]]));
+         assert_eq!(added(&[1, 11]), (true, vec![100], vec![vec![1], vec![0]]));
+         // The caller pairs ids with its previews of all five in order.
+         assert_eq!(
+            added(&[11, 1, 12, 13, 2]),
+            (true, vec![101, 101, 104, 104, 104], vec![
+               vec![0, 2, 3],
+               vec![1, 4]
+            ])
+         );
+      }
    }
 
    #[test]
@@ -478,22 +555,36 @@ mod tests {
       assert_eq!(slots(&[true, false, true], &[7], &[5, 6]), [5, 7, 6]);
    }
 
+   /// A file's source, laid out as Discord's.
+   fn source(tag: usize, held: &'static [u8]) -> [usize; 2] {
+      let shared = vec![1, 1, held.len(), held.as_ptr().addr(), held.len()].leak();
+      [tag, shared.as_ptr().addr()]
+   }
+
    #[test]
    fn a_file_tells_its_path_or_its_bytes() {
-      let source = |tag: usize, held: &'static [u8]| {
-         let shared = vec![1, 1, held.len(), held.as_ptr().addr(), held.len()].leak();
-         // SAFETY: a source laid out as Discord's.
-         unsafe { data([tag, shared.as_ptr().addr()].as_ptr().cast()) }
-      };
+      // SAFETY: a source of [`source`]'s.
+      let data = |tag, held| unsafe { data(source(tag, held).as_ptr().cast()) };
       assert!(matches!(
-         source(1, b"/tmp/film.mkv"),
+         data(1, b"/tmp/film.mkv"),
          Some(FilePick::Path(path)) if path == Path::new("/tmp/film.mkv")
       ));
       assert!(matches!(
-         source(0, b"\x89PNG\r\n"),
+         data(0, b"\x89PNG\r\n"),
          Some(FilePick::Bytes { name, bytes }) if name == "image.png" && bytes == b"\x89PNG\r\n"
       ));
-      assert!(source(2, b"").is_none());
+      assert!(data(2, b"").is_none());
+   }
+
+   #[test]
+   fn videos_and_pictures_are_told_by_name() {
+      // SAFETY: a source of [`source`]'s.
+      let is_media = |tag, held| unsafe { is_media(source(tag, held).as_ptr().cast()) };
+      assert!(is_media(1, b"/tmp/film.MKV"));
+      assert!(is_media(0, b"pasted"));
+      assert!(is_media(2, b""), "one that can't be told stays with Discord");
+      assert!(!is_media(1, b"/tmp/film.mkv.zip"));
+      assert!(!is_media(1, b"/tmp/mp4"));
    }
 
    /// The `Vec`s the hooked function got, by address, and what they held.
@@ -512,7 +603,7 @@ mod tests {
       // SAFETY: the test's own return slot and files.
       unsafe {
          let held = read(&*files);
-         discord(&mut *out, &held);
+         discord(false, &mut *out, &held);
          STAGED.lock().unwrap().push((files.addr(), held));
       }
       out
@@ -529,14 +620,7 @@ mod tests {
    #[test]
    fn files_no_plugin_takes_are_refused_as_ever() {
       let _ = HOOK.set(Hook {
-         found: Uploads {
-            stage:  0,
-            nitro:  0,
-            limit:  0,
-            file:   size_of::<File>(),
-            size:   size_of::<usize>(),
-            source: size_of::<[usize; 2]>(),
-         },
+         found: FOUND,
          stage: hooked,
          nitro: no_nitro,
          limit,
