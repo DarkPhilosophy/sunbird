@@ -970,7 +970,7 @@ thread_local! {
    static HEADER_DECORATOR: RefCell<Option<Decorator>> = const { RefCell::new(None) };
    static HOOKS: RefCell<Vec<Subscription>> = const { RefCell::new(Vec::new()) };
    static ACTION: RefCell<Option<Action>> = const { RefCell::new(None) };
-   static BUTTON: RefCell<Option<Action>> = const { RefCell::new(None) };
+   static HOVER_BUTTON: RefCell<Option<Action>> = const { RefCell::new(None) };
    static ORIGINAL_ACTION: RefCell<Option<Action>> = const { RefCell::new(None) };
    /// Messages drawn in either of two versions.
    static ORIGINALS: RefCell<Vec<Versions>> = const { RefCell::new(Vec::new()) };
@@ -2216,14 +2216,14 @@ fn translate_action(languages: Vec<UiChoice>) -> MessageAction {
 /// Adds or removes the hover button. Phones have none, so a refusal only logs.
 fn show_button(on: bool) {
    if !on {
-      BUTTON.set(None);
+      HOVER_BUTTON.set(None);
       return;
    }
-   if BUTTON.with_borrow(Option::is_some) {
+   if HOVER_BUTTON.with_borrow(Option::is_some) {
       return;
    }
    match add_message_button(0, &translate_action(vec![])) {
-      Ok(button) => BUTTON.set(Some(button)),
+      Ok(button) => HOVER_BUTTON.set(Some(button)),
       Err(err) => write(Level::Warn, &format!("no hover button: {err:?}")),
    }
 }

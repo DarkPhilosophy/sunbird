@@ -270,6 +270,7 @@ scenario!(leaves_clicks_on_untranslated_messages_to_discord, |app| {
 });
 
 scenario!(translates_from_the_toolbar_while_the_setting_is_on, |app| {
+   app.setting("replace").switch(false);
    google(app, "hello", "es");
    assert!(app.message_buttons().is_empty());
 
