@@ -1973,6 +1973,18 @@ declare namespace Phoenix {
     /// from before it, and a no-op where the server list could not be hooked. `update` changes the
     /// label (only `label` is read).
     addServerListButton?(options: { label: string; onPress(): void }): ButtonRemover;
+    /// Draws the `http` or `https` picture at `url` in place of a server folder's grid of server
+    /// icons while the folder is collapsed, until the returned function is called. `folderId` is
+    /// the folder's id from the user's `guild_folders` settings. The latest picture set for a
+    /// folder shows, and until it loads the folder keeps what it drew last. Throws when the plugin
+    /// may not load pictures from the URL's host. Desktop only, absent on runtimes from before it,
+    /// and a no-op where the folder grid could not be hooked.
+    setFolderIcon?(folderId: string, url: string): Remover;
+    /// Shows a collapsed server folder with no picture as the folder glyph an open one shows, in
+    /// the folder's colour, in place of its servers' icons, until the returned function runs. A
+    /// folder with a picture from `setFolderIcon` keeps it. Desktop only, absent on runtimes from
+    /// before it, and a no-op where the folder tile could not be hooked.
+    plainFolderIcons?(): Remover;
     /// A row in the message long-press menu, above Delete. The menu closes on press.
     addMessageAction(options: {
       label: string;

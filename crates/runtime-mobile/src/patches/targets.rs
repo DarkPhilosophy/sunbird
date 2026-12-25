@@ -18,8 +18,8 @@ use crate::patches::{
    Draft,
    Handler,
    Outcome,
+   Piece,
    Place,
-   Rendered,
    aids::{
       self,
       MessagePart,
@@ -554,12 +554,9 @@ impl Templates {
             .first()
             .and_then(|inner| inner.kids.get(1))
       {
-         let mut head = text(&sample.props, &Rendered {
-            text:  title.to_owned(),
-            color: None,
-            tint:  None,
-            icons: Vec::new(),
-            icon_tint: None,
+         let mut head = text(&sample.props, &Piece {
+            text: title.to_owned(),
+            ..Piece::default()
          });
          head.set(Prop::MARGIN, Some(Value::Rect([4.0, 0.0, 4.0, 8.0])));
          head.set(prop!("fontWeight"), Some(Value::I32(700)));
@@ -702,7 +699,6 @@ impl Templates {
 
    /// The nodes `contributions` draw at `place`. `outcome` answers what
    /// plugins already evaluated there, `None` while it is pending.
-   #[expect(clippy::too_many_lines, reason = "one arm per target")]
    pub fn draw(
       &self,
       target: Target,
@@ -715,26 +711,17 @@ impl Templates {
             Self::icon_buttons(self.header.as_ref(), contributions, place)
          },
          Target::Composer => Self::icon_buttons(self.composer.as_ref(), contributions, place),
-         Target::Content | Target::Timestamp => {
-            contributions
-               .iter()
-               .filter_map(|contribution| {
-                  let Some(Outcome::Text(Some(rendered))) = outcome(contribution) else {
-                     return None;
-                  };
-                  // A tint alone draws no line.
-                  if rendered.text.is_empty() {
-                     return None;
-                  }
-                  let mut node = text(&self.accessory_props(), &rendered);
-                  if target == Target::Content {
-                     node.set(Prop::MARGIN, Some(Value::Rect([0.0, 2.0, 0.0, 0.0])));
-                  }
-                  Some(node)
-               })
-               .collect()
+         Target::Content | Target::Timestamp | Target::Mark => {
+            let mut nodes = Vec::new();
+            for contribution in contributions {
+               let Some(Outcome::Text(Some(rendered))) = outcome(contribution) else {
+                  continue;
+               };
+               let taps = target != Target::Timestamp && super::wasm::takes_taps(contribution.id);
+               self.message_pieces(&mut nodes, contribution, place, &rendered.pieces, taps);
+            }
+            nodes
          },
-         Target::Mark => marks(contributions, place, outcome),
          Target::Action | Target::ChannelAction | Target::ChannelActionTop | Target::Status => {
             self.group(Self::action_rows(contributions, place, outcome))
          },
@@ -756,7 +743,7 @@ impl Templates {
                   let Some(Outcome::Text(Some(rendered))) = outcome(contribution) else {
                      return None;
                   };
-                  decoration(&rendered, target != Target::Author)
+                  decoration(rendered.pieces.first()?, target != Target::Author)
                })
                .collect()
          },
@@ -793,18 +780,15 @@ impl Templates {
                      return None;
                   };
                   let mut node = Draft::from_node(section);
-                  let mut head = text(&section.kids[0].props, &Rendered {
-                     text:  contribution.label.clone(),
-                     color: None,
-                     tint:  None,
-                     icons: Vec::new(),
-                     icon_tint: None,
+                  let mut head = text(&section.kids[0].props, &Piece {
+                     text: contribution.label.clone(),
+                     ..Piece::default()
                   });
                   head.set(
                      Prop::ACCESSIBILITY_LABEL,
                      Some(Value::Str(contribution.label.clone())),
                   );
-                  let body = text(&section.kids[1].kids[0].props, &rendered);
+                  let body = text(&section.kids[1].kids[0].props, rendered.pieces.first()?);
                   node.kids.truncate(2);
                   node.kids[0] = head;
                   node.kids[1].kids = vec![body];
@@ -812,6 +796,58 @@ impl Templates {
                })
                .collect()
          },
+      }
+   }
+
+   fn message_pieces(
+      &self,
+      nodes: &mut Vec<Draft>,
+      contribution: &Contribution,
+      place: &Place,
+      pieces: &[Piece],
+      taps: bool,
+   ) {
+      for piece in pieces {
+         let mut node = if contribution.target == Target::Mark {
+            let Some(mark) = decoration(piece, taps) else {
+               continue;
+            };
+            mark
+         } else {
+            let label = (!piece.text.is_empty()).then(|| text(&self.accessory_props(), piece));
+            if contribution.target == Target::Content
+               && let Some(mut row) = decoration(piece, false)
+            {
+               row.kids.extend(label);
+               row
+            } else if let Some(label) = label {
+               label
+            } else {
+               continue;
+            }
+         };
+         if contribution.target == Target::Content {
+            node.set(Prop::MARGIN, Some(Value::Rect([0.0, 2.0, 0.0, 0.0])));
+         }
+         if taps {
+            let label = [&piece.text, &contribution.label]
+               .into_iter()
+               .find(|text| !text.trim().is_empty())
+               .unwrap_or(&contribution.plugin);
+            node.set(Prop::ACCESSIBILITY_LABEL, Some(Value::Str(label.clone())));
+            // Expand a lone icon to 48dp without overlapping adjacent pieces or
+            // text rows.
+            if pieces.len() == 1 && (contribution.target == Target::Mark || piece.text.is_empty()) {
+               node.set(prop!("hitSlop"), Some(Value::F64(16.0)));
+            }
+            node = tabs::pressable(node, Handler::Press {
+               piece:        Some(piece.index),
+               contribution: contribution.id,
+               place:        place.clone(),
+               dismiss:      false,
+            });
+         }
+         nodes.push(node);
       }
    }
 
@@ -847,6 +883,7 @@ impl Templates {
                }
             }
             button.press = Some(Handler::Press {
+               piece:        None,
                contribution: contribution.id,
                place:        place.clone(),
                dismiss:      false,
@@ -872,6 +909,7 @@ impl Templates {
                icon:   contribution.icon.clone(),
                danger: contribution.danger,
                press:  Handler::Press {
+                  piece:        None,
                   contribution: contribution.id,
                   place:        place.clone(),
                   dismiss:      true,
@@ -1058,7 +1096,7 @@ fn first_text_color(node: &Node) -> Option<i64> {
 }
 
 /// A decoration's icons in a row, or with `text` and no icons, its text.
-fn decoration(rendered: &Rendered, text: bool) -> Option<Draft> {
+fn decoration(rendered: &Piece, text: bool) -> Option<Draft> {
    const SIZE: f64 = 16.0;
    let draft = |kind, props| {
       Draft {
@@ -1091,13 +1129,17 @@ fn decoration(rendered: &Rendered, text: bool) -> Option<Draft> {
    row.kids = rendered
       .icons
       .iter()
-      .map(|uri| {
-         draft(ViewKind::Image, vec![
+      .map(|(uri, tint)| {
+         let mut icon = draft(ViewKind::Image, vec![
             (Prop::URI, Value::Str(uri.clone())),
             (prop!("width"), Value::F64(SIZE)),
             (Prop::HEIGHT, Value::F64(SIZE)),
             (prop!("scale"), Value::Str("fit".to_owned())),
-         ])
+         ]);
+         if let Some(tint) = tint {
+            icon.set(Prop::TINT, Some(Value::I64(*tint)));
+         }
+         icon
       })
       .collect();
    Some(row)
@@ -1179,50 +1221,7 @@ fn place_mark(mirror: &Mirror, id: i32, aid: &str) -> Option<Placement> {
    })
 }
 
-/// The marks `contributions` draw on a message.
-fn marks(
-   contributions: &[&Contribution],
-   place: &Place,
-   outcome: &impl Fn(&Contribution) -> Option<Outcome>,
-) -> Vec<Draft> {
-   contributions
-      .iter()
-      .filter_map(|contribution| {
-         let Some(Outcome::Text(Some(rendered))) = outcome(contribution) else {
-            return None;
-         };
-         let mut mark = mark(&rendered)?;
-         if !super::wasm::takes_taps(contribution.id) {
-            return Some(mark);
-         }
-         let label = [&rendered.text, &contribution.label]
-            .into_iter()
-            .find(|text| !text.trim().is_empty())
-            .unwrap_or(&contribution.plugin);
-         mark.set(Prop::ACCESSIBILITY_LABEL, Some(Value::Str(label.clone())));
-         // Expand the 16dp icon to a 48dp touch target without moving the row.
-         mark.set(prop!("hitSlop"), Some(Value::F64(16.0)));
-         Some(tabs::pressable(mark, Handler::Press {
-            contribution: contribution.id,
-            place:        place.clone(),
-            dismiss:      false,
-         }))
-      })
-      .collect()
-}
-
-/// A message's mark: its icons, filled with its color.
-fn mark(rendered: &Rendered) -> Option<Draft> {
-   let mut row = decoration(rendered, false)?;
-   if let Some(tint) = rendered.icon_tint {
-      for icon in &mut row.kids {
-         icon.set(Prop::TINT, Some(Value::I64(tint)));
-      }
-   }
-   Some(row)
-}
-
-pub fn text(props: &Props, rendered: &Rendered) -> Draft {
+pub fn text(props: &Props, rendered: &Piece) -> Draft {
    let mut node = Draft {
       kind:  ViewKind::Text,
       props: props.clone(),
@@ -1482,6 +1481,96 @@ mod tests {
             .place(&mirror, 25, aids::STATUS_INVISIBLE, &seen)
             .is_none()
       );
+   }
+
+   #[test]
+   fn message_pieces_route_presses_by_contribution_and_original_index() {
+      use crate::patches::{
+         ContributionId,
+         FIRST_ID,
+         Patches,
+         worker::{
+            Job,
+            queued,
+         },
+      };
+      let place = Place::Message("123".to_owned());
+      let pieces = [
+         Piece {
+            text: "first".to_owned(),
+            icons: vec![("res://icon".to_owned(), Some(42))],
+            ..Piece::default()
+         },
+         Piece {
+            index: 2,
+            text: "second".to_owned(),
+            color: Some(123),
+            ..Piece::default()
+         },
+      ];
+      for target in [Target::Content, Target::Mark] {
+         let contribution = Contribution {
+            id: ContributionId::next(),
+            plugin: "test".to_owned(),
+            target,
+            label: String::new(),
+            icon: None,
+            tint: None,
+            danger: false,
+            priority: 0,
+            conditional: false,
+         };
+         let mut nodes = Vec::new();
+         Templates::default().message_pieces(&mut nodes, &contribution, &place, &pieces, true);
+         assert_eq!(nodes.len(), 2);
+         assert_eq!(
+            nodes[0].kids.len(),
+            if target == Target::Content { 2 } else { 1 }
+         );
+         assert_eq!(nodes[0].kids[0].kind, ViewKind::Image);
+         assert_eq!(
+            get_prop(&nodes[1].props, Prop::COLOR),
+            Some(&Value::I64(123))
+         );
+
+         let mut patches = Patches {
+            next_id: FIRST_ID,
+            ..Patches::default()
+         };
+         for (node, (index, label)) in nodes.into_iter().zip([(0, "first"), (2, "second")]) {
+            assert_eq!(
+               get_prop(&node.props, Prop::ACCESSIBILITY_LABEL).and_then(Value::as_str),
+               Some(label)
+            );
+            let mut ids = Vec::new();
+            patches.emit(node, None, &mut Vec::new(), &mut ids);
+            for id in ids {
+               let frame =
+                  phoenix_wire::encode_view_event(id, Prop::PRESS.key(), &Value::Obj(Vec::new()));
+               assert!(matches!(
+                  patches.filter(&frame),
+                  crate::bridge::Action::Drop
+               ));
+               assert!(
+                  matches!(queued().as_slice(), [Job::Press(hit, at, Some(piece))]
+                  if *hit == contribution.id && at == &place && *piece == index)
+               );
+            }
+         }
+         let mut single = Vec::new();
+         Templates::default().message_pieces(
+            &mut single,
+            &contribution,
+            &place,
+            &pieces[1..2],
+            true,
+         );
+         assert_eq!(single.len(), 1);
+         assert_eq!(
+            get_prop(&single[0].props, prop!("hitSlop")).is_some(),
+            target == Target::Mark
+         );
+      }
    }
 
    #[test]
