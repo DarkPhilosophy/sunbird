@@ -128,7 +128,9 @@ const USER: usize = INTEGER + 3;
 const CHANNEL: usize = INTEGER + 4;
 const ROLE: usize = INTEGER + 5;
 const MENTIONABLE: usize = INTEGER + 6;
-const MAX_TEXT: usize = 4000;
+/// The most characters Discord takes in a text option.
+/// <https://docs.discord.com/developers/interactions/application-commands#application-command-object-application-command-option-structure>
+const MAX_TEXT: usize = 6000;
 /// A parsed option: a name `String`, then its value.
 const OPTION_SIZE: usize = 0x30;
 const OPTION_VALUE: usize = 0x18;
@@ -286,7 +288,48 @@ static SUGGESTED: Mutex<Option<Suggested>> = Mutex::new(None);
 static OFFERED: Mutex<Option<Offered>> = Mutex::new(None);
 type Offered = HashMap<(String, String, String), String>;
 const MOST_OFFERED: usize = 4096;
-type Suggested = HashMap<(String, String), (String, Vec<Suggestion>)>;
+type Suggested = HashMap<(String, String), Suggestions>;
+
+#[derive(Default)]
+struct Suggestions {
+   generation: u64,
+   query:      Option<String>,
+   values:     Vec<Suggestion>,
+}
+
+impl Suggestions {
+   /// Discord accepts a pick only while its label stays listed. Cancel any
+   /// outstanding query so its reply can't displace the chosen value.
+   fn request(&mut self, typed: &str, picked: Option<String>) -> Option<u64> {
+      if let Some(value) = picked {
+         self.generation = self.generation.wrapping_add(1);
+         self.query = None;
+         self.values.retain(|kept| kept.label != typed);
+         self.values.insert(0, Suggestion {
+            label: typed.to_owned(),
+            value,
+         });
+         self.values.truncate(MAX_CHOICES);
+         return None;
+      }
+      if self.query.as_deref() == Some(typed) {
+         return None;
+      }
+      self.generation = self.generation.wrapping_add(1);
+      self.query = Some(typed.to_owned());
+      Some(self.generation)
+   }
+
+   fn is_current(&self, generation: u64, typed: &str) -> bool {
+      self.generation == generation && self.query.as_deref() == Some(typed)
+   }
+
+   fn answer(&mut self, generation: u64, typed: &str, values: Vec<Suggestion>) {
+      if self.is_current(generation, typed) {
+         self.values = values;
+      }
+   }
+}
 
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    let located = crate::located::BUILTIN_TABLE.get(ix).and_then(|table| {
@@ -478,7 +521,9 @@ fn peek_text(addr: usize, most: usize) -> Option<String> {
    if len > most {
       return None;
    }
-   String::from_utf8(Os::read_memory(ptr, len)?).ok()
+   // On Linux a read stops at the first page it can't read.
+   let bytes = Os::read_memory(ptr, len).filter(|bytes| bytes.len() == len)?;
+   String::from_utf8(bytes).ok()
 }
 
 /// Hooks `$callee` with the detour `$detour`, keeping the original in `$orig`.
@@ -1144,7 +1189,7 @@ fn offers(command: &str, parameter: &Parameter) -> Vec<Choice> {
       .unwrap_or_else(PoisonError::into_inner)
       .as_ref()
       .and_then(|suggested| suggested.get(&key))
-      .map(|(_, values)| values.clone())
+      .map(|list| list.values.clone())
    else {
       return Vec::new();
    };
@@ -1274,61 +1319,45 @@ fn refresh(command: &str, parameter: &str, typed: String) {
       .cloned();
    let mut suggested = SUGGESTED.lock().unwrap_or_else(PoisonError::into_inner);
    let cached = suggested.get_or_insert_with(HashMap::new);
-   // A pick leaves its label as the text, and Discord only takes a value its
-   // choices still list, so the pick stays listed first.
-   if let Some(value) = picked {
-      let (_, values) = cached.entry(key).or_default();
-      values.retain(|kept| kept.label != typed);
-      values.insert(0, Suggestion {
-         label: typed,
-         value,
-      });
-      values.truncate(MAX_CHOICES);
+   let list = cached.entry(key.clone()).or_default();
+   let Some(generation) = list.request(&typed, picked) else {
       return;
-   }
-   if cached.get(&key).is_some_and(|(asked, _)| *asked == typed) {
-      return;
-   }
-   let values = cached
-      .get(&key)
-      .map_or_else(Vec::new, |(_, values)| values.clone());
-   cached.insert(key.clone(), (typed.clone(), values));
+   };
    drop(suggested);
    let channel = Some(SUBMITTED.get()).filter(|&channel| channel != 0);
    if let Some(asks) = ASKS.get_or_init(suggester) {
-      let _ = asks.send((key, typed, channel));
+      let _ = asks.send((key, generation, typed, channel));
    }
 }
 
-type Ask = ((String, String), String, Option<u64>);
+type Ask = ((String, String), u64, String, Option<u64>);
 static ASKS: OnceLock<Option<mpsc::Sender<Ask>>> = OnceLock::new();
 
 /// One thread asking plugins for suggestions off Discord's threads, skipping
 /// text typed over since it was queued.
 fn suggester() -> Option<mpsc::Sender<Ask>> {
    let (asks, queued) = mpsc::channel::<Ask>();
-   let asking = |key: &(String, String), typed: &str| {
+   let asking = |key: &(String, String), generation: u64, typed: &str| {
       SUGGESTED
          .lock()
          .unwrap_or_else(PoisonError::into_inner)
          .as_ref()
          .and_then(|suggested| suggested.get(key))
-         .is_some_and(|(asked, _)| asked == typed)
+         .is_some_and(|list| list.is_current(generation, typed))
    };
    std::thread::Builder::new()
       .name("sunbird-suggest".to_owned())
       .spawn(move || {
-         for (key, typed, channel) in queued {
-            if !asking(&key, &typed) {
+         for (key, generation, typed, channel) in queued {
+            if !asking(&key, generation, &typed) {
                continue;
             }
             let values = js::suggest(&key.0, &key.1, typed.clone(), channel);
             let mut suggested = SUGGESTED.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(values) = values
-               && let Some((asked, kept)) = suggested.get_or_insert_with(HashMap::new).get_mut(&key)
-               && *asked == typed
+               && let Some(list) = suggested.as_mut().and_then(|cached| cached.get_mut(&key))
             {
-               *kept = values;
+               list.answer(generation, &typed, values);
             }
          }
       })
@@ -1587,7 +1616,10 @@ unsafe extern "C" fn execute(
          .iter()
          .find(|(_, command)| command.name.eq_ignore_ascii_case(name))?;
       let arguments = arguments(options as usize);
-      Some((command.clone(), chosen(&command.name, arguments)))
+      Some((
+         command.clone(),
+         arguments.map(|arguments| chosen(&command.name, arguments)),
+      ))
    });
    // SAFETY: forwards the executor's arguments, and with them its ownership of
    // the options.
@@ -1607,7 +1639,7 @@ unsafe extern "C" fn execute(
 }
 
 /// The run of `command` for this submit, run once and replayed after.
-fn ran(command: &Entry, arguments: Vec<Argument>) -> Done {
+fn ran(command: &Entry, arguments: Result<Vec<Argument>, String>) -> Done {
    let channel = Some(SUBMITTED.get())
       .filter(|&channel| channel != 0)
       .or_else(drawn_channel)
@@ -1706,12 +1738,18 @@ unsafe fn write_answer(
 
 /// Refuses values that don't fit, else runs `command` off Discord's thread,
 /// waiting [`RUN_WAIT`] at most for its text.
-fn start(command: &Entry, arguments: Vec<Argument>, channel: String) -> Done {
+fn start(command: &Entry, arguments: Result<Vec<Argument>, String>, channel: String) -> Done {
    let listed = listed(&command.parameters).cloned().collect::<Vec<_>>();
-   if let Err(why) = arguments::parse(&listed, Input::Picked(arguments.clone())) {
-      toast_later(format!("/{}: {why}", command.name));
-      return Done::Refused;
-   }
+   let fitting = arguments.and_then(|arguments| {
+      arguments::parse(&listed, Input::Picked(arguments.clone())).map(|_| arguments)
+   });
+   let arguments = match fitting {
+      Ok(arguments) => arguments,
+      Err(why) => {
+         toast_later(format!("/{}: {why}", command.name));
+         return Done::Refused;
+      },
+   };
    let command = command.clone();
    let handoff = Arc::new(Handoff {
       hand:  Mutex::new(Hand::Waiting),
@@ -1984,16 +2022,17 @@ fn chosen(command: &str, mut arguments: Vec<Argument>) -> Vec<Argument> {
 
 /// The parsed options read checked from the executor's `Vec` at `options`,
 /// each value tagged by a `String`'s capacity or a tag past it. One that
-/// doesn't read is left out for the plugin's parse to report.
-fn arguments(options: usize) -> Vec<Argument> {
+/// doesn't read is left out for the plugin's parse to report, but a text that
+/// is too long is an error, since nothing would tell of an optional one.
+fn arguments(options: usize) -> Result<Vec<Argument>, String> {
    if options == 0 {
-      return Vec::new();
+      return Ok(Vec::new());
    }
    let Some([_, items, len]) = peek::<3>(options) else {
-      return Vec::new();
+      return Ok(Vec::new());
    };
    if items == 0 || len > MAX_OPTIONS {
-      return Vec::new();
+      return Ok(Vec::new());
    }
    (0..len)
       .filter_map(|at| {
@@ -2007,10 +2046,19 @@ fn arguments(options: usize) -> Vec<Argument> {
             USER | MENTIONABLE => Value::User(payload as u64),
             CHANNEL => Value::Channel(payload as u64),
             ROLE => Value::Role(payload as u64),
-            cap if cap < INTEGER => Value::Text(peek_text(item + OPTION_VALUE, MAX_TEXT)?),
+            cap if cap < INTEGER => {
+               // UTF-8 takes four bytes a character at most, so a text past
+               // that needs no reading.
+               let [_, _, bytes] = peek_string(item + OPTION_VALUE)?;
+               let text = peek_text(item + OPTION_VALUE, 4 * MAX_TEXT);
+               if bytes > 4 * MAX_TEXT || text.as_ref()?.chars().count() > MAX_TEXT {
+                  return Some(Err(format!("{name} takes at most {MAX_TEXT} characters")));
+               }
+               Value::Text(text?)
+            },
             _ => return None,
          };
-         Some(Argument { name, value })
+         Some(Ok(Argument { name, value }))
       })
       .collect()
 }
@@ -2344,6 +2392,37 @@ mod tests {
    }
 
    #[test]
+   fn a_late_suggestion_reply_cannot_replace_a_pick() {
+      let mut list = Suggestions::default();
+      let choice = Suggestion {
+         label: "Paris".to_owned(),
+         value: "par".to_owned(),
+      };
+      let empty = list.request("", None).unwrap();
+      list.answer(empty, "", vec![choice.clone()]);
+      assert_eq!(list.values.first(), Some(&choice));
+      let first_pa = list.request("pa", None).unwrap();
+      assert_eq!(list.request("pa", None), None);
+      assert_eq!(list.request(&choice.label, Some(choice.value.clone())), None);
+      assert!(!list.is_current(first_pa, "pa"));
+      list.answer(first_pa, "pa", Vec::new());
+      assert_eq!(list.values, std::slice::from_ref(&choice));
+      // Retyping the same text queues a fresh ask without reviving the old one.
+      let second_pa = list.request("pa", None).unwrap();
+      assert_ne!(first_pa, second_pa);
+      assert!(!list.is_current(first_pa, "pa"));
+      assert!(list.is_current(second_pa, "pa"));
+      list.answer(first_pa, "pa", Vec::new());
+      assert_eq!(list.values, [choice]);
+      let fresh = Suggestion {
+         label: "Panama".to_owned(),
+         value: "pan".to_owned(),
+      };
+      list.answer(second_pa, "pa", vec![fresh.clone()]);
+      assert_eq!(list.values, [fresh]);
+   }
+
+   #[test]
    fn a_pill_value_ends_at_the_next_pill() {
       let options = ["text", "count", "who"];
       let rest = "text:Alpha qq count:5 who:<@1> ";
@@ -2386,7 +2465,7 @@ mod tests {
             value,
          }
       };
-      assert_eq!(read, [
+      assert_eq!(read.unwrap(), [
          named("note", Value::Text(text.to_owned())),
          named("count", Value::Integer(-3)),
          named("ratio", Value::Number(1.5)),
@@ -2396,7 +2475,64 @@ mod tests {
       ]);
       // Unmapped, or more options than a command takes.
       for vec in [[3_usize, 16, 3], [99, 16, 99]] {
-         assert_eq!(arguments(vec.as_ptr() as usize), []);
+         assert_eq!(arguments(vec.as_ptr() as usize), Ok(Vec::new()));
+      }
+   }
+
+   /// Text that runs into memory it can't read is none, not its readable start.
+   #[cfg(target_os = "linux")]
+   #[test]
+   fn a_text_read_in_part_is_none() {
+      // SAFETY: plain mapping calls; the pages are unmapped below, and the
+      // write stays in the first.
+      unsafe {
+         let page = usize::try_from(libc::sysconf(libc::_SC_PAGESIZE)).expect("a page size");
+         let pages = libc::mmap(
+            std::ptr::null_mut(),
+            2 * page,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+            -1,
+            0,
+         );
+         assert_ne!(pages, libc::MAP_FAILED);
+         let last = pages.cast::<u8>().add(page - 4);
+         last.write_bytes(b'a', 4);
+         let guard = pages.cast::<u8>().add(page).cast();
+         assert_eq!(libc::mprotect(guard, page, libc::PROT_NONE), 0);
+
+         let whole = [4, last as usize, 4];
+         assert_eq!(peek_text(whole.as_ptr() as usize, 8).as_deref(), Some("aaaa"));
+         let past = [8, last as usize, 8];
+         assert_eq!(peek_text(past.as_ptr() as usize, 8), None);
+         libc::munmap(pages, 2 * page);
+      }
+   }
+
+   #[test]
+   fn a_text_option_is_measured_in_characters() {
+      let read = |text: &str| {
+         let items = [item("note", [
+            text.len(),
+            text.as_ptr() as usize,
+            text.len(),
+         ])];
+         let vec = [items.len(), items.as_ptr() as usize, items.len()];
+         arguments(vec.as_ptr() as usize)
+      };
+      let longest = "\u{1F3AE}".repeat(MAX_TEXT);
+      assert_eq!(
+         read(&longest),
+         Ok(vec![Argument {
+            name:  "note".to_owned(),
+            value: Value::Text(longest.clone()),
+         }])
+      );
+      for longer in ["a".repeat(MAX_TEXT + 1), format!("{longest}a")] {
+         assert_eq!(
+            read(&longer),
+            Err("note takes at most 6000 characters".to_owned())
+         );
       }
    }
 

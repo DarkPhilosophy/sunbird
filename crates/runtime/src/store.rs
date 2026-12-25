@@ -204,6 +204,24 @@ pub fn front_account(files: &Path) -> Option<String> {
    })
 }
 
+/// The accounts Desktop lists in `accounts.json` under `files`, which keeps
+/// accounts long signed out too, so callers keep only the ones a client runs.
+#[must_use]
+pub fn listed_accounts(files: &Path) -> Vec<u64> {
+   #[derive(serde::Deserialize)]
+   struct Listed {
+      id: String,
+   }
+
+   fs::read(files.join("accounts.json"))
+      .ok()
+      .and_then(|json| serde_json::from_slice::<Vec<Listed>>(&json).ok())
+      .unwrap_or_default()
+      .into_iter()
+      .filter_map(|listed| listed.id.parse().ok())
+      .collect()
+}
+
 /// [`front_account`] from `files` and `roaming`, whose prefs count when `own`.
 fn front_in(
    files: &Path,
@@ -305,6 +323,26 @@ const CHANNEL: &str = concat!(
 const MESSAGE: &str =
    "SELECT v FROM messages WHERE k = (SELECT k FROM messages WHERE k GLOB '*:' || ?1 LIMIT 1)";
 
+/// Who holds a channel, from the `<guild>:<channel>` key Phoenix keeps it
+/// under.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChannelHolder {
+   /// A DM or group DM, kept under server zero.
+   Dm,
+   Guild(u64),
+}
+
+fn holder_of_key(key: &str, channel: u64) -> Option<ChannelHolder> {
+   let (guild, rest) = key.split_once(':')?;
+   if rest.parse::<u64>().ok()? != channel {
+      return None;
+   }
+   match guild.parse::<u64>().ok()? {
+      0 => Some(ChannelHolder::Dm),
+      guild => Some(ChannelHolder::Guild(guild)),
+   }
+}
+
 fn channel_row(database: &Path, channel: u64) -> Option<Rows> {
    let id = format!("{channel:020}");
    query(database, CHANNEL, std::slice::from_ref(&id))
@@ -315,17 +353,27 @@ fn channel_row(database: &Path, channel: u64) -> Option<Rows> {
             "SELECT k, v FROM channels WHERE k GLOB '*:' || ? LIMIT 1",
             &[id],
          )
+         .inspect_err(|fallback_err| log::warn!("store: channel lookup fallback: {fallback_err}"))
       })
       .ok()
+}
+
+/// Who holds `channel` within `database`, from the `<guild>:<channel>` key
+/// Phoenix keeps it under, or `None` when the cache has no row for it.
+#[must_use]
+pub fn channel_holder_in(database: &Path, channel: u64) -> Option<ChannelHolder> {
+   let rows = channel_row(database, channel)?;
+   holder_of_key(rows.first("k")?.text()?, channel)
 }
 
 /// The guild `channel` is in within `database`, from the `<guild>:<channel>`
 /// key Phoenix keeps it under, where DMs have guild 0.
 #[must_use]
 pub fn channel_guild_in(database: &Path, channel: u64) -> Option<u64> {
-   let rows = channel_row(database, channel)?;
-   let guild = rows.first("k")?.text()?.split_once(':')?.0.parse().ok()?;
-   (guild != 0).then_some(guild)
+   match channel_holder_in(database, channel)? {
+      ChannelHolder::Guild(guild) => Some(guild),
+      ChannelHolder::Dm => None,
+   }
 }
 
 /// The guild `channel` is in, from the `<guild>:<channel>` key Phoenix keeps
@@ -483,6 +531,23 @@ mod tests {
    }
 
    #[test]
+   fn lists_the_accounts_discord_keeps() {
+      let files = std::env::temp_dir().join(format!("phoenix-listed-{}", std::process::id()));
+      let _ = fs::remove_dir_all(&files);
+      assert!(listed_accounts(&files).is_empty(), "no file lists none");
+      fs::create_dir_all(&files).unwrap();
+      fs::write(
+         files.join("accounts.json"),
+         br#"[{"id":"11","username":"a"},{"id":"not an id"},{"id":"22"}]"#,
+      )
+      .unwrap();
+      assert_eq!(listed_accounts(&files), [11, 22]);
+      fs::write(files.join("accounts.json"), b"{").unwrap();
+      assert!(listed_accounts(&files).is_empty(), "a broken file lists none");
+      let _ = fs::remove_dir_all(&files);
+   }
+
+   #[test]
    fn database_prefers_the_account_in_front() {
       let files = std::env::temp_dir().join(format!("phoenix-store-{}", std::process::id()));
       let _ = fs::remove_dir_all(&files);
@@ -600,6 +665,20 @@ mod tests {
       assert_eq!(v(CHANNEL, 44), None);
       assert_eq!(v(MESSAGE, 100).as_deref(), Some("message"));
       assert_eq!(v(MESSAGE, 42), None);
+      assert_eq!(
+         holder_of_key(
+            &format!("{:020}:{:020}", 112_233_445_566_778_899_u64, 7_u64),
+            7
+         ),
+         Some(ChannelHolder::Guild(112_233_445_566_778_899))
+      );
+      assert_eq!(
+         holder_of_key(&format!("{:020}:{:020}", 0, 7), 7),
+         Some(ChannelHolder::Dm)
+      );
+      assert_eq!(holder_of_key(&format!("{:020}:{:020}", 1, 7), 8), None);
+      assert_eq!(holder_of_key("garbage", 7), None);
+      assert_eq!(holder_of_key("x:7", 7), None);
       let plan = sqlite(&db, &format!("EXPLAIN QUERY PLAN {MESSAGE}"), &[
          String::new(),
       ])

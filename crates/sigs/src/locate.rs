@@ -1158,6 +1158,20 @@ pub const LOCATORS: &[Locator] = &[
          Ok(format!("{menus:x?}"))
       },
    },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "search result menu",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.isa == crate::index::Isa::Aarch64 {
+            Ok("arm64 not supported yet".to_owned())
+         } else {
+            let menu = menu::message_context_menu(ix)?;
+            menu::search_result_menu(ix, menu.layout.size, menu.message_channel_offset)
+               .map(|found| format!("{found:x?}"))
+         }
+      },
+   },
    Locator {
       name:     "menu submenu",
       families: DESKTOP,
@@ -1174,6 +1188,12 @@ pub const LOCATORS: &[Locator] = &[
       name:     "pane commands",
       families: DESKTOP,
       run:      |ix| chat::pane_commands(ix).map(|found| format!("{found:x?}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "voice message recorder",
+      families: DESKTOP,
+      run:      |ix| on_profiles_target(ix, || chat::record_voice(ix).map(|found| format!("{found:#x}"))),
    },
    #[cfg(desktop_locators)]
    Locator {
