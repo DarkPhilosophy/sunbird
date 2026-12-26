@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use phoenix_runtime::Look;
 use plugin_harness::{
    App,
@@ -17,9 +15,6 @@ fn fonts(app: &App) -> (String, String) {
    (main.clone(), mono.clone())
 }
 
-/// Longer than a search waits for the next letter.
-const TYPED: Duration = Duration::from_millis(900);
-
 scenario!(sets_the_one_font_a_search_matches, |app| {
    // Phones pick a face from a list instead.
    if matches!(app.host(), Host::Android) {
@@ -27,9 +22,9 @@ scenario!(sets_the_one_font_a_search_matches, |app| {
    }
 
    app.setting("mono").text("jetbrains");
-   app.elapse(TYPED);
-
-   assert_eq!(fonts(app), (String::new(), "JetBrains Mono".to_owned()));
+   app.wait_until("setting the code font", |app| {
+      fonts(app) == (String::new(), "JetBrains Mono".to_owned())
+   });
 });
 
 scenario!(asks_which_font_when_a_search_matches_two, |app| {
@@ -39,9 +34,7 @@ scenario!(asks_which_font_when_a_search_matches_two, |app| {
    app.pick(1);
 
    app.setting("main").text("int");
-   app.elapse(TYPED);
-
-   assert_eq!(fonts(app).0, "Inter Display");
+   app.wait_until("setting the picked font", |app| fonts(app).0 == "Inter Display");
 });
 
 scenario!(asks_once_the_typing_ends, |app| {
@@ -51,11 +44,12 @@ scenario!(asks_once_the_typing_ends, |app| {
 
    app.setting("main").text("in");
    app.setting("main").text("int");
-   // A list shown before this has no answer and closes.
    app.pick(1);
-   app.elapse(TYPED);
+   // For a second list, which must not come.
+   app.pick(1);
+   app.wait_until("setting the picked font", |app| fonts(app).0 == "Inter Display");
 
-   assert_eq!(fonts(app).0, "Inter Display");
+   assert_eq!(app.pickers(), 1);
 });
 
 scenario!(keeps_the_fonts_when_nothing_matches, |app| {
@@ -63,10 +57,10 @@ scenario!(keeps_the_fonts_when_nothing_matches, |app| {
       return;
    }
    app.setting("main").text("inter display");
-   app.elapse(TYPED);
+   app.wait_until("setting the font", |app| fonts(app).0 == "Inter Display");
 
    app.setting("main").text("comic sans");
-   app.elapse(TYPED);
+   app.wait_until("saying that nothing matches", |app| app.pickers() == 1);
 
    assert_eq!(fonts(app).0, "Inter Display");
 });
