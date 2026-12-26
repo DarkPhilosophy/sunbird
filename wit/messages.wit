@@ -9,7 +9,7 @@ interface messages {
    resource local-message;
 
    enum preview-error {
-      /// A plugin would keep the message from going out.
+      /// A plugin would keep the message from going out, or send it to another place.
       kept-back,
       /// It is a command, or sending it would post no new message: it changes another message, or
       /// Discord refuses it.
