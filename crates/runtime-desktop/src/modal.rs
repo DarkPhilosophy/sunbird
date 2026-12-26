@@ -7006,8 +7006,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
                FieldTarget::Prompt(_) => (FieldSlot::Prompt, ""),
             };
             if let Some(tf) = FIELD_SYM.get()
-               && let Some(ent) =
-                  unsafe { ensure_field_entity(app, window, slot, placeholder) }
+               && let Some(ent) = unsafe { ensure_field_entity(app, window, slot, placeholder) }
             {
                if let Some(init) = &inst.pending_init {
                   // SAFETY: the render's live `app` and `window`, and `ent` is

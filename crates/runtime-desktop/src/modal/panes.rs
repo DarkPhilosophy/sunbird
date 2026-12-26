@@ -11,6 +11,10 @@ use std::{
       Arc,
       Mutex,
       PoisonError,
+      atomic::{
+         AtomicU64,
+         Ordering,
+      },
    },
 };
 
@@ -227,10 +231,12 @@ impl Tree<'_> {
    /// fade into the dialog.
    pub(super) fn panes(&self, node: &PageNode, width: u32, height: u32) -> Option<RawDiv> {
       let px = |size: u32| f32::from(u16::try_from(size).unwrap_or(u16::MAX));
-      let room = crate::floating_panels::window_height().map_or(f32::MAX, |window| {
-         (window - DIALOG_CHROME)
-            .min(window * WINDOW_SHARE)
-            .max(2.0 * FADE)
+      let room = short_body().unwrap_or_else(|| {
+         crate::floating_panels::window_height().map_or(f32::MAX, |window| {
+            (window - DIALOG_CHROME)
+               .min(window * WINDOW_SHARE)
+               .max(2.0 * FADE)
+         })
       });
       let height = px(height).min(room);
       let (list, rest) = node.children.split_at(node.children.len().min(1));
@@ -507,6 +513,21 @@ fn with_bar(
    Some(gpui::push_div(outer, bar))
 }
 
+/// How much of a dialog's body shows between its title and buttons in a window
+/// too short for Discord's dialog to scroll it.
+fn short_body() -> Option<f32> {
+   #[cfg(x86_desktop)]
+   let zoom = crate::headers::zoom_px(1.0);
+   #[cfg(not(x86_desktop))]
+   let zoom = crate::headers::chrome_px(1.0);
+   let (_, height) = crate::floating_panels::plugin_window_size()?;
+   (height < SHORT_WINDOW * zoom).then(|| {
+      (DIALOG_CHROME + FOOTER)
+         .mul_add(-zoom, height)
+         .max(2.0 * FADE)
+   })
+}
+
 /// The body of page `page`, scrolling on its own in a window too short for
 /// Discord's dialog to scroll it.
 pub(super) fn fit_short_window(
@@ -516,19 +537,18 @@ pub(super) fn fit_short_window(
    window: *mut c_void,
    app: *mut c_void,
 ) -> Option<RawDiv> {
-   #[cfg(x86_desktop)]
-   let zoom = crate::headers::zoom_px(1.0);
-   #[cfg(not(x86_desktop))]
-   let zoom = crate::headers::chrome_px(1.0);
-   let Some(short) = crate::floating_panels::plugin_window_size()
-      .map(|(_, height)| height)
-      .filter(|height| *height < SHORT_WINDOW * zoom)
-   else {
+   /// One for every page, since only one shows at a time.
+   const ID: &str = "sunbird-dialog-body";
+   /// The page last drawn in it.
+   static DRAWN: AtomicU64 = AtomicU64::new(0);
+
+   let Some(height) = short_body() else {
       return Some(body);
    };
-   let height = (DIALOG_CHROME + FOOTER)
-      .mul_add(-zoom, short)
-      .max(2.0 * FADE);
+   if DRAWN.swap(page, Ordering::Relaxed) != page {
+      // The next page starts at its top.
+      scrolling::recycle(ID);
+   }
    let mut inner = gpui::v_stack(0.0)?;
    gpui::style_div(&mut inner, |s| {
       s.length(s.at.size[0], W_FULL);
@@ -536,9 +556,8 @@ pub(super) fn fit_short_window(
       s.length(s.at.padding[RIGHT], gpui_px(GUTTER));
       s.set(s.at.overflow_y, OVERFLOW_SCROLL);
    });
-   let id = format!("sunbird-tree-{page}-body");
-   let inner = gpui::push_div(div_with_id(msym, inner, &id), body);
-   with_bar(inner, &id, &[], height, window, app)
+   let inner = gpui::push_div(div_with_id(msym, inner, ID), body);
+   with_bar(inner, ID, &[], height, window, app)
 }
 
 /// A menu's surface, as wide as a menu.
