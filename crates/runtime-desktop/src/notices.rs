@@ -246,6 +246,21 @@ pub fn dismiss(id: u64) {
    crate::modal::refresh_overlays();
 }
 
+/// The banner that offers an update, 0 for none.
+static UPDATE: AtomicU64 = AtomicU64::new(0);
+
+/// [`show`] for a notice that offers an update, in place of the last one.
+pub fn show_update(notice: Notice) -> Option<u64> {
+   let id = show(notice)?;
+   dismiss(UPDATE.swap(id, Ordering::AcqRel));
+   Some(id)
+}
+
+/// Drops the banner that offers an update, once the update was taken elsewhere.
+pub fn dismiss_update() {
+   dismiss(UPDATE.swap(0, Ordering::AcqRel));
+}
+
 pub fn is_shown(id: u64) -> bool {
    shown().iter().any(|shown| shown.id == id)
 }
@@ -714,4 +729,28 @@ pub unsafe fn build(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
       }
    }
    Some(stack)
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   #[test]
+   fn one_update_notice_shows_until_it_is_taken() {
+      READY.store(true, Ordering::Release);
+      let notice = || {
+         Notice {
+            duration: None,
+            ..Notice::plain("Sunbird", "Sunbird update available", None)
+         }
+      };
+      let other = show(notice()).unwrap();
+      let first = show_update(notice()).unwrap();
+      let second = show_update(notice()).unwrap();
+      assert!(!is_shown(first) && is_shown(second));
+      dismiss_update();
+      assert!(!is_shown(second) && is_shown(other));
+      READY.store(false, Ordering::Release);
+      dismiss(other);
+   }
 }
