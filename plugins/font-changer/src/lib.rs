@@ -80,6 +80,10 @@ fn show_fonts() {
       storage::get(slot)
          .as_deref()
          .and_then(unquoted)
+         // Discord draws a font it can't find as its UI font, code too.
+         .filter(|font| {
+            FAMILIES.with_borrow(|families| families.is_empty() || families.contains(font))
+         })
          .unwrap_or_default()
    };
    let look = set_fonts(&picked("main"), &picked("mono"));

@@ -64,3 +64,15 @@ scenario!(keeps_the_fonts_when_nothing_matches, |app| {
 
    assert_eq!(fonts(app).0, "Inter Display");
 });
+
+scenario!(
+   leaves_out_a_picked_font_that_is_gone,
+   storage = Some(r#"{"main":"Inter","mono":"Fira Code"}"#),
+   |app| {
+      if matches!(app.host(), Host::Android) {
+         return;
+      }
+
+      assert_eq!(fonts(app), ("Inter".to_owned(), String::new()));
+   }
+);
