@@ -1,15 +1,17 @@
-//! The voice message that plays, drawn as it sounds: each of its bars as tall
-//! as its pitch is loud, the wave as a line over them, or both.
+//! The voice message that plays or is recorded, drawn as it sounds: each of its
+//! bars as tall as its pitch is loud, the wave as a line over them, or both.
 //!
 //! Discord's decoder hands on a block every 20 ms, a third of a second before
 //! it is heard, and every second one has the player drawn again. The player's
 //! bars are its only narrow quads and come one after another. While one plays,
-//! they are held back until the next wider quad, when all of them are known.
+//! they are held back until the next wider quad, when all of them are known. So
+//! are the recorder's, which Discord paints anew all the time.
 
 use std::{
    cell::RefCell,
    f32::consts::TAU,
    ffi::c_void,
+   ptr,
    slice,
    sync::{
       Mutex,
@@ -38,6 +40,7 @@ use crate::{
    elements::{
       Call,
       FOUND,
+      path::Stack,
       supported,
    },
    mana_theme::request_apply,
@@ -45,6 +48,7 @@ use crate::{
       self,
       Target,
    },
+   voice_recorder,
 };
 
 /// What `sigs` finds, which also tells what `out` holds.
@@ -70,6 +74,8 @@ const UNDER: f32 = 0.5;
 /// at most from one drawing to the next.
 const FULL: f32 = 14.0;
 const FALL: f32 = 0.1;
+/// How much of the recorder fades out at its left end.
+const FADED: f32 = 0.12;
 
 /// The pitches of the first and the last bar in hertz, and how many periods of
 /// its pitch each listens to at once.
@@ -84,12 +90,13 @@ static READ: OnceLock<ReadFn> = OnceLock::new();
 /// What plugins want drawn.
 static SPECTRUM: AtomicBool = AtomicBool::new(false);
 static WAVE: AtomicBool = AtomicBool::new(false);
-static DECODED: Mutex<Decoded> = Mutex::new(Decoded::new());
+static PLAYED: Mutex<Sound> = Mutex::new(Sound::new(QUEUED));
+static RECORDED: Mutex<Sound> = Mutex::new(Sound::new(SPAN / 2));
 
 thread_local! {
-   static BARS: RefCell<Vec<Quad>> = const { RefCell::new(Vec::new()) };
-   /// How loud each bar was drawn last.
-   static LEVELS: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
+   /// The bars held back, and what they show.
+   static HELD: RefCell<(Vec<Quad>, Option<&'static Mutex<Sound>>)> =
+      const { RefCell::new((Vec::new(), None)) };
 }
 
 /// Hooks the decoder from [`crate::prepare`], before Discord's threads run.
@@ -123,6 +130,9 @@ pub fn show(spectrum: bool, wave: bool) {
       SPECTRUM.swap(spectrum, Ordering::Relaxed),
       WAVE.swap(wave, Ordering::Relaxed),
    );
+   if spectrum || wave {
+      voice_recorder::tap();
+   }
    if before != (spectrum, wave) {
       request_apply();
    }
@@ -145,46 +155,58 @@ unsafe extern "C" fn read(
          let frames = out.add(FRAMES).cast::<usize>().read_unaligned();
          slice::from_raw_parts(samples, len.min(2 * frames))
       };
-      if decoded().keep(block) {
+      if lock(&PLAYED).keep(block, 4) {
          redraw::invalidate(&[Target::VoiceMessage]);
       }
    }
    result
 }
 
-fn decoded() -> MutexGuard<'static, Decoded> {
-   DECODED.lock().unwrap_or_else(PoisonError::into_inner)
+/// Keeps a block of what is recorded, 48 kHz mono, to draw.
+pub fn record(block: &[f32]) {
+   lock(&RECORDED).keep(block, 2);
 }
 
-/// The samples decoded last, those heard now first, when the last came, and
+fn lock(sound: &Mutex<Sound>) -> MutexGuard<'_, Sound> {
+   sound.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The samples that came last, those heard now first, when the last came, and
 /// whether that was drawn.
-struct Decoded {
+struct Sound {
+   /// How many come ahead of what is heard.
+   queued:  usize,
    samples: Vec<f32>,
    last:    Option<Instant>,
    drawn:   bool,
+   /// How loud each bar was drawn last.
+   levels:  Vec<f32>,
 }
 
-impl Decoded {
-   const fn new() -> Self {
+impl Sound {
+   const fn new(queued: usize) -> Self {
       Self {
+         queued,
          samples: Vec::new(),
-         last:    None,
-         drawn:   false,
+         last: None,
+         drawn: false,
+         levels: Vec::new(),
       }
    }
 
-   /// Whether to draw it: every second block is enough, and a redraw costs far
-   /// more than all of this.
-   fn keep(&mut self, block: &[f32]) -> bool {
-      // After a pause, what was queued is decoded again.
-      if self.samples.len() > QUEUED && !self.recent() {
-         self.samples.clear();
+   /// Makes one sample of every `few`. Whether to draw it: every second block
+   /// is enough, and a redraw costs far more than all of this.
+   fn keep(&mut self, block: &[f32], few: u8) -> bool {
+      // After a pause, what was queued is decoded again, or another recording
+      // starts.
+      if self.samples.len() > self.queued && !self.recent() {
+         *self = Self::new(self.queued);
       }
-      let mono = block.as_chunks::<4>().0.iter();
-      let mono = mono.map(|four| four.iter().sum::<f32>() / 4.0);
+      let mono = block.chunks_exact(few.into());
+      let mono = mono.map(|part| part.iter().sum::<f32>() / f32::from(few));
       self.samples.extend(mono);
       // Discord's queue is full while it plays, so what is before it was heard.
-      let heard = self.samples.len().saturating_sub(QUEUED + SPAN / 2);
+      let heard = self.samples.len().saturating_sub(self.queued + SPAN / 2);
       self.samples.drain(..heard);
       self.last = Some(Instant::now());
       self.drawn = !self.drawn;
@@ -200,11 +222,22 @@ impl Decoded {
    /// until a full queue was kept: the first blocks come at once, a quarter of a
    /// second before the sound.
    fn heard(&self) -> Option<[f32; SPAN]> {
-      if !self.recent() || self.samples.len() < QUEUED {
+      if !self.recent() || self.samples.len() < self.queued {
          return None;
       }
       self.samples.first_chunk().copied()
    }
+}
+
+/// What the bars painted under `stack` show, if they are a voice message's.
+fn sound(stack: Stack<'_>) -> Option<&'static Mutex<Sound>> {
+   // The recorder's divider has a name of its own after this one.
+   if stack.names(0).last() == Some(b"voice-message-recording") {
+      voice_recorder::OPEN.store(true, Ordering::Relaxed);
+      return Some(&RECORDED);
+   }
+   let played = stack.names(0).any(|name| name == b"voice-message-cover");
+   played.then_some(&PLAYED)
 }
 
 /// Holds back `call`'s quad if it is a bar of a voice message, and otherwise
@@ -219,30 +252,41 @@ pub(super) unsafe fn hold(mut call: Call) -> bool {
    let subject = found.paints.subject[QUAD];
    // SAFETY: `paint_quad`'s `&PaintQuad`, of the shape `paints` read.
    let quad = unsafe { Quad::read(call.x[subject] as *const u8, &found.paints.shape) };
-   if quad.get(quad.shape.bounds)[2] < NARROW
+   let [left, _, wide, _] = quad.get(quad.shape.bounds);
+   let (mut bars, held) = HELD.take();
+   if wide < NARROW
       && wanted()
-      && decoded().recent()
       // SAFETY: the window being painted.
       && let Some(stack) = unsafe { found.stack(call.x[0]) }
-      && stack.names(0).any(|name| name == b"voice-message-cover")
+      && let Some(sound) = sound(stack)
+      && lock(sound).recent()
+      // The recorder's red dot, which comes after its bars, is wider.
+      && bars.last().is_none_or(|bar| bar.get(bar.shape.bounds)[2] >= wide)
    {
-      BARS.with_borrow_mut(|bars| bars.push(quad));
+      bars.push(quad);
+      HELD.set((bars, Some(sound)));
       return true;
    }
-   let mut bars = BARS.take();
-   if let Some(first) = bars.first()
+   if let [first, _, ..] = bars[..]
       && first.get(first.shape.solid())[3] > PLAYS
+      && let Some(sound) = held
    {
-      // SAFETY: the window being painted, on its thread.
-      unsafe { redraw::capture(Target::VoiceMessage, call.x[0] as *mut c_void) };
-      let heard = decoded().heard();
-      if let Some(heard) = heard {
+      let mut shown = lock(sound);
+      if let Some(heard) = shown.heard() {
          draw(
             &mut bars,
             &heard,
+            &mut shown.levels,
             SPECTRUM.load(Ordering::Relaxed),
             WAVE.load(Ordering::Relaxed),
          );
+      }
+      drop(shown);
+      if ptr::eq(sound, &raw const RECORDED) {
+         settle(&mut bars, left);
+      } else {
+         // SAFETY: the window being painted, on its thread.
+         unsafe { redraw::capture(Target::VoiceMessage, call.x[0] as *mut c_void) };
       }
    }
    for bar in &bars {
@@ -253,6 +297,23 @@ pub(super) unsafe fn hold(mut call: Call) -> bool {
    false
 }
 
+/// Has the recorder's `bars`, which Discord moves to the left, stay a fixed way
+/// before its red dot, whose left edge is `dot`, and fades their left end, as
+/// Discord does only until it paints the dot.
+fn settle(bars: &mut [Quad], dot: f32) {
+   let (bounds, solid) = (bars[0].shape.bounds, bars[0].shape.solid());
+   let [start, _, wide, _] = bars[0].get(bounds);
+   let end = bars[bars.len() - 1].get(bounds)[0];
+   let by = 9.0_f32.mul_add(-wide, dot) - end;
+   for bar in bars {
+      let [left, top, _, tall] = bar.get(bounds);
+      let [hue, saturation, lightness, alpha] = bar.get(solid);
+      let shown = ((left - start) / (FADED * (end - start))).min(1.0);
+      bar.set(solid, [hue, saturation, lightness, alpha * shown]);
+      bar.set(bounds, [left + by, top, wide, tall]);
+   }
+}
+
 /// Turns the `bars` of a message, one at least, into what is `heard`.
 #[expect(
    clippy::cast_possible_truncation,
@@ -260,7 +321,13 @@ pub(super) unsafe fn hold(mut call: Call) -> bool {
    clippy::cast_sign_loss,
    reason = "a number of bars or columns"
 )]
-fn draw(bars: &mut Vec<Quad>, heard: &[f32; SPAN], spectrum: bool, wave: bool) {
+fn draw(
+   bars: &mut Vec<Quad>,
+   heard: &[f32; SPAN],
+   levels: &mut Vec<f32>,
+   spectrum: bool,
+   wave: bool,
+) {
    let first = bars[0];
    let (bounds, solid) = (first.shape.bounds, first.shape.solid());
    // Discord paints up to two at each place, of which the upper shows.
@@ -275,15 +342,13 @@ fn draw(bars: &mut Vec<Quad>, heard: &[f32; SPAN], spectrum: bool, wave: bool) {
    let count = bars.len();
 
    if spectrum {
-      let mut levels = LEVELS.take();
       levels.resize(count, 0.0);
-      for (index, (bar, level)) in bars.iter_mut().zip(&mut levels).enumerate() {
+      for (index, (bar, level)) in bars.iter_mut().zip(levels).enumerate() {
          *level = loudness(heard, index as f32 / count as f32).max(*level - FALL);
          let [left, top, wide, tall] = bar.get(bounds);
          let grown = wide * (FULL - 1.0).mul_add(*level, 1.0);
          bar.set(bounds, [left, top + (tall - grown) / 2.0, wide, grown]);
       }
-      LEVELS.set(levels);
    }
 
    if wave {
@@ -407,7 +472,7 @@ mod tests {
       let layers = [15.0, 12.0].map(|tall| (0..9).map(|bar| quad(bar, tall)).collect::<Vec<_>>());
       let pairs = (0..9).flat_map(|bar| [quad(bar, 15.0), quad(bar, 12.0)]);
       let [layers, pairs] = [layers.concat(), pairs.collect()].map(|mut bars| {
-         draw(&mut bars, &[0.5; SPAN], true, true);
+         draw(&mut bars, &[0.5; SPAN], &mut Vec::new(), true, true);
          let bounds = bars.iter().map(|bar| bar.get(SHAPE.bounds));
          bounds.collect::<Vec<_>>()
       });
@@ -417,20 +482,20 @@ mod tests {
 
    #[test]
    fn draws_what_is_heard_and_nothing_in_a_pause() {
-      let mut decoded = Decoded::new();
+      let mut decoded = Sound::new(QUEUED);
       assert!(decoded.heard().is_none());
-      decoded.keep(&[0.5; 4 * SPAN]);
+      decoded.keep(&[0.5; 4 * SPAN], 4);
       assert!(decoded.heard().is_none(), "the sound is not out yet");
       // What was decoded a full queue ago starts to be heard.
-      decoded.keep(&[0.0; 4 * QUEUED]);
+      decoded.keep(&[0.0; 4 * QUEUED], 4);
       let (before, now) = ([0.5; SPAN / 2], [0.0; SPAN / 2]);
       assert_eq!(decoded.heard().unwrap().to_vec(), [before, now].concat());
       decoded.last = Some(Instant::now() - PAUSE);
       assert!(decoded.heard().is_none());
 
-      decoded.keep(&[0.25; 4 * SPAN]);
+      decoded.keep(&[0.25; 4 * SPAN], 4);
       assert!(decoded.heard().is_none(), "the queue fills again");
-      decoded.keep(&[0.25; 4 * QUEUED]);
+      decoded.keep(&[0.25; 4 * QUEUED], 4);
       assert_eq!(decoded.heard(), Some([0.25; SPAN]));
    }
 }
