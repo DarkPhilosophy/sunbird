@@ -372,8 +372,7 @@ pub(crate) fn named_in(path: &str, body: &[u8]) -> bool {
       .any(|pair| pair == br"\u")
       .then(|| serde_json::from_slice::<serde_json::Value>(body).ok())
       .flatten()
-      .map(|json| json.to_string())
-      .unwrap_or_default();
+      .map_or_default(|json| json.to_string());
    [
       path.as_bytes(),
       body,
