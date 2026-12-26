@@ -368,7 +368,9 @@ pub fn published_column(ix: &Index<'_>, sidebar: &ChannelSidebar) -> Found<Publi
       });
    }
    let mut found = found.ok_or_else(|| "no published column adds the rail back".to_owned())?;
-   found.padded = one("padded published column", &others).ok();
+   if !others.is_empty() {
+      found.padded = Some(one("padded published column", &others)?);
+   }
    // Callers scale the column next, so one inlined is a read, the rail and one
    // of the calls that come after `func` elsewhere. With the rail before the
    // read too, the code computes the sidebar's right edge.
@@ -1674,7 +1676,10 @@ fn item_field(ix: &Index<'_>, func: &Func<'_>) -> Option<usize> {
 fn only_the_published_column_has_a_caller_adding_the_rail_back() {
    use crate::index::test_image::{BASE, macho};
 
-   let find = |second_edge: u32| {
+   const NOP: u32 = 0xD503_201F;
+   const SCALE: u32 = 0x97FF_FFF9;
+
+   let find = |second_edge: u32, scale: u32| {
       // Two column functions make identical calls. Only one is used to
       // compute the right edge unless the second caller also reads the rail.
       const RET: u32 = 0xD65F_03C0;
@@ -1687,7 +1692,7 @@ fn only_the_published_column_has_a_caller_adding_the_rail_back() {
          second_edge, 0x97FF_FFF9, RET, // optional rail, padded column
          0x9100_03FD, RET, // scale
          0x97FF_FFF2, 0x97FF_FFFD, RET, // column, scale
-         0x97FF_FFED, 0x97FF_FFEA, 0x97FF_FFF9, RET, // inlined column, scale
+         0x97FF_FFED, 0x97FF_FFEA, scale, RET, // inlined column, scale
          0x97FF_FFE7, 0x97FF_FFE8, 0x97FF_FFE5, 0x97FF_FFF4, RET, // rail, the same
       ];
       let bytes = code.into_iter().flat_map(u32::to_le_bytes).collect();
@@ -1708,11 +1713,13 @@ fn only_the_published_column_has_a_caller_adding_the_rail_back() {
       };
       published_column(&ix, &sidebar)
    };
-   let column = find(0xD503_201F).unwrap(); // nop
+   let column = find(NOP, SCALE).unwrap();
    assert_eq!(column.func, BASE + 16);
    assert_eq!(column.padded, Some(BASE + 28));
    assert_eq!(column.read, BASE + 8);
    assert_eq!(column.inlined, [BASE + 84]);
    assert_eq!(column.edges, [BASE + 44]);
-   assert!(find(0x97FF_FFF3).is_err()); // bl rail
+   assert!(find(0x97FF_FFF3, SCALE).is_err()); // bl rail
+   // Without its scale, the inlined one passes for a second padded column.
+   assert!(find(NOP, NOP).unwrap_err().contains("padded"));
 }
