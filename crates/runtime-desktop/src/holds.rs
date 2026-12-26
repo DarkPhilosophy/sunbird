@@ -154,12 +154,18 @@ pub fn missing(owner: &str) -> Vec<&'static str> {
       .filter_map(|(known, what)| (known == owner).then_some(*what))
       .collect::<Vec<_>>();
    let held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
-   // The row's layout hook goes in at the flush after `take`, so it can still
+   // The hooks of these go in at the flush after `take`, so they can still
    // fail once the hold is taken.
    let lost = held.iter().filter(|entry| {
       entry.owner == owner
-         && matches!(entry.hold, Hold::HorizontalServers(_))
-         && !crate::rail_row::ready()
+         && match entry.hold {
+            Hold::HorizontalServers(_) => !crate::rail_row::ready(),
+            #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+            Hold::VoiceSpectrum | Hold::VoiceWave => {
+               !crate::elements::voice_message::ready()
+            },
+            _ => false,
+         }
    });
    for what in lost.map(|entry| entry.hold.what()) {
       // A retake that failed noted the same feature already.
