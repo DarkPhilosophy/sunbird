@@ -11,6 +11,7 @@ use plugin_harness::{
    HeldKeys,
    Host,
    Message,
+   Paths,
    Read,
    Server,
    scenario,
@@ -598,6 +599,36 @@ scenario!(sends_as_typed_once_the_last_place_is_taken_off, |app| {
    );
    let posted = app.post(Draft::new("hello")).expect("the message goes out");
    assert_eq!(posted.content(), "hello");
+});
+
+scenario!(another_plugin_still_changes_a_translated_message, |app| {
+   const SILENT: &str = "silent-message-toggle";
+   google(app, "Salut", "en");
+   app.setting("translateSent").switch(true);
+   app.setting("sentTarget").text("ro");
+   // Its hook comes after Translate's, which was on before it.
+   let path = Paths::from_env(app.host())
+      .unwrap()
+      .plugins
+      .join(format!("{SILENT}.wasm"));
+   phoenix_runtime::save_wasm(SILENT, &std::fs::read(path).unwrap()).unwrap();
+   phoenix_runtime::set_enabled(SILENT, true);
+   app.wait_until("the other plugin started", |_| {
+      phoenix_runtime::plugins()
+         .iter()
+         .any(|plugin| plugin.name == SILENT && plugin.state.is_on())
+   });
+   phoenix_runtime::set_setting(SILENT, "always", Chosen::Switch(true));
+
+   let posted = app.post(Draft::new("hello")).expect("the message goes out");
+   assert_eq!(posted.content(), "Salut");
+   assert!(posted.silent());
+
+   // Let go of as typed, it is changed all the same.
+   app.web(TRANSLATE, 500, &());
+   let posted = app.post(Draft::new("bye")).expect("the message goes out");
+   assert_eq!(posted.content(), "bye");
+   assert!(posted.silent());
 });
 
 scenario!(
