@@ -64,6 +64,8 @@ unsafe fn client_poll_detour(future: *mut u8, cx: *mut c_void) -> ClientPoll {
    let polled = unsafe { orig(future, cx) };
    if polled.variant == CLIENT_OK && polled.value != 0 {
       keep(polled.value);
+      #[cfg(all(x86_desktop, windows))]
+      crate::unread_badge::active::sync_front();
       log::info!("clients: a client is ready");
    }
    polled
@@ -107,6 +109,18 @@ pub fn for_front() -> Option<usize> {
       return Some(arc);
    }
    (kept.len() == 1).then(|| kept[0])
+}
+
+/// The one kept Client held by the active message pane.
+#[cfg(all(x86_desktop, windows))]
+pub fn pane_client(pane: usize) -> Option<usize> {
+   let bytes = phoenix_hook::x86::read_memory(pane, 0x1000)?;
+   let kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner).clone();
+   let mut held = kept
+      .into_iter()
+      .filter(|arc| bytes.as_chunks::<8>().0.contains(&arc.to_le_bytes()));
+   let client = held.next()?;
+   held.next().is_none().then_some(client)
 }
 
 /// How far into a client's `ArcInner` its session is looked for. 2.0.100825

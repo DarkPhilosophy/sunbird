@@ -207,6 +207,8 @@ names! {
       GifPaste = "gif-paste",
       /// Use the Shift layout for hovered messages. Windows x64 only.
       ExpandedMessageToolbar = "expanded-message-toolbar",
+      /// Limit the taskbar badge to the active account. Windows x64 only.
+      ActiveAccountBadge = "active-account-badge",
       /// A collapsed server folder shows the folder glyph an open one shows, in the folder's
       /// colour, in place of its servers' icons, and without its mention and voice badges.
       /// Desktop.

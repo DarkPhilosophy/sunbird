@@ -2105,6 +2105,18 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "taskbar account badges",
+      families: DESKTOP,
+      run:      |ix| {
+         if !matches!(ix.isa, crate::index::Isa::X86_64 { win64: true }) {
+            return Ok("Windows x64 only".to_owned());
+         }
+         badge::collect_accounts(ix, badge::unread_badge(ix)?.site)
+            .map(|(site, apply)| format!("call at {site:#x}, apply at {apply:#x}"))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "unread badge",
       families: DESKTOP,
       run:      |ix| badge::unread_badge(ix).map(|patch| format!("{patch:x?}")),

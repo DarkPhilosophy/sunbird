@@ -113,6 +113,7 @@ impl TryFrom<Tweak> for MobileTweak {
          | Tweak::CtrlEnterSend
          | Tweak::GifPaste
          | Tweak::ExpandedMessageToolbar
+         | Tweak::ActiveAccountBadge
          | Tweak::FolderColumn
          | Tweak::HorizontalServers(_)
          | Tweak::PlainFolderIcons
@@ -139,7 +140,9 @@ impl Tweak {
          Self::RoleColors(_) if arch != "x86_64" || !matches!(os, "windows" | "linux") => {
             Err(UiRefusal::NotOnThisPlatform)
          },
-         Self::ExpandedMessageToolbar if (os, arch) != ("windows", "x86_64") => {
+         Self::ExpandedMessageToolbar | Self::ActiveAccountBadge
+            if (os, arch) != ("windows", "x86_64") =>
+         {
             Err(UiRefusal::NotOnThisPlatform)
          },
          Self::NoAnimationMessageFade if arch != "x86_64" => Err(UiRefusal::NotOnThisPlatform),
@@ -212,11 +215,13 @@ mod tests {
    }
 
    #[test]
-   fn expanded_message_toolbar_is_windows_x64_only() {
-      let tweak = "expanded-message-toolbar".parse::<Tweak>().unwrap();
-      assert!(tweak.check_desktop(("windows", "x86_64")).is_ok());
-      assert!(tweak.check_desktop(("windows", "aarch64")).is_err());
-      assert!(tweak.check_desktop(("linux", "x86_64")).is_err());
-      assert!(MobileTweak::try_from(tweak).is_err());
+   fn toolbar_and_taskbar_tweaks_are_windows_x64_only() {
+      for name in ["expanded-message-toolbar", "active-account-badge"] {
+         let tweak = name.parse::<Tweak>().unwrap();
+         assert!(tweak.check_desktop(("windows", "x86_64")).is_ok());
+         assert!(tweak.check_desktop(("windows", "aarch64")).is_err());
+         assert!(tweak.check_desktop(("linux", "x86_64")).is_err());
+         assert!(MobileTweak::try_from(tweak).is_err());
+      }
    }
 }

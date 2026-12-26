@@ -362,6 +362,15 @@ pub(super) unsafe fn apply(pane: usize, channel: usize, window: usize, cx: usize
       return;
    }
    DRAWN.store(channel as u64, Ordering::Relaxed);
+   #[cfg(all(x86_desktop, windows))]
+   {
+      use std::sync::atomic::AtomicUsize;
+      static PANE: AtomicUsize = AtomicUsize::new(0);
+      if PANE.load(Ordering::Relaxed) != pane {
+         crate::unread_badge::active::pane_drawn(pane);
+         PANE.store(pane, Ordering::Relaxed);
+      }
+   }
    let pane = ptr::with_exposed_provenance::<u8>(pane);
    #[cfg(any(x86_desktop, target_os = "macos"))]
    crate::ctrl_enter::message_box_drawn(
