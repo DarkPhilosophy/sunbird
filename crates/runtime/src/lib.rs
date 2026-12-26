@@ -1325,6 +1325,8 @@ fn remove_installed(name: &str) -> Result<Uninstalled, Error> {
       repos::record(name, None);
       let Some(prepared) = prepared else {
          host.unload(name);
+         // Or a plugin that was off would be off again once installed anew.
+         save_choices();
          return Ok(Uninstalled::Removed);
       };
       host.activate_bundled(name, prepared, state.storage_path(name));
