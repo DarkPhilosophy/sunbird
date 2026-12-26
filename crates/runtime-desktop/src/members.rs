@@ -187,13 +187,20 @@ impl Decorations {
       if self.active() {
          self.ensure_worker();
       }
-      if let Ok(mut map) = self.cache.write() {
-         match id {
-            Some(id) => map.remove(id),
-            None => map.clear(),
-         }
+      let asked = self.cache.write().is_ok_and(|mut map| {
+         let Some(id) = id else {
+            map.clear();
+            return true;
+         };
+         // A row on screen has asked for its decorations, so without an entry
+         // there is none to draw again.
+         let asked = map.contains_key(id);
+         map.remove(id);
+         asked
+      });
+      if asked {
+         self.place.redraw();
       }
-      self.place.redraw();
    }
 
    pub fn set_active_count(&'static self, count: usize) {
