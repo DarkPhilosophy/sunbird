@@ -67,6 +67,8 @@ unsafe fn client_poll_detour(future: *mut u8, cx: *mut c_void) -> ClientPoll {
    let polled = unsafe { orig(future, cx) };
    if polled.variant == CLIENT_OK && polled.value != 0 {
       keep(polled.value);
+      #[cfg(all(x86_desktop, windows))]
+      crate::unread_badge::active::sync_front();
       log::info!("clients: a client is ready");
    }
    polled
@@ -206,21 +208,25 @@ pub fn draws(pane: usize, user: u64) -> bool {
 }
 
 fn drawn_by(kept: &[usize], pane: usize, user: u64) -> bool {
-   held_by(kept, pane).is_some_and(|client| signed_in(kept, user) == Some(client))
+   pane_owner(kept, pane).is_some_and(|client| signed_in(kept, user) == Some(client))
 }
 
-/// The client whose message box pane is at `pane`.
-pub fn drawing(pane: usize) -> Option<usize> {
-   held_by(&kept_clients(), pane)
+/// The one live Client held by the active message pane.
+pub fn pane_client(pane: usize) -> Option<usize> {
+   pane_owner(&kept_clients(), pane)
 }
 
-/// The one live client of `kept` the pane at `pane` holds.
-fn held_by(kept: &[usize], pane: usize) -> Option<usize> {
+#[cfg(all(x86_desktop, windows))]
+pub fn account_client(user: u64) -> Option<usize> {
+   signed_in(&kept_clients(), user)
+}
+
+fn pane_owner(kept: &[usize], pane: usize) -> Option<usize> {
    let words = all_words(pane, PANE_SPAN)?;
    let mut held = kept
       .iter()
       .copied()
-      .filter(|&arc| live(arc) && words.contains(&(arc as u64)));
+      .filter(|&arc| words.contains(&(arc as u64)) && live(arc));
    let client = held.next()?;
    held.next().is_none().then_some(client)
 }

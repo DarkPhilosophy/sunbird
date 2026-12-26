@@ -46,7 +46,7 @@ pub(super) fn install(ix: &crate::located::LazyIndex<'_>) {
 /// The reply in `channel`'s message box, which the pane at `pane` draws. Run on
 /// GPUI's thread, where Discord asks for it too.
 pub(super) fn waiting(pane: usize, channel: u64) -> DraftReply {
-   let Some((&read, client)) = READ.get().zip(crate::clients::drawing(pane)) else {
+   let Some((&read, client)) = READ.get().zip(crate::clients::pane_client(pane)) else {
       return DraftReply::Stored;
    };
    let mut out = Returned::default();
