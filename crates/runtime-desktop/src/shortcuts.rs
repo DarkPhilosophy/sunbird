@@ -1169,9 +1169,14 @@ pub mod linux {
          unsafe { input::x11_event(event.as_ptr()) };
          input::pointer_now().map(|([x, _], down)| (x, down))
       };
-      let send: [&dyn Fn(u8, i16, u8) -> Option<(f32, bool)>; 2] =
-         [&core, &|kind, x, mode| xi2(u16::from(kind), x, mode)];
-      for send in send {
+      for newer in [false, true] {
+         let send = |kind: u8, x, mode| {
+            if newer {
+               xi2(u16::from(kind), x, mode)
+            } else {
+               core(kind, x, mode)
+            }
+         };
          assert_eq!(send(4, 10, NORMAL), Some((10.0, true)));
          assert_eq!(send(8, 300, NORMAL), Some((10.0, true)));
          assert_eq!(send(6, 500, NORMAL), Some((500.0, true)));
