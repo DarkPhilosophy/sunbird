@@ -493,6 +493,10 @@ pub fn header_clicks() -> bool {
    crate::double_click::wasm_clicks() && supported()
 }
 
+fn measure_icons() -> bool {
+   (crate::double_click::wasm_clicks() || crate::context_menu::toolbar_secondary()) && supported()
+}
+
 fn measure_composer() -> bool {
    crate::composer::room::active() && supported()
 }
@@ -523,7 +527,7 @@ fn hooks(sheet: Option<&Sheet>) -> [(&'static Hook, bool); 7] {
       // Header icons and the message box measure their bounds here.
       (
          quad,
-         ending(Target::Box) || lens || row || header_clicks() || measure_composer(),
+         ending(Target::Box) || lens || row || measure_icons() || measure_composer(),
       ),
    ]
 }
@@ -766,7 +770,7 @@ impl Flushed {
          graying(),
          lensing(),
          gradient::wanted(),
-         header_clicks(),
+         measure_icons(),
          measure_composer(),
       );
       let paints_changed = std::mem::replace(&mut self.paints, paints) != paints;

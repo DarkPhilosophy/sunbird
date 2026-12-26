@@ -1372,6 +1372,23 @@ impl App {
       }
    }
 
+   /// The buttons the plugin has in the toolbar over a hovered message, oldest
+   /// first, none on a phone.
+   #[must_use]
+   pub fn message_buttons(&self) -> Vec<Action<'_>> {
+      RECORDER
+         .actions(MenuTarget::MessageToolbar)
+         .into_iter()
+         .map(|(id, label)| {
+            Action {
+               app: self,
+               id,
+               label,
+            }
+         })
+         .collect()
+   }
+
    /// The one row labeled `label` among those the plugin added to the
    /// message menu.
    ///
@@ -2938,6 +2955,19 @@ impl Action<'_> {
    pub fn press(&self, message: &Message) {
       phoenix_runtime::wasm_action_press(self.id, None, &message.json());
       self.app.settle();
+   }
+
+   /// Right-clicks a toolbar button that registered a secondary action.
+   ///
+   /// # Panics
+   ///
+   /// When there is no secondary action or the plugin does not settle.
+   pub fn right_click(&self, message: &Message) {
+      RECORDER
+         .action_children(self.id)
+         .first()
+         .expect("a secondary action");
+      self.press_row(0, message);
    }
 
    /// Presses row `row` of the row's submenu, counted from 0.
