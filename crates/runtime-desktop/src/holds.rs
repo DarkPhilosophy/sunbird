@@ -81,6 +81,8 @@ pub enum Hold {
    GifPaste,
    PlainFolders,
    Folders(FolderAct),
+   VoiceSpectrum,
+   VoiceWave,
 }
 
 struct Held {
@@ -129,6 +131,7 @@ impl Hold {
          Self::GifPaste => "GIF picker",
          Self::PlainFolders => "server folders",
          Self::Folders(_) => "server folder toggles",
+         Self::VoiceSpectrum | Self::VoiceWave => "voice messages",
       }
    }
 }
@@ -207,9 +210,9 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::NoMessageFade => crate::message_fade::ready(),
       #[cfg(not(x86_desktop))]
       Hold::NoMessageFade => false,
-      #[cfg(x86_desktop)]
+      #[cfg(any(x86_desktop, all(target_os = "macos", target_arch = "aarch64")))]
       Hold::RoleColors(place) => crate::role_colors::ready(place),
-      #[cfg(not(x86_desktop))]
+      #[cfg(not(any(x86_desktop, all(target_os = "macos", target_arch = "aarch64"))))]
       Hold::RoleColors(_) => false,
       #[cfg(any(x86_desktop, target_os = "macos"))]
       Hold::CtrlEnterSend => crate::ctrl_enter::ready(),
@@ -221,6 +224,10 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::GifPaste => false,
       Hold::PlainFolders => folder_icons::plain_ready(),
       Hold::Folders(_) => crate::folder_toggle::ready(),
+      #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+      Hold::VoiceSpectrum | Hold::VoiceWave => crate::elements::voice_message::ready(),
+      #[cfg(not(all(x86_desktop, any(windows, target_os = "linux"))))]
+      Hold::VoiceSpectrum | Hold::VoiceWave => false,
       Hold::QuickReactions(_) => reactions::ready(),
       Hold::SoundVolume(_) => sound_volume::ready(),
       Hold::Sound(..) => crate::custom_sounds::ready(),
@@ -310,6 +317,8 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::GifPaste
          | Hold::PlainFolders
          | Hold::Folders(_)
+         | Hold::VoiceSpectrum
+         | Hold::VoiceWave
          | Hold::StreamQuality
          | Hold::SpotifyPremium
          | Hold::SuperReactions
@@ -380,10 +389,15 @@ fn apply(held: &[Held]) {
    crate::folder_toggle::set(held.iter().filter_map(|entry| {
       if let Hold::Folders(act) = entry.hold { Some(act) } else { None }
    }));
-   #[cfg(x86_desktop)]
+   #[cfg(any(x86_desktop, all(target_os = "macos", target_arch = "aarch64")))]
    crate::role_colors::show(held.iter().filter_map(|entry| {
       if let Hold::RoleColors(place) = entry.hold { Some(place) } else { None }
    }));
+   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+   crate::elements::voice_message::show(
+      held.iter().any(|entry| entry.hold == Hold::VoiceSpectrum),
+      held.iter().any(|entry| entry.hold == Hold::VoiceWave),
+   );
    folder_icons::show_plain(held.iter().any(|entry| entry.hold == Hold::PlainFolders));
    stream::unlock(held.iter().any(|entry| entry.hold == Hold::StreamQuality));
    phoenix_runtime::discord::premium_spotify(

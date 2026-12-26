@@ -520,7 +520,8 @@ fn check(
             let abi = x86::Abi::of(image);
             if abi == x86::Abi::Win64 {
                checks.report("Windows restart", || {
-                  locate::windows_restart_script(image).map(at)
+                  locate::windows_restart_script(image)
+                     .map(|script| script.map_or_else(|| "native relaunch".to_owned(), at))
                });
             }
             if macho {
@@ -654,6 +655,10 @@ fn check(
                   })
                   .map(|found| modal_line(&found))
             });
+            checks.report("timeout icon", || {
+               locate::header::timeout_icon(ix)
+                  .map(|icon| format!("{}, its text {}", at(icon.build), at(icon.text)))
+            });
             checks.report("header name style", || {
                header
                   .as_ref()
@@ -682,6 +687,14 @@ fn check(
                         style.height
                      )
                   })
+            });
+            checks.report("zoom", || {
+               header
+                  .as_ref()
+                  .map_err(|_| "needs the message header".to_owned())
+                  .and_then(|header| locate::header::name_style(ix, header))
+                  .and_then(|style| locate::header::zoom(ix, style.scale))
+                  .map(|zoom| format!("read {}, setting {:#x}", at(zoom.read), zoom.setting))
             });
             checks.report("node style", || {
                let header = header
@@ -944,8 +957,7 @@ fn ops(image: &Image<'_>, ix: &Index<'_>, at: usize, count: usize) {
    }
 }
 
-/// Runs [`check`], then with `out` writes `events` to `out.events`. Desktop's
-/// media engine, a library of its own, has a single locator.
+/// Runs [`check`], then with `out` writes `events` to `out.events`.
 fn check_build(
    parsed: &BinaryFile<'_>,
    out: Option<&Path>,
@@ -953,18 +965,21 @@ fn check_build(
 ) -> misstep::Result<()> {
    let image = parsed.image();
    let machine = parsed.machine();
-   let desktop = !image.find_data(DESKTOP_GATE).is_empty();
-   let ix = Index::new(image, isa_of(image, machine));
-   if machine == Machine::X86_64 && !desktop {
-      let tap = locate::voice_recorder::tap(&ix).map_err(misstep::Report::msg)?;
-      println!("ok    {:<20} {tap:x?}", "voice recording");
+   if machine == Machine::X86_64 && image.find_data(DESKTOP_GATE).is_empty() {
+      // Desktop's media engine, a library of its own.
+      let ix = Index::new(image, isa_of(image, machine));
+      let calls = locate::sounds::voice_encodes(&ix).map_err(misstep::Report::msg)?;
+      println!("ok    {:<20} {calls:x?}", "voice recording");
       return Ok(());
    }
-   let family = if desktop {
+   let family = if machine == Machine::X86_64
+      || machine == Machine::Aarch64 && !image.find_data(DESKTOP_GATE).is_empty()
+   {
       Family::Desktop
    } else {
       Family::Mobile
    };
+   let ix = Index::new(image, isa_of(image, machine));
    check(
       image,
       &ix,

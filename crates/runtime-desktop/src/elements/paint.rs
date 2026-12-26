@@ -8,6 +8,9 @@
 //! The window's ID stack is as valid while painting as during layout, so a
 //! selector is matched against the names on it.
 
+#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+pub mod voice_message;
+
 use std::cell::{
    Cell,
    LazyCell,
@@ -59,16 +62,19 @@ const ENDINGS: [Target; 4] = [Target::Text, Target::Image, Target::Icon, Target:
 pub static HOOKS: [Hook; 4] = [
    hook!("paint glyph", painted::<GLYPH>),
    hook!("paint image", painted::<IMAGE>),
+   #[cfg(all(windows, target_arch = "x86_64"))]
+   hook!("paint svg", painted_svg, ninth),
+   #[cfg(not(all(windows, target_arch = "x86_64")))]
    hook!("paint svg", painted::<SVG>),
    hook!("paint quad", painted::<QUAD>),
 ];
 
-pub type Floats = [f32; 4];
+type Floats = [f32; 4];
 
 thread_local! {
    /// What a hooked call reads in place of Discord's own argument.
    static FLOATS: Cell<Floats> = const { Cell::new([0.0; 4]) };
-   pub static QUAD_COPY: Cell<[u8; layout::PAINT_QUAD_CAP]> =
+   static QUAD_COPY: Cell<[u8; layout::PAINT_QUAD_CAP]> =
       const { Cell::new([0; layout::PAINT_QUAD_CAP]) };
    /// The rules each hook matched for the names on the last ID stack it saw.
    /// The glyphs of one run of text come one after another under the same
@@ -87,13 +93,41 @@ struct Memo {
 
 /// # Safety
 /// `call` is Discord's, of the paint function `KIND`.
-unsafe fn painted<const KIND: usize>(mut call: Call) -> usize {
+unsafe fn painted<const KIND: usize>(call: Call) -> usize {
+   // SAFETY: the caller's call of this painter.
+   unsafe { paint_with::<KIND>(call, |call| HOOKS[KIND].pass(call)) }
+}
+
+/// # Safety
+/// `call` is the SVG painter's call. Only the shared scene layout puts a
+/// ninth argument at the address supplied by `win64::enter`.
+#[cfg(all(windows, target_arch = "x86_64"))]
+unsafe fn painted_svg(call: Call, ninth: *const usize) -> usize {
+   if !FOUND.get().is_some_and(|found| found.paints.svg_ninth) {
+      // SAFETY: the ordinary eight-place SVG layout.
+      return unsafe { painted::<SVG>(call) };
+   }
+   // SAFETY: the locator verified nine places. The caller's stack slot
+   // remains live until this synchronous call returns.
+   unsafe {
+      paint_with::<SVG>(call, |call| {
+         super::win64::forward(HOOKS[SVG].original(), call, ninth)
+      })
+   }
+}
+
+/// # Safety
+/// `call` belongs to the painter of `KIND`, and `pass` forwards the call to it.
+unsafe fn paint_with<const KIND: usize>(
+   mut call: Call,
+   pass: impl FnOnce(&Call) -> usize,
+) -> usize {
    #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
    {
       let mut done = false;
       // SAFETY: the caller's call, of `KIND`.
-      guard("painting a lens", || {
-         done = unsafe { super::lens::paint(KIND, &call) }
+      guard("painting a lens or a voice message", || unsafe {
+         done = super::lens::paint(KIND, &call) || (KIND == QUAD && voice_message::hold(call));
       });
       if done {
          return 0;
@@ -102,12 +136,7 @@ unsafe fn painted<const KIND: usize>(mut call: Call) -> usize {
    let mut clip = None;
    guard("painting", || {
       if KIND == QUAD {
-         #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
          // SAFETY: `paint_quad`'s own arguments, decoded by `paints`.
-         unsafe {
-            super::players::quad(&mut call.x);
-         }
-         // SAFETY: as above.
          clip = unsafe { turn_marker(&mut call.x) };
          // SAFETY: as above.
          unsafe { tell_header_icons(&call.x) };
@@ -131,8 +160,7 @@ unsafe fn painted<const KIND: usize>(mut call: Call) -> usize {
       // SAFETY: `Window`'s paint function's own arguments, decoded by `paints`.
       unsafe { repaint(KIND, &mut call.x) };
    });
-   // SAFETY: the caller's call, its subject at most swapped for a copy.
-   let out = unsafe { HOOKS[KIND].pass(&call) };
+   let out = pass(&call);
    if let Some((at, clip)) = clip {
       // SAFETY: the window's own clip, which painting a quad neither moves nor
       // drops.
@@ -330,9 +358,9 @@ unsafe fn tell_header_icons(x: &[usize; 8]) {
 
 /// A copy of a `PaintQuad`, its parts where `shape` has them.
 #[derive(Clone, Copy)]
-pub struct Quad {
-   pub bytes: [u8; layout::PAINT_QUAD_CAP],
-   pub shape: &'static QuadShape,
+struct Quad {
+   bytes: [u8; layout::PAINT_QUAD_CAP],
+   shape: &'static QuadShape,
 }
 
 impl Quad {
@@ -345,7 +373,7 @@ impl Quad {
 
    /// # Safety
    /// `at` points to a `PaintQuad` of `shape`.
-   pub const unsafe fn read(at: *const u8, shape: &'static QuadShape) -> Self {
+   const unsafe fn read(at: *const u8, shape: &'static QuadShape) -> Self {
       let mut quad = Self::empty(shape);
       // SAFETY: the caller's quad, `shape.bytes` long, which the locator
       // checked fits the copy.
@@ -353,62 +381,26 @@ impl Quad {
       quad
    }
 
-   pub fn get(&self, at: usize) -> Floats {
+   fn get(&self, at: usize) -> Floats {
       std::array::from_fn(|index| {
          let word = self.bytes[at + index * 4..at + index * 4 + 4].try_into().unwrap_or_default();
          f32::from_ne_bytes(word)
       })
    }
 
-   pub fn set(&mut self, at: usize, value: Floats) {
+   fn set(&mut self, at: usize, value: Floats) {
       for (index, float) in value.iter().enumerate() {
          self.bytes[at + index * 4..at + index * 4 + 4].copy_from_slice(&float.to_ne_bytes());
       }
    }
 
-   pub fn filled(&self) -> bool {
+   fn filled(&self) -> bool {
       let background = self.shape.background;
       self.bytes[background..background + 4] != [0; 4] || self.get(self.shape.solid())[3] > 0.0
    }
 
-   pub fn bordered(&self) -> bool {
+   fn bordered(&self) -> bool {
       self.get(self.shape.border_widths).iter().any(|&width| width > 0.0)
-   }
-}
-
-/// A filled box, its corners from the top left on, clockwise. GPUI smooths the
-/// edges only of a box with a round one.
-#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
-pub struct Shape {
-   pub bounds: Floats,
-   pub radii:  Floats,
-   pub color:  Floats,
-}
-
-/// Paints `shapes` over what `window` shows so far.
-///
-/// # Safety
-/// `window` is the live window being painted, on its thread.
-#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
-pub unsafe fn paint_shapes(window: usize, shapes: &[Shape]) {
-   let Some(paints) = FOUND.get().map(|found| &found.paints) else {
-      return;
-   };
-   let mut call = Call {
-      x: [0; 8],
-      d: [0.0; super::FLOATS],
-   };
-   call.x[0] = window;
-   let entry = HOOKS[QUAD].entry(paints.quad);
-   for shape in shapes {
-      let mut quad = Quad::empty(&paints.shape);
-      quad.set(paints.shape.solid(), shape.color);
-      quad.set(paints.shape.bounds, shape.bounds);
-      quad.set(paints.shape.corner_radii, shape.radii);
-      call.x[paints.subject[QUAD]] = quad.bytes.as_ptr() as usize;
-      // SAFETY: `paint_quad` with the caller's window and a whole quad. Its
-      // hook goes in and out on this thread, so not before the last shape.
-      unsafe { call.invoke(entry) };
    }
 }
 

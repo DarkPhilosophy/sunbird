@@ -121,6 +121,7 @@ use phoenix_sigs::{
          self,
          MarkRead,
          MessageMenu,
+         SearchResultMenu,
          SubmenuLayout,
          TargetMenus,
       },
@@ -322,6 +323,13 @@ pub static SERVER_DROPDOWN: Locator<menu::ServerDropdown> =
          .ok_or("the server menu is made of message menu items")?;
       menu::server_dropdown(ix, items.new)
    });
+pub static SEARCH_RESULT_MENU: Locator<SearchResultMenu> =
+   Locator::new("menu::search_result_menu", |ix| {
+      // The `MenuItem` stride and `Message::channel_id` come from the message
+      // menu, which is located and cached already.
+      let message = MESSAGE_CONTEXT_MENU.get(ix)?;
+      menu::search_result_menu(ix, message.layout.size, message.message_channel_offset)
+   });
 pub static DM_ROW: Locator<DmRow> = Locator::new("rows::dm_row", |ix| rows::dm_row(ix));
 #[cfg(x86_desktop)]
 pub static PROFILE_NAME: Locator<ProfileName> = Locator::new("profiles::profile_name", |ix| {
@@ -444,9 +452,6 @@ pub static PANE_COMMANDS: Locator<PaneCommands> =
 #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
 pub static RECORD_VOICE: Locator<usize> =
    Locator::new("chat::record_voice", |ix| chat::record_voice(ix));
-#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
-pub static RECORDER_BARS: Locator<usize> =
-   Locator::new("voice_recorder::bars", |ix| locate::voice_recorder::bars(ix));
 pub static AVATAR_VIEWER: Locator<AvatarViewer> =
    Locator::new("media_viewer::avatar_viewer", |ix| {
       media_viewer::avatar_viewer(ix)
@@ -513,6 +518,11 @@ pub static SERVER_TOOLTIP: Locator<Tooltip> =
    Locator::new("server_tooltip::tooltip", |ix| server_tooltip::tooltip(ix));
 pub static HEADER: Locator<locate::header::MessageHeader> =
    Locator::new("header::message_header", |ix| locate::header::message_header(ix));
+#[cfg(x86_desktop)]
+pub static TIMEOUT_ICON: Locator<locate::header::TimeoutIcon> =
+   Locator::new("header::timeout_icon", |ix| {
+      locate::header::timeout_icon(ix)
+   });
 /// Read before the arm64 header hooks rewrite `child_node` and the producer.
 #[cfg(x86_desktop)]
 pub static MESSAGE_TOOLBAR: Locator<locate::message_toolbar::MessageToolbar> =
@@ -538,6 +548,10 @@ pub static NAME_STYLE: Locator<locate::header::NameStyle> =
    Locator::new("header::name_style", |ix| {
       locate::header::name_style(ix, &HEADER.get(ix)?)
    });
+#[cfg(x86_desktop)]
+pub static ZOOM: Locator<locate::header::Zoom> = Locator::new("header::zoom", |ix| {
+   locate::header::zoom(ix, NAME_STYLE.get(ix)?.scale)
+});
 pub static MESSAGE_ROW: Locator<MessageRow> =
    Locator::new("message::message_row", |ix| message::message_row(ix));
 pub static SCALE_FADE: Locator<ScaleFade> =
@@ -573,10 +587,6 @@ pub static DM_LIST: Locator<locate::dm_list::DmList> =
 pub static DM_KEYBIND_RETURN: Locator<usize> = Locator::new("dm_list::keybind_return", |ix| {
    locate::dm_list::keybind_return(ix, DM_LIST.get(ix)?.private_channel_ids)
 });
-
-#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
-pub static VOICE_READ: Locator<usize> =
-   Locator::new("players::voice_read", |ix| locate::players::voice_read(ix));
 
 /// Runs the slowest locators this build has no saved result for on every
 /// core, before any hook changes the code they read, so their call sites find
@@ -614,12 +624,11 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &HIDDEN_CURSOR,
       #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
       &PICTURE,
-      #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
-      &VOICE_READ,
       &TARGET_MENUS,
       &STATUS_MENU,
       #[cfg(x86_desktop)]
       &SERVER_DROPDOWN,
+      &SEARCH_RESULT_MENU,
       &DM_ROW,
       #[cfg(x86_desktop)]
       &PROFILE_NAME,
@@ -654,8 +663,6 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &PANE_COMMANDS,
       #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
       &RECORD_VOICE,
-      #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
-      &RECORDER_BARS,
       &SCENE_DRAW,
       #[cfg(all(windows, x86_desktop))]
       &PICTURE_DRAW,
@@ -686,6 +693,10 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &HEADER_TEXT,
       #[cfg(x86_desktop)]
       &NAME_STYLE,
+      #[cfg(x86_desktop)]
+      &TIMEOUT_ICON,
+      #[cfg(x86_desktop)]
+      &ZOOM,
       // Reads the server list entry's body, which `server_list` hooks.
       &FOLDER_GRID,
       &FOLDER_OPEN,
@@ -744,71 +755,38 @@ fn cache() -> std::sync::MutexGuard<'static, Option<Cache>> {
    CACHE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-impl Saved {
-   /// What `path` holds for `image`, moved to its base.
-   fn read(image: &Image<'_>, path: &Path) -> Option<Self> {
-      let (base, end) = span(image)?;
-      let key = key(image);
-      let results = fs::read(path)
-         .ok()
-         .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
-         .filter(|saved| saved.key == key)
-         .map_or_else(Map::new, |mut saved| {
-            let moved = base.wrapping_sub(saved.base);
-            if moved != 0 {
-               for value in saved.results.values_mut() {
-                  rebase(value, saved.base..saved.end, moved);
-               }
+/// Loads what was saved for `image` from `home`, moved to its base.
+pub fn load(image: &Image<'_>, home: &Path) {
+   let Some((base, end)) = span(image) else {
+      return;
+   };
+   let key = key(image);
+   let path = home.join(FILE);
+   let results = fs::read(&path)
+      .ok()
+      .and_then(|bytes| serde_json::from_slice::<Saved>(&bytes).ok())
+      .filter(|saved| saved.key == key)
+      .map_or_else(Map::new, |mut saved| {
+         let moved = base.wrapping_sub(saved.base);
+         if moved != 0 {
+            for value in saved.results.values_mut() {
+               rebase(value, saved.base..saved.end, moved);
             }
-            saved.results
-         });
-      Some(Self {
+         }
+         saved.results
+      });
+   *cache() = Some(Cache {
+      path,
+      saved: Saved {
          key,
          base,
          end,
          results,
-      })
-   }
-}
-
-/// Loads what was saved for `image` from `home`.
-pub fn load(image: &Image<'_>, home: &Path) {
-   let path = home.join(FILE);
-   let Some(saved) = Saved::read(image, &path) else {
-      return;
-   };
-   *cache() = Some(Cache {
-      path,
-      saved,
+      },
       changed: false,
       reused: 0,
       found: 0,
    });
-}
-
-/// [`get`] for `image`, a library Discord loads after [`save`], whose results
-/// are in `path`.
-#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
-pub fn library<T: Serialize + DeserializeOwned>(
-   image: &Image<'_>,
-   path: &Path,
-   name: &str,
-   locate: impl FnOnce(&Index<'_>) -> Found<T>,
-) -> Found<T> {
-   let mut saved = Saved::read(image, path).ok_or("the library has no segments")?;
-   if let Some(value) = saved.results.get(name)
-      && let Ok(found) = serde_json::from_value::<Result<T, String>>(value.clone())
-   {
-      return found;
-   }
-   let found = locate(&Index::new(image, Isa::HOST));
-   if let Ok(value) = serde_json::to_value(&found) {
-      saved.results.insert(name.to_owned(), value);
-      if let Err(err) = write_cache(path, &saved) {
-         log::warn!("locators: could not save {}: {err}", path.display());
-      }
-   }
-   found
 }
 
 /// What `locate` finds, saved under `name`: the saved result when there is
