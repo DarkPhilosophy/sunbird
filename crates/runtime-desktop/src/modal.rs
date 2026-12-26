@@ -6790,7 +6790,8 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
             window,
             app,
             interactive,
-         );
+         )
+         .and_then(|body| panes::fit_short_window(msym, body, page, window, app));
          let buttons = spec.sections.iter().filter_map(|section| {
             match section {
                ModalSection::Footer(buttons) => Some(buttons),

@@ -27,6 +27,7 @@ use super::{
    Listing,
    MODAL_PRESS_VTBL,
    ModalAction,
+   ModalSymbols,
    OVERFLOW_SCROLL,
    PHASE_BUBBLE,
    POSITION_ABSOLUTE,
@@ -58,6 +59,12 @@ use crate::{
 /// What a short window has around the panes: 113px outside the dialog, its
 /// title's 74 and the body's padding. Any less and the body scrolls too.
 pub(super) const DIALOG_CHROME: f32 = 212.0;
+/// The buttons under a dialog's body, with the padding around them.
+const FOOTER: f32 = 88.0;
+/// The window height at 100% zoom under which Discord's dialog no longer
+/// scrolls its body between title and buttons, but all of itself beside a
+/// plain white bar.
+const SHORT_WINDOW: f32 = 560.0;
 /// How much of the window the panes take at most, as Vencord's `80vh`.
 const WINDOW_SHARE: f32 = 0.8;
 /// The line under each row of the second pane.
@@ -323,32 +330,12 @@ impl Tree<'_> {
    /// with its bar over its right edge.
    pub(super) fn beside_bar(
       &self,
-      mut inner: RawDiv,
+      inner: RawDiv,
       id: &str,
       nodes: &[PageNode],
       height: f32,
    ) -> Option<RawDiv> {
-      let thumb = scrolling::attach(&mut inner, id, nodes, height, self.window, self.app);
-      let outer = gpui::push_div(gpui::raw_div()?, inner);
-      let Some(thumb) = thumb else {
-         return Some(outer);
-      };
-      let mut bar = gpui::raw_div()?;
-      gpui::style_div(&mut bar, |s| {
-         s.set(s.at.position, POSITION_ABSOLUTE);
-         s.length(s.at.inset[TOP], gpui_px(thumb.top));
-         s.length(s.at.inset[RIGHT], gpui_px((TRACK - BAR) / 2.0));
-         s.length(s.at.size[0], gpui_px(BAR));
-         s.length(s.at.size[1], gpui_px(thumb.height));
-         s.lengths(&s.at.corner_radii, gpui_px(BAR / 2.0));
-         s.solid_background(theme_color("scrollbar-thin-thumb", 0.35));
-      });
-      let id = id.to_owned();
-      let action = register_modal_action(ModalAction::PageButton(Arc::new(move || {
-         scrolling::grab(&id);
-      })));
-      listen_mouse_down(&mut bar, (action + 1) as *mut u8, &MODAL_PRESS_VTBL);
-      Some(gpui::push_div(outer, bar))
+      with_bar(inner, id, nodes, height, self.window, self.app)
    }
 
    /// The first child with a right-click menu listing the others, drawn aside
@@ -486,6 +473,72 @@ impl Tree<'_> {
       });
       Some(gpui::push_div(layer, self.children(card, node)))
    }
+}
+
+/// `inner` with the bar of its scrolling box `id` over its right edge.
+fn with_bar(
+   mut inner: RawDiv,
+   id: &str,
+   nodes: &[PageNode],
+   height: f32,
+   window: *mut c_void,
+   app: *mut c_void,
+) -> Option<RawDiv> {
+   let thumb = scrolling::attach(&mut inner, id, nodes, height, window, app);
+   let outer = gpui::push_div(gpui::raw_div()?, inner);
+   let Some(thumb) = thumb else {
+      return Some(outer);
+   };
+   let mut bar = gpui::raw_div()?;
+   gpui::style_div(&mut bar, |s| {
+      s.set(s.at.position, POSITION_ABSOLUTE);
+      s.length(s.at.inset[TOP], gpui_px(thumb.top));
+      s.length(s.at.inset[RIGHT], gpui_px((TRACK - BAR) / 2.0));
+      s.length(s.at.size[0], gpui_px(BAR));
+      s.length(s.at.size[1], gpui_px(thumb.height));
+      s.lengths(&s.at.corner_radii, gpui_px(BAR / 2.0));
+      s.solid_background(theme_color("scrollbar-thin-thumb", 0.35));
+   });
+   let id = id.to_owned();
+   let action = register_modal_action(ModalAction::PageButton(Arc::new(move || {
+      scrolling::grab(&id);
+   })));
+   listen_mouse_down(&mut bar, (action + 1) as *mut u8, &MODAL_PRESS_VTBL);
+   Some(gpui::push_div(outer, bar))
+}
+
+/// The body of page `page`, scrolling on its own in a window too short for
+/// Discord's dialog to scroll it.
+pub(super) fn fit_short_window(
+   msym: &ModalSymbols,
+   body: RawDiv,
+   page: u64,
+   window: *mut c_void,
+   app: *mut c_void,
+) -> Option<RawDiv> {
+   #[cfg(x86_desktop)]
+   let zoom = crate::headers::zoom_px(1.0);
+   #[cfg(not(x86_desktop))]
+   let zoom = crate::headers::chrome_px(1.0);
+   let Some(short) = crate::floating_panels::plugin_window_size()
+      .map(|(_, height)| height)
+      .filter(|height| *height < SHORT_WINDOW * zoom)
+   else {
+      return Some(body);
+   };
+   let height = (DIALOG_CHROME + FOOTER)
+      .mul_add(-zoom, short)
+      .max(2.0 * FADE);
+   let mut inner = gpui::v_stack(0.0)?;
+   gpui::style_div(&mut inner, |s| {
+      s.length(s.at.size[0], W_FULL);
+      s.length(s.at.max_size[1], gpui_px(height));
+      s.length(s.at.padding[RIGHT], gpui_px(GUTTER));
+      s.set(s.at.overflow_y, OVERFLOW_SCROLL);
+   });
+   let id = format!("sunbird-tree-{page}-body");
+   let inner = gpui::push_div(div_with_id(msym, inner, &id), body);
+   with_bar(inner, &id, &[], height, window, app)
 }
 
 /// A menu's surface, as wide as a menu.
