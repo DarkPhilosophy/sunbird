@@ -1068,12 +1068,12 @@ pub mod linux {
          let read_u16 = |at: usize| unsafe { event.add(at).cast::<u16>().read_unaligned() };
          // SAFETY: as above.
          let read_u32 = |at: usize| unsafe { event.add(at).cast::<u32>().read_unaligned() };
-         // XI2's mask of held buttons comes after the event's own words. Without
-         // one the button counts as held.
+         // XI2's mask of held buttons comes after the event's own words, and is
+         // empty when none is held.
          let held = |words: u8, len: usize| {
-            read_u32(4) <= u32::from(words)
-               || read_u16(len) == 0
-               || read_u32(36 + 4 * usize::from(words)) & (1 << LEFT) != 0
+            read_u32(4) > u32::from(words)
+               && read_u16(len) != 0
+               && read_u32(36 + 4 * usize::from(words)) & (1 << LEFT) != 0
          };
          let kind = read_u8(0) & 0x7F;
          // Of an enter or leave event.
@@ -1182,8 +1182,10 @@ pub mod linux {
             event[16] = LEFT_BUTTON;
             (12, 52)
          };
-         event[4] = words + 1;
-         event[len] = 1;
+         // An empty mask says the same as one without the button.
+         let mask = u8::from(held || kind != 7);
+         event[4] = words + mask;
+         event[len] = mask;
          event[36 + 4 * usize::from(words)] = u8::from(held) << LEFT_BUTTON;
          event[24..28].copy_from_slice(&7_u32.to_ne_bytes());
          event[44..48].copy_from_slice(&(i32::from(x) << 16).to_ne_bytes());
