@@ -302,11 +302,18 @@ pub fn rail_boxes(ix: &Index<'_>, sidebar: &ChannelSidebar) -> Found<RailBoxes> 
 pub struct PublishedColumn {
    /// `f32 column(&RootModel, &App)`, the published width less `rail()` and
    /// the rail's border. The channel list's rows size themselves from it.
-   pub func:  usize,
+   pub func:    usize,
+   /// `func` less the padding of the list's rows, which some rows read.
+   pub padded:  Option<usize>,
+   /// `f32 read(&RootModel, &App)`, the published width itself.
+   pub read:    usize,
+   /// The calls to `read` where Discord has `func` inlined, which most of the
+   /// list is from 2.0.101989 on.
+   pub inlined: Vec<usize>,
    /// The calls to `func` that add `rail()` back for the sidebar's right edge,
    /// each right after its own call to `rail()`: the user panel's width and
    /// the workspace's sums of the views beside each other.
-   pub edges: Vec<usize>,
+   pub edges:   Vec<usize>,
 }
 
 /// Finds the published column by its use in computing the sidebar's right edge.
@@ -316,6 +323,15 @@ pub struct PublishedColumn {
 /// inline a state copy on Intel Macs.
 pub fn published_column(ix: &Index<'_>, sidebar: &ChannelSidebar) -> Found<PublishedColumn> {
    let mut found = None;
+   let mut others = Vec::new();
+   // Each call in `func`, with its callee.
+   let calls = |func: &Func<'_>| {
+      func
+         .steps()
+         .into_iter()
+         .filter_map(|step| Some((step.at, func.callee(&step)?)))
+         .collect::<Vec<_>>()
+   };
    for func in ix.func(sidebar.rail)?.flat_callers() {
       if func.size() > SMALL || func.start == sidebar.column {
          continue;
@@ -336,14 +352,48 @@ pub fn published_column(ix: &Index<'_>, sidebar: &ChannelSidebar) -> Found<Publi
             }
          }
       }
-      if !edges.is_empty() {
-         if found.is_some() {
-            return Err("ambiguous published channel width".to_owned());
+      if edges.is_empty() {
+         others.push(func.start);
+         continue;
+      }
+      if found.is_some() {
+         return Err("ambiguous published channel width".to_owned());
+      }
+      found = Some(PublishedColumn {
+         func: func.start,
+         padded: None,
+         read,
+         inlined: Vec::new(),
+         edges,
+      });
+   }
+   let mut found = found.ok_or_else(|| "no published column adds the rail back".to_owned())?;
+   found.padded = one("padded published column", &others).ok();
+   // Callers scale the column next, so one inlined is a read, the rail and one
+   // of the calls that come after `func` elsewhere. With the rail before the
+   // read too, the code computes the sidebar's right edge.
+   let mut next = Vec::new();
+   for caller in ix.func(found.func)?.flat_callers() {
+      next.extend(
+         calls(&caller)
+            .windows(2)
+            .filter(|calls| calls[0].1 == found.func)
+            .map(|calls| calls[1].1),
+      );
+   }
+   for caller in ix.func(found.read)?.flat_callers() {
+      let calls = calls(&caller);
+      for (at, three) in calls.windows(3).enumerate() {
+         if three[0].1 == found.read
+            && three[1].1 == sidebar.rail
+            && next.contains(&three[2].1)
+            && (at == 0 || calls[at - 1].1 != sidebar.rail)
+         {
+            found.inlined.push(three[0].0);
          }
-         found = Some(PublishedColumn { func: func.start, edges });
       }
    }
-   found.ok_or_else(|| "no published column adds the rail back".to_owned())
+   Ok(found)
 }
 
 /// Where the server name's menu goes.
@@ -1635,9 +1685,13 @@ fn only_the_published_column_has_a_caller_adding_the_rail_back() {
          0x97FF_FFFB, 0x97FF_FFF8, RET, // reader, rail
          0x97FF_FFF6, 0x97FF_FFF9, RET, // rail, column
          second_edge, 0x97FF_FFF9, RET, // optional rail, padded column
+         0x9100_03FD, RET, // scale
+         0x97FF_FFF2, 0x97FF_FFFD, RET, // column, scale
+         0x97FF_FFED, 0x97FF_FFEA, 0x97FF_FFF9, RET, // inlined column, scale
+         0x97FF_FFE7, 0x97FF_FFE8, 0x97FF_FFE5, 0x97FF_FFF4, RET, // rail, the same
       ];
       let bytes = code.into_iter().flat_map(u32::to_le_bytes).collect();
-      let image = macho(bytes, &[1, 8, 8, 12, 12, 12]);
+      let image = macho(bytes, &[1, 8, 8, 12, 12, 12, 12, 8, 12, 16]);
       let ix = Index::new(&image, Isa::Aarch64);
       let sidebar = ChannelSidebar {
          rail:         BASE,
@@ -1656,6 +1710,9 @@ fn only_the_published_column_has_a_caller_adding_the_rail_back() {
    };
    let column = find(0xD503_201F).unwrap(); // nop
    assert_eq!(column.func, BASE + 16);
+   assert_eq!(column.padded, Some(BASE + 28));
+   assert_eq!(column.read, BASE + 8);
+   assert_eq!(column.inlined, [BASE + 84]);
    assert_eq!(column.edges, [BASE + 44]);
    assert!(find(0x97FF_FFF3).is_err()); // bl rail
 }

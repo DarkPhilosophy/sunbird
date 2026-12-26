@@ -2568,7 +2568,20 @@ pub const LOCATORS: &[Locator] = &[
             .map(|site| format!("{site:#x}"))
             .collect::<Vec<_>>()
             .join(", ");
-         Ok(format!("{}, edges {edges}", hookable(ix, found.func)?))
+         let padded = found
+            .padded
+            .map_or_else(|| Ok("none".to_owned()), |at| hookable(ix, at))?;
+         let inlined = found
+            .inlined
+            .iter()
+            .map(|site| format!("{site:#x}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+         Ok(format!(
+            "{}, padded {padded}, read {}, inlined [{inlined}], edges {edges}",
+            hookable(ix, found.func)?,
+            hookable(ix, found.read)?
+         ))
       },
    },
    #[cfg(desktop_locators)]
