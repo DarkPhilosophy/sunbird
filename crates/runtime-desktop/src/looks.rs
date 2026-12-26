@@ -7,6 +7,10 @@ use std::{
    sync::{
       Mutex,
       PoisonError,
+      atomic::{
+         AtomicBool,
+         Ordering,
+      },
    },
 };
 
@@ -33,6 +37,9 @@ struct Theme {
 
 static THEME: Mutex<Option<Theme>> = Mutex::new(None);
 static FONTS: Mutex<Option<Owner>> = Mutex::new(None);
+/// Whether it is known if a theme plugin is on, which it is not until every
+/// plugin is loaded.
+static FOLLOWED: AtomicBool = AtomicBool::new(false);
 
 pub fn themes_dir() -> PathBuf {
    phoenix_runtime::state().map_or_else(
@@ -55,10 +62,24 @@ pub fn apply_file(owner: Owner, file: &str) -> Result<(), String> {
 }
 
 /// Shows `css` until something replaces it. Returns whether it themes anything.
-pub fn set_css(owner: Owner, css: &str) -> bool {
-   *THEME.lock().unwrap_or_else(PoisonError::into_inner) = Some(Theme { owner, file: None });
-   mana_theme::forget_saved();
-   gpui_theme::set_css(css)
+///
+/// A plugin sets its CSS again whenever Discord starts. A saved theme was
+/// turned on after it, so one `launching` leaves that theme showing.
+pub fn set_css(owner: Owner, css: &str, launching: bool) -> bool {
+   let mut theme = THEME.lock().unwrap_or_else(PoisonError::into_inner);
+   if !launching {
+      mana_theme::forget_saved();
+   } else if FOLLOWED.load(Ordering::Acquire)
+      && themes_shown()
+      && mana_theme::active_file().is_some()
+   {
+      return true;
+   }
+   *theme = Some(Theme { owner, file: None });
+   let themed = gpui_theme::set_css(css);
+   // Held until it shows, or the saved theme `follow` brings back could show first.
+   drop(theme);
+   themed
 }
 
 pub fn clear_theme() {
@@ -140,20 +161,32 @@ pub fn follow_theme_plugins() {
          .iter()
          .map(|plugin| (plugin.name.as_str(), plugin.state.is_on())),
    );
-   if !mana_theme::show_saved(themed) {
-      return;
-   }
-   log::info!(
-      "themes: {}",
-      if themed {
-         "a theme plugin is on"
-      } else {
-         "no theme plugin is on"
-      }
-   );
+   follow(themed);
+}
+
+fn follow(themed: bool) {
    let restore = {
       let mut theme = THEME.lock().unwrap_or_else(PoisonError::into_inner);
-      let restore = saved_showing(theme.as_ref().map(|theme| &theme.owner));
+      let changed = mana_theme::show_saved(themed);
+      // CSS a plugin set while the others still loaded.
+      let early = !FOLLOWED.swap(true, Ordering::AcqRel)
+         && themed
+         && theme.as_ref().is_some_and(|theme| theme.file.is_none())
+         && mana_theme::active_file().is_some();
+      if !changed && !early {
+         return;
+      }
+      if changed {
+         log::info!(
+            "themes: {}",
+            if themed {
+               "a theme plugin is on"
+            } else {
+               "no theme plugin is on"
+            }
+         );
+      }
+      let restore = early || saved_showing(theme.as_ref().map(|theme| &theme.owner));
       // The tab's theme is the saved one, which `active_file` reads instead.
       if restore {
          *theme = None;
@@ -174,10 +207,24 @@ pub fn follow_theme_plugins() {
 
 #[cfg(test)]
 mod tests {
+   use std::sync::PoisonError;
+
    use super::{
       Owner,
+      THEME,
+      active_file,
       any_theme_plugin,
+      follow,
       saved_showing,
+      set_css,
+   };
+   use crate::mana_theme::{
+      self,
+      tests::{
+         TEST_LOCK,
+         reset_for_test,
+         shown,
+      },
    };
 
    #[test]
@@ -204,5 +251,47 @@ mod tests {
       assert!(saved_showing(Some(&Owner::Settings)));
       assert!(!saved_showing(Some(&Owner::Wasm(3))));
       assert!(!saved_showing(Some(&Owner::Js("theme".to_owned()))));
+   }
+
+   #[test]
+   fn a_look_set_while_discord_starts_leaves_the_saved_theme() {
+      const TOKEN: &str = "background-base-low";
+      let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+      reset_for_test();
+      let home = std::env::temp_dir().join(format!("sunbird-launch-test-{}", std::process::id()));
+      let _ = std::fs::remove_dir_all(&home);
+      std::fs::create_dir_all(home.join("themes")).unwrap();
+      std::fs::write(home.join("themes/saved.theme.css"), ":root { --background-base-low: #010203; }")
+         .unwrap();
+      std::fs::write(home.join("themes.json"), r#"{"active":"saved.theme.css"}"#).unwrap();
+      mana_theme::load_persisted(&home);
+      let saved = shown(TOKEN);
+      assert!(saved.is_some());
+      let tint = |launching| {
+         set_css(Owner::Wasm(1), ":root { --background-base-low: #040506; }", launching)
+      };
+
+      // Before the last plugin is loaded, then after.
+      assert!(tint(true));
+      follow(true);
+      for _ in 0..500 {
+         if shown(TOKEN) == saved {
+            break;
+         }
+         std::thread::sleep(std::time::Duration::from_millis(10));
+      }
+      assert_eq!(shown(TOKEN), saved);
+      assert!(tint(true));
+      assert_eq!(shown(TOKEN), saved);
+      assert_eq!(active_file().as_deref(), Some("saved.theme.css"));
+
+      // A color the user picks later replaces the theme.
+      assert!(tint(false));
+      assert_ne!(shown(TOKEN), saved);
+      assert_eq!(mana_theme::active_file(), None);
+
+      *THEME.lock().unwrap_or_else(PoisonError::into_inner) = None;
+      reset_for_test();
+      let _ = std::fs::remove_dir_all(&home);
    }
 }
