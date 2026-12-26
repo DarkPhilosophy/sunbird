@@ -3,14 +3,6 @@
 //! exits within [`STEADY`] of starting or its window stops answering for
 //! [`HUNG_POLLS`] polls, which covers crashes and the freezes users kill.
 
-use std::{
-   path::{
-      Path,
-      PathBuf,
-   },
-   sync::OnceLock,
-   time::Duration,
-};
 #[cfg(target_os = "linux")]
 use std::{
    ffi::c_int,
@@ -18,6 +10,14 @@ use std::{
       AtomicI32,
       Ordering,
    },
+};
+use std::{
+   path::{
+      Path,
+      PathBuf,
+   },
+   sync::OnceLock,
+   time::Duration,
 };
 
 use crate::os::{
