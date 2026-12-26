@@ -5,6 +5,7 @@
 //! [`plugin_harness::Paths::from_env`] reads them, which
 //! `scripts/test-plugins.nu` sets up.
 
+mod active_account_badge;
 mod always_expand_roles;
 mod always_super;
 mod anonymise_file_names;
@@ -21,6 +22,7 @@ mod clip_upload;
 mod collapse_channels;
 mod copy_user_urls;
 mod ctrl_enter_send;
+mod cursor_screenshare;
 mod custom_idle;
 mod custom_sounds;
 mod custom_timestamps;

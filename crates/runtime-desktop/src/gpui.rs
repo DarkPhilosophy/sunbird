@@ -679,6 +679,8 @@ enum Action {
    ToggleDeveloperMode,
    SetStartupSetting(fn(&mut crate::config::LauncherConfig, bool)),
    SetTrayIcon,
+   SetWideComposer,
+   SetThemeUpdates,
    /// The Prerelease Channel switch, which `channel_gate` may hold back.
    SetPrerelease,
    ChannelStep(ChannelStep),
@@ -690,6 +692,10 @@ enum Action {
    ApplyUpdates,
    RestartSunbird,
    RestartWithoutPlugins,
+   /// Asks for a PNG to show as the app's icon.
+   ChooseAppIcon,
+   /// Goes back to the install's own icon, or to Discord's.
+   ResetAppIcon(crate::config::AppIcon),
    #[cfg(any(windows, target_os = "linux"))]
    DiscordUpdate(DiscordStep),
    RefreshCatalog,
@@ -798,6 +804,17 @@ unsafe fn switch_callback(
             // Discord's UI thread.
             std::thread::spawn(crate::config::save_or_report);
             // The channel switch shows a restart row once it differs.
+            crate::settings::refresh();
+         },
+         Action::SetThemeUpdates => {
+            crate::config::update(|config| config.update_themes = on);
+            std::thread::spawn(crate::config::save_switch_or_report);
+            crate::settings::refresh();
+         },
+         Action::SetWideComposer => {
+            crate::config::update(|config| config.wide_composer = on);
+            std::thread::spawn(crate::config::save_switch_or_report);
+            crate::composer::room::refresh();
             crate::settings::refresh();
          },
          Action::SetTrayIcon => {
@@ -929,6 +946,8 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::RestartWithoutPlugins => {
             std::thread::spawn(crate::safe_mode::restart_without_plugins);
          },
+         Action::ChooseAppIcon => crate::app_icon::choose(),
+         Action::ResetAppIcon(to) => crate::app_icon::reset(to),
          #[cfg(any(windows, target_os = "linux"))]
          Action::DiscordUpdate(step) => general::run_discord_step(step),
          Action::RefreshCatalog => {
@@ -977,7 +996,7 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::ImportThemeFile => themes::import_file(),
          Action::ImportThemeUrl => themes::import_url(),
          Action::DeleteTheme(file) => themes::confirm_delete(&file),
-         Action::EditTheme(file) => themes::edit(file),
+         Action::EditTheme(file) => themes::edit(&file),
          Action::ThemeSettings(file) => themes::open_settings(file),
          Action::OpenIconPack(folder) => themes::open_icon_pack(&folder),
          Action::DeleteIconPack(folder) => themes::confirm_delete_icon_pack(&folder),

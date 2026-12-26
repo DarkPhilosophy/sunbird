@@ -5,6 +5,7 @@
 #![cfg(any(windows, target_os = "macos", target_os = "linux"))]
 
 mod accessories;
+mod app_icon;
 #[cfg(any(x86_desktop, target_os = "macos"))]
 mod autoscroll;
 mod avatar_viewer;
@@ -135,6 +136,7 @@ mod stream;
 #[cfg(all(windows, x86_desktop))]
 mod stream_source;
 mod super_reactions;
+mod theme_links;
 mod timestamps;
 #[cfg(target_os = "linux")]
 mod titlebar;
@@ -616,6 +618,10 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("message_edits", || edits::install(&image, &ix));
    #[cfg(x86_desktop)]
    feature("message_toolbar", || message_toolbar::install(&image, &ix));
+   #[cfg(all(x86_desktop, windows))]
+   feature("expanded_message_toolbar", || {
+      message_toolbar::expanded::install(&image, &ix);
+   });
    #[cfg(x86_desktop)]
    feature("message_folds", || folds::install(&image, &ix));
    #[cfg(any(x86_desktop, all(target_os = "macos", target_arch = "aarch64")))]
@@ -635,6 +641,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
       #[cfg(arm64_desktop)]
       feature("headers", || headers::arm64::install(&image, &ix));
    }
+   #[cfg(all(x86_desktop, windows))]
+   feature("active_account_badge", || unread_badge::active::install(&image, &ix));
    feature("unread_badge", || unread_badge::install(&image, &ix));
    feature("counts", || counts::install(&image, &ix));
    feature("server_tooltip", || server_tooltip::install(&image, &ix));
@@ -765,6 +773,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    // The indexes are tens of MB and nothing reads them after startup.
    drop(ix);
    *PREPARED.lock().unwrap_or_else(PoisonError::into_inner) = Some((image, registry?));
+   #[cfg(all(x86_desktop, windows))]
+   unread_badge::active::prepare(home);
    Ok(())
 }
 
@@ -800,7 +810,10 @@ pub fn start(home: PathBuf, bundled: Vec<Plugin>) -> Result<Started, Error> {
       .unwrap_or_else(PoisonError::into_inner)
       .take();
    if let Some((image, registry)) = prepared {
-      return phoenix_runtime::start_hooked(&Desktop, image, registry, home, bundled);
+      let started = phoenix_runtime::start_hooked(&Desktop, image, registry, home, bundled);
+      #[cfg(all(x86_desktop, windows))]
+      unread_badge::active::started();
+      return started;
    }
    let started = (|| {
       let image = phoenix_runtime::target()?;
@@ -1054,6 +1067,16 @@ impl Platform for Desktop {
       Ok(stream_source::sources())
    }
 
+   #[cfg(all(windows, x86_desktop))]
+   fn cursor_screen(&self) -> Option<String> {
+      stream_source::cursor_screen()
+   }
+
+   #[cfg(all(x86_desktop, windows))]
+   fn account_switched(&self) {
+      unread_badge::active::sync_front();
+   }
+
    fn front_account(&self) -> FrontAccount {
       // Discord's own record of the account switched to last, a file it
       // writes on every switch. Asking a client instead runs Discord's
@@ -1062,9 +1085,14 @@ impl Platform for Desktop {
       let Some(state) = phoenix_runtime::state() else {
          return FrontAccount::NotReady;
       };
-      phoenix_runtime::store::front_account(&state.files_dir())
+      let front = phoenix_runtime::store::front_account(&state.files_dir())
          .and_then(|id| id.parse().ok())
-         .map_or(FrontAccount::Untracked, FrontAccount::User)
+         .map_or(FrontAccount::Untracked, FrontAccount::User);
+      #[cfg(all(x86_desktop, windows))]
+      if let FrontAccount::User(user) = front {
+         unread_badge::active::front_ready(user);
+      }
+      front
    }
 
    fn only_account(&self, user: u64) -> bool {
@@ -1166,6 +1194,7 @@ impl Platform for Desktop {
             };
             let icon = button.icon.as_ref().and_then(icons::path);
             buttons::set(place, buttons::Button {
+               picker: None,
                id,
                label,
                tint,
@@ -1194,6 +1223,7 @@ impl Platform for Desktop {
          },
          Some(MountSlot::GifPicker) => gif_picker::set_button(
             buttons::Button {
+               picker: None,
                id,
                label,
                tint,
@@ -1464,6 +1494,8 @@ impl Platform for Desktop {
          Tweak::RoleColors(place) => Hold::RoleColors(place),
          Tweak::CtrlEnterSend => Hold::CtrlEnterSend,
          Tweak::GifPaste => Hold::GifPaste,
+         Tweak::ActiveAccountBadge => Hold::ActiveAccountBadge,
+         Tweak::ExpandedMessageToolbar => Hold::ExpandedMessageToolbar,
          Tweak::PlainFolderIcons => Hold::PlainFolders,
          Tweak::Folders(act) => Hold::Folders(act),
          Tweak::QuickReactions(count) => Hold::QuickReactions(count),
@@ -1851,6 +1883,7 @@ impl Platform for Desktop {
          }
       }
       std::thread::spawn(discord_version::check);
+      app_icon::start();
       match phoenix_ui_desktop::claim_links() {
          Ok(()) | Err(phoenix_ui_desktop::Error::Unsupported) => {},
          Err(err) => log::info!("discord links stay with Discord: {err}"),
@@ -1867,6 +1900,9 @@ impl Platform for Desktop {
             phoenix_runtime::update::check_and_apply_plugins();
             recovery::refresh_launcher();
          });
+      }
+      if config.update_themes {
+         std::thread::spawn(theme_links::update_all);
       }
       if !health::snapshot().critical_failures().is_empty() {
          recovery::start();

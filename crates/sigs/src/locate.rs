@@ -2134,6 +2134,18 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "taskbar account badges",
+      families: DESKTOP,
+      run:      |ix| {
+         if !matches!(ix.isa, crate::index::Isa::X86_64 { win64: true }) {
+            return Ok("Windows x64 only".to_owned());
+         }
+         badge::collect_accounts(ix, badge::unread_badge(ix)?.site)
+            .map(|(site, apply)| format!("call at {site:#x}, apply at {apply:#x}"))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "unread badge",
       families: DESKTOP,
       run:      |ix| badge::unread_badge(ix).map(|patch| format!("{patch:x?}")),
@@ -2258,6 +2270,17 @@ pub const LOCATORS: &[Locator] = &[
       name:     "message folds",
       families: DESKTOP,
       run:      |ix| on_profiles_target(ix, || folds::folds(ix).map(|found| format!("{found:x?}"))),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "expanded message toolbar",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.isa != (crate::index::Isa::X86_64 { win64: true }) {
+            return Ok("Windows x86-64 only".to_owned());
+         }
+         message_toolbar::expanded_layout(ix).and_then(|at| hookable(ix, at))
+      },
    },
    #[cfg(desktop_locators)]
    Locator {
