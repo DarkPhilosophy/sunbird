@@ -71,7 +71,7 @@ pub fn set_css(owner: Owner, css: &str, launching: bool) -> bool {
    if !launching {
       mana_theme::forget_saved();
    } else if FOLLOWED.load(Ordering::Acquire) && themes_shown() && mana_theme::shows_file() {
-      return true;
+      return mana_theme::is_theme(css);
    }
    *theme = Some(Theme { owner, file: None });
    let themed = gpui_theme::set_css(css);
@@ -116,10 +116,9 @@ pub fn clear_fonts() {
 pub fn release(owner: &Owner) {
    let mut theme = THEME.lock().unwrap_or_else(PoisonError::into_inner);
    if let Some(was) = theme.take_if(|theme| &theme.owner == owner) {
-      // CSS was never the saved theme, which it only covered, and a file
-      // applied just now is not this owner's.
-      if was.file.is_some() && was.file == mana_theme::active_file() {
-         mana_theme::forget_saved();
+      // CSS was never the saved theme, which it only covered.
+      if let Some(file) = &was.file {
+         mana_theme::forget_file(file);
       }
       restore_saved(&theme);
    }

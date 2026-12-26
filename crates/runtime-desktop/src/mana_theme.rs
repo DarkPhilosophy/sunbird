@@ -710,6 +710,12 @@ pub fn load_persisted(home: &Path) {
    showing.restore();
 }
 
+/// Whether `.theme.css` text themes anything.
+#[must_use]
+pub fn is_theme(css: &str) -> bool {
+   CachedSpec::from_spec(&ThemeSpec::parse_css(css)).is_some()
+}
+
 /// Applies raw `.theme.css` text live without changing persisted `themes.json`
 /// (used by `phoenix.themes.setCss`).
 #[must_use]
@@ -758,13 +764,22 @@ pub fn apply_file(file: &str) -> Result<(), String> {
 /// Drops the saved active theme from `themes.json`, keeping quick CSS, so a
 /// theme a plugin replaced or cleared stays off at the next startup.
 pub fn forget_saved() {
+   forget_where(|_| true);
+}
+
+/// [`forget_saved`], unless another theme than `file` was turned on since.
+pub fn forget_file(file: &str) {
+   forget_where(|active| active == file);
+}
+
+fn forget_where(is: impl FnOnce(&str) -> bool) {
    let showing = showing();
    let had = STATE
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
       .config
       .active
-      .take()
+      .take_if(|active| is(active))
       .is_some();
    if had && let Err(err) = persist(&showing) {
       log::warn!("mana theme: {err}");
