@@ -54,7 +54,7 @@ struct AudioSpectrum;
 #[sunbird_sdk::plugin(
    settings: Options,
    grants: [],
-   description: "Draws voice messages on their players while they play, as a spectrum, a wave or both",
+   description: "Draws voice messages while they play or are recorded, as a spectrum, a wave or both",
    version: "0.1.0",
    platform: ["windows-x86_64", "linux-x86_64"],
    min_sunbird: "2026.12.25.2229",

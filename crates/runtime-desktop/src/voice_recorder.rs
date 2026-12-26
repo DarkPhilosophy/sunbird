@@ -27,17 +27,12 @@ use phoenix_sigs::{
 
 use crate::elements::voice_message;
 
-/// The media engine, a library Discord loads about a second after its start.
-const ENGINE: &str = if cfg!(windows) {
-   "discord_media_core.dll"
-} else {
-   "libdiscord_media_core.so"
-};
+/// Names the media engine, a library Discord loads a second after its start.
+const ENGINE: &str = "discord_media_core.";
 const WAIT: Duration = Duration::from_millis(500);
 /// 20 ms of 48 kHz mono. Only the last block of a recording is shorter.
 const BLOCK: usize = 960;
 
-/// What `sigs` finds the calls of.
 type EncodeFn = unsafe extern "C" fn(usize, usize, *const f32, usize, usize, usize) -> usize;
 
 static ENCODE: OnceLock<EncodeFn> = OnceLock::new();
@@ -62,7 +57,7 @@ fn hook() {
       // SAFETY: Discord keeps its media engine loaded, and what is read of it
       // is code and constants.
       let mut images = unsafe { Image::loaded() }.into_iter();
-      if let Some(engine) = images.find(|image| image.path.ends_with(ENGINE)) {
+      if let Some(engine) = images.find(|image| image.path.contains(ENGINE)) {
          break engine;
       }
    };

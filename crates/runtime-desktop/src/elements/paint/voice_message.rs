@@ -40,7 +40,6 @@ use crate::{
    elements::{
       Call,
       FOUND,
-      path::Stack,
       supported,
    },
    mana_theme::request_apply,
@@ -229,15 +228,26 @@ impl Sound {
    }
 }
 
-/// What the bars painted under `stack` show, if they are a voice message's.
-fn sound(stack: Stack<'_>) -> Option<&'static Mutex<Sound>> {
-   // The recorder's divider has a name of its own after this one.
-   if stack.names(0).last() == Some(b"voice-message-recording") {
-      voice_recorder::OPEN.store(true, Ordering::Relaxed);
-      return Some(&RECORDED);
+/// What a quad this `wide` under these `names` shows, if it is a bar of a voice
+/// message, as the `bars` before it are.
+fn sound<'a>(
+   names: impl Iterator<Item = &'a [u8]>,
+   wide: f32,
+   bars: &[Quad],
+) -> Option<&'static Mutex<Sound>> {
+   let (mut played, mut last) = (false, &b""[..]);
+   for name in names {
+      played |= name == b"voice-message-cover";
+      last = name;
    }
-   let played = stack.names(0).any(|name| name == b"voice-message-cover");
-   played.then_some(&PLAYED)
+   // The recorder's divider has a name of its own after this one.
+   if last != b"voice-message-recording" {
+      return played.then_some(&PLAYED);
+   }
+   voice_recorder::OPEN.store(true, Ordering::Relaxed);
+   // Its red dot, which comes after the bars, is wider.
+   let alike = |bar: &Quad| bar.get(bar.shape.bounds)[2] >= wide;
+   bars.last().is_none_or(alike).then_some(&RECORDED)
 }
 
 /// Holds back `call`'s quad if it is a bar of a voice message, and otherwise
@@ -258,10 +268,8 @@ pub(super) unsafe fn hold(mut call: Call) -> bool {
       && wanted()
       // SAFETY: the window being painted.
       && let Some(stack) = unsafe { found.stack(call.x[0]) }
-      && let Some(sound) = sound(stack)
+      && let Some(sound) = sound(stack.names(0), wide, &bars)
       && lock(sound).recent()
-      // The recorder's red dot, which comes after its bars, is wider.
-      && bars.last().is_none_or(|bar| bar.get(bar.shape.bounds)[2] >= wide)
    {
       bars.push(quad);
       HELD.set((bars, Some(sound)));
@@ -434,6 +442,22 @@ mod tests {
 
    use super::*;
 
+   const SHAPE: QuadShape = QuadShape {
+      background:    0x4,
+      bounds:        0x4C,
+      corner_radii:  0x5C,
+      border_widths: 0x6C,
+      border_color:  0x7C,
+      bytes:         0x8C,
+   };
+
+   fn quad(left: f32, tall: f32) -> Quad {
+      let mut quad = Quad::empty(&SHAPE);
+      quad.set(SHAPE.bounds, [left, 20.0 - tall / 2.0, 2.0, tall]);
+      quad.set(SHAPE.solid(), [0.0, 0.0, 1.0, 1.0]);
+      quad
+   }
+
    #[test]
    fn a_tone_lifts_its_own_bar() {
       const BARS: u16 = 29;
@@ -455,20 +479,7 @@ mod tests {
    /// both of a bar before the next.
    #[test]
    fn both_orders_of_bars_are_drawn_alike() {
-      const SHAPE: QuadShape = QuadShape {
-         background:    0x4,
-         bounds:        0x4C,
-         corner_radii:  0x5C,
-         border_widths: 0x6C,
-         border_color:  0x7C,
-         bytes:         0x8C,
-      };
-      let quad = |bar: u8, tall: f32| {
-         let mut quad = Quad::empty(&SHAPE);
-         let left = 6.0 * f32::from(bar);
-         quad.set(SHAPE.bounds, [left, 20.0 - tall / 2.0, 2.0, tall]);
-         quad
-      };
+      let quad = |bar: u8, tall| quad(6.0 * f32::from(bar), tall);
       let layers = [15.0, 12.0].map(|tall| (0..9).map(|bar| quad(bar, tall)).collect::<Vec<_>>());
       let pairs = (0..9).flat_map(|bar| [quad(bar, 15.0), quad(bar, 12.0)]);
       let [layers, pairs] = [layers.concat(), pairs.collect()].map(|mut bars| {
@@ -478,6 +489,37 @@ mod tests {
       });
       assert_eq!(layers.len(), 9 + 49, "a bar at each place, and the line");
       assert_eq!(layers, pairs);
+   }
+
+   #[test]
+   fn holds_only_the_bars_of_the_recorder() {
+      let recorder = [b"composer-area", &b"voice-message-recording"[..]];
+      let bars = [quad(0.0, 2.0)];
+      let held = |names: [&'static [u8]; 2], wide| sound(names.into_iter(), wide, &bars);
+      assert!(held(recorder, 2.0).is_some_and(|sound| ptr::eq(sound, &raw const RECORDED)));
+      assert!(held(recorder, 4.0).is_none(), "the red dot");
+      assert!(held([recorder[1], b"Divider"], 1.0).is_none());
+   }
+
+   #[test]
+   fn the_recorder_stands_still_while_discord_scrolls_it() {
+      let settled = |scrolled: f32| {
+         let mut bars = [0.0, 6.0, 12.0].map(|left| quad(left - scrolled, 9.0));
+         settle(&mut bars, 30.0);
+         bars.map(|bar| (bar.get(SHAPE.bounds)[0], bar.get(SHAPE.solid())[3]))
+      };
+      assert_eq!(settled(0.0), [(0.0, 0.0), (6.0, 1.0), (12.0, 1.0)]);
+      assert_eq!(settled(5.0), settled(0.0));
+   }
+
+   #[test]
+   fn a_recording_starts_without_the_last_one() {
+      let mut sound = Sound::new(SPAN / 2);
+      sound.keep(&[0.5; 2 * SPAN], 2);
+      sound.levels.push(1.0);
+      sound.last = Some(Instant::now() - PAUSE);
+      sound.keep(&[0.0; SPAN], 2);
+      assert!(sound.heard().is_none() && sound.levels.is_empty());
    }
 
    #[test]

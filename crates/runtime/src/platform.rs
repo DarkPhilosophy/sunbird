@@ -247,9 +247,11 @@ pub enum Tweak {
    StreamCodecs(crate::codecs::Preferences),
    /// Away this many minutes without input, Discord goes idle; 0 never.
    IdleTimeout(u16),
-   /// The bars of a voice message that plays are as tall as each pitch is loud.
+   /// The bars of a voice message that plays or is recorded are as tall as each
+   /// pitch is loud.
    VoiceMessageSpectrum,
-   /// The wave of a voice message that plays is a line over its bars.
+   /// The wave of a voice message that plays or is recorded is a line over its
+   /// bars.
    VoiceMessageWave,
 }
 
