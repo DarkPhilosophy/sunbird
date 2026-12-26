@@ -57,7 +57,7 @@ use phoenix_themes::{
    read_contained_theme,
    save_config,
    spec::LOWEST_BACKGROUND,
-   valid_theme_file,
+   theme_path,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -548,15 +548,7 @@ struct WatchedTheme {
 /// (rejecting traversal and symlinks escaping `themes_dir`) without reading
 /// file contents.
 fn file_stamp(themes_dir: &Path, file: &str) -> Option<FileStamp> {
-   if !valid_theme_file(file) {
-      return None;
-   }
-   let canonical_dir = fs::canonicalize(themes_dir).ok()?;
-   let canonical_file = fs::canonicalize(themes_dir.join(file)).ok()?;
-   if !canonical_file.starts_with(&canonical_dir) || !canonical_file.is_file() {
-      return None;
-   }
-   let meta = fs::metadata(&canonical_file).ok()?;
+   let meta = fs::metadata(theme_path(themes_dir, file)?).ok()?;
    Some(FileStamp {
       modified: meta.modified().ok()?,
       len:      meta.len(),
@@ -721,7 +713,7 @@ fn make_watch(
    generation: u64,
    stamp: Option<FileStamp>,
 ) -> Option<WatchedTheme> {
-   valid_theme_file(file).then(|| {
+   (stamp.is_some() || phoenix_themes::valid_theme_file(file)).then(|| {
       WatchedTheme {
          themes_dir,
          file: file.to_owned(),
@@ -2373,9 +2365,10 @@ pub(crate) mod tests {
       let _ = std::fs::remove_dir_all(&tmp);
       std::fs::create_dir_all(&themes_dir).expect("create temp themes dir");
 
-      let path = themes_dir.join("auto.theme.css");
+      std::fs::create_dir(themes_dir.join("Dawn")).expect("theme folder");
+      let path = themes_dir.join("Dawn/theme.css");
       std::fs::write(&path, ":root { --radius-scale: 1.1; }").expect("write initial css");
-      assert!(apply_file(&themes_dir, "auto.theme.css").expect("apply initial"));
+      assert!(apply_file(&themes_dir, "Dawn/theme.css").expect("apply initial"));
       assert_eq!(radius_scale(), Some(1.1));
 
       let watched = || {

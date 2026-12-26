@@ -47,9 +47,10 @@ fn home() -> Option<PathBuf> {
 fn is_drawn(path: &Path) -> bool {
    path.extension().is_some_and(|ext| ext == EXTENSION)
       && path
-         .file_name()
-         .and_then(|name| name.to_str())
-         .is_some_and(|name| name.starts_with("icon-"))
+         .file_stem()
+         .and_then(|stem| stem.to_str())
+         .and_then(|stem| stem.strip_prefix("icon-"))
+         .is_some_and(|crc| crc.len() == 8 && crc.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// Every drawn icon in `home`: the chosen image's, and any a crash left.
@@ -258,6 +259,14 @@ mod tests {
       assert!(is_drawn(Path::new(&format!(
          "/home/icon-00c0ffee.{EXTENSION}"
       ))));
+      for name in [
+         "icon-original",
+         "icon-abc",
+         "icon-0000000z",
+         "icon-012345678",
+      ] {
+         assert!(!is_drawn(Path::new(&format!("/home/{name}.{EXTENSION}"))));
+      }
       assert!(!is_drawn(Path::new("/home/icon-00c0ffee.tmp")));
       assert!(!is_drawn(Path::new(&format!("/home/launcher.{EXTENSION}"))));
       assert!(!is_drawn(Path::new("/home/launcher.conf")));

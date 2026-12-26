@@ -214,13 +214,13 @@ impl Import {
       form.push(button(action, Press::Submit(field)));
       let mut sections = vec![column(12.0, form)];
       if matches!(self, Self::Theme | Self::Icons) {
-         let press = if self == Self::Theme {
-            Press::PickTheme
+         let (label, press) = if self == Self::Theme {
+            ("Import a file or ZIP", Press::PickTheme)
          } else {
-            Press::PickIcon
+            ("Import a file", Press::PickIcon)
          };
          sections.push(section("", vec![button_row(
-            "Import a file",
+            label,
             ICON_FILE,
             Some(press),
             false,
@@ -548,6 +548,14 @@ fn discord_item() -> Option<Tree> {
    {
       use crate::discord_update::State;
       let (title, subtitle, progress, pill_text) = match crate::discord_update::state() {
+         State::Current if phoenix_runtime::developer_mode() => {
+            (
+               "Discord".to_owned(),
+               "Choose any Android version".to_owned(),
+               None,
+               "Choose",
+            )
+         },
          State::Current => return None,
          State::Available(build) => {
             (
@@ -719,6 +727,15 @@ fn plugin_row(
 
 fn debug_section() -> Tree {
    let debug_rows = vec![
+      #[cfg(target_os = "android")]
+      switch_row(
+         None,
+         "Developer Mode",
+         Some("Choose unverified or older Discord builds in Updater"),
+         phoenix_runtime::developer_mode(),
+         Press::ToggleDeveloperMode,
+         None,
+      ),
       switch_row(
          None,
          "Staff unlock",

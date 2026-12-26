@@ -411,7 +411,7 @@ impl Platform for Mobile {
 
    fn open_url(&self, url: &str) -> Result<(), UiRefusal> {
       picker::open(url).map_err(|err| {
-         log::warn!("open {url}: {err}");
+         log::warn!("open URL: {err}");
          UiRefusal::Failed
       })
    }

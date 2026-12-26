@@ -80,6 +80,8 @@ names! {
       TypingStart = "TYPING_START",
       VoiceStateUpdate = "VOICE_STATE_UPDATE",
       VoiceStateUpdateBatch = "VOICE_STATE_UPDATE_BATCH",
+      StreamCreate = "STREAM_CREATE",
+      StreamDelete = "STREAM_DELETE",
       PassiveUpdateV2 = "PASSIVE_UPDATE_V2",
       CallCreate = "CALL_CREATE",
       CallDelete = "CALL_DELETE",
@@ -203,6 +205,8 @@ names! {
       /// A GIF chosen in the picker goes into the message box as its link instead of being
       /// sent. Desktop.
       GifPaste = "gif-paste",
+      /// Use the Shift layout for hovered messages. Windows x64 only.
+      ExpandedMessageToolbar = "expanded-message-toolbar",
       /// A collapsed server folder shows the folder glyph an open one shows, in the folder's
       /// colour, in place of its servers' icons, and without its mention and voice badges.
       /// Desktop.
@@ -351,14 +355,15 @@ names! {
 names! {
    /// Places `ui.decorate` draws, by name.
    Decoration {
-      /// A line under a message's content. The id is the message's.
+      /// One line per piece under a message, with icons alongside text. The id is the message's.
       MessageContent = "message-content",
       /// A line under a message's content, its text taken as Discord markup (mentions,
       /// emojis, timestamps and markdown) in the message's server and channel. Desktop draws it
       /// like a message, and phones as plain text with names. Hosts from before it refuse it as
       /// `not-found-in-this-build`.
       MessageContentMarkup = "message-content-markup",
-      /// After a message's timestamp, on phones. Desktop draws it under the content.
+      /// After the timestamp on phones. Desktop draws it after the author or below a
+      /// headerless message.
       MessageHeader = "message-header",
       /// A small mark on a message, like an icon that tells its state. Desktop draws it after
       /// the author's name, and on a message that shows no name beside its text while the

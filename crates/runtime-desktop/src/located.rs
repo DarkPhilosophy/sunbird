@@ -532,6 +532,10 @@ pub static NAME_STYLE: Locator<locate::header::NameStyle> =
    Locator::new("header::name_style", |ix| {
       locate::header::name_style(ix, &HEADER.get(ix)?)
    });
+#[cfg(x86_desktop)]
+pub static ZOOM: Locator<locate::header::Zoom> = Locator::new("header::zoom", |ix| {
+   locate::header::zoom(ix, NAME_STYLE.get(ix)?.scale)
+});
 pub static MESSAGE_ROW: Locator<MessageRow> =
    Locator::new("message::message_row", |ix| message::message_row(ix));
 pub static SCALE_FADE: Locator<ScaleFade> =
@@ -670,6 +674,8 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &HEADER_TEXT,
       #[cfg(x86_desktop)]
       &NAME_STYLE,
+      #[cfg(x86_desktop)]
+      &ZOOM,
       // Reads the server list entry's body, which `server_list` hooks.
       &FOLDER_GRID,
       &FOLDER_OPEN,

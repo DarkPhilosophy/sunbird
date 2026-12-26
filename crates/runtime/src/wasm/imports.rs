@@ -1672,6 +1672,10 @@ impl discord::Host for Guest {
       self.watch(tag, route, false, false)
    }
 
+   fn cursor_screen(&mut self) -> Option<String> {
+      crate::platform()?.cursor_screen()
+   }
+
    fn last_share(&mut self) -> Option<discord::Share> {
       let share = crate::platform()?.last_share()?;
       Some(discord::Share {
@@ -1794,6 +1798,22 @@ fn take_held(held: &mut Vec<HeldRequest>, session: &Weak<Session>, token: u64) -
       .iter()
       .position(|held| held.session.ptr_eq(session) && held.token == token)?;
    Some(held.remove(index))
+}
+
+/// Takes the requests the session at `session` holds out of `held`.
+fn drain_held(held: &mut Vec<HeldRequest>, session: *const Session) -> Vec<HeldRequest> {
+   held
+      .extract_if(.., |held| std::ptr::eq(held.session.as_ptr(), session))
+      .collect()
+}
+
+/// Lets go of what `session` still holds as it closes, since nothing else can
+/// before the deadline.
+pub(crate) fn release_held(session: &Session) {
+   let left = drain_held(&mut lock(&HELD), session);
+   for held in left {
+      held.let_go();
+   }
 }
 
 /// Drops the held requests nothing waits on anymore, and their bodies with
@@ -2587,7 +2607,7 @@ impl Guest {
          Err(
             crate::fetch::FetchError::NotHttp { .. } | crate::fetch::FetchError::Redirected { .. },
          ) => Err(http::FetchError::BadUrl),
-         Err(err) => Err(http::FetchError::Network(err.to_string())),
+         Err(err) => Err(http::FetchError::Network(err.reason())),
       }
    }
 }
@@ -2923,6 +2943,42 @@ impl Guest {
          Some(uri) if !self.plugin.permissions.image(uri) => Err(ui::UiError::Refused),
          _ => Ok(()),
       }
+   }
+}
+
+pub struct VoiceStatus(u64);
+
+impl Drop for VoiceStatus {
+   fn drop(&mut self) {
+      if let Some(platform) = crate::platform() {
+         platform.show_voice_status(self.0, None);
+      }
+   }
+}
+
+impl ui::HostVoiceStatus for Guest {
+   fn update(&mut self, held: Resource<VoiceStatus>, text: Option<String>) {
+      if let Ok(VoiceStatus(id)) = self.table.get(&held)
+         && let Some(platform) = crate::platform()
+      {
+         let line = text
+            .as_deref()
+            .and_then(|text| text.lines().next())
+            .filter(|line| !line.is_empty())
+            .map(|line| {
+               let end = line
+                  .char_indices()
+                  .nth(64)
+                  .map_or(line.len(), |(i, _)| i);
+               &line[..end]
+            });
+         platform.show_voice_status(*id, line);
+      }
+   }
+
+   fn drop(&mut self, held: Resource<VoiceStatus>) -> wasmtime::Result<()> {
+      self.table.delete(held)?;
+      Ok(())
    }
 }
 
@@ -3654,6 +3710,17 @@ impl ui::Host for Guest {
          .map_err(|_| ui::UiError::NotOnThisPlatform)
    }
 
+   fn add_voice_status(&mut self) -> Result<Resource<VoiceStatus>, ui::UiError> {
+      crate::platform()
+         .ok_or(ui::UiError::NotOnThisPlatform)?
+         .voice_status()
+         .map_err(refusal)?;
+      self
+         .table
+         .push(VoiceStatus(next_id()))
+         .map_err(|_| ui::UiError::Failed)
+   }
+
    fn add_user_panel(
       &mut self,
       panel: Option<ui::Panel>,
@@ -3744,6 +3811,10 @@ impl ui::Host for Guest {
 
    fn clicked_on(&mut self) -> ui::ClickSpot {
       self.clicked
+   }
+
+   fn clicked_decoration(&mut self) -> Option<ui::ClickedPiece> {
+      self.clicked_piece
    }
 
    fn add_message_click(&mut self, tag: u32) -> Result<Resource<Mounted>, ui::UiError> {
@@ -4013,7 +4084,10 @@ impl ui::Host for Guest {
    }
 
    fn open_url(&mut self, url: String) -> Result<(), ui::UiError> {
-      if !self.plugin.permissions.link(&url) {
+      let permissions = &self.plugin.permissions;
+      let allowed = permissions.link(&url)
+         || (matches!(self.clicked, ui::ClickSpot::Decoration) && permissions.magnet(&url));
+      if !allowed {
          return Err(ui::UiError::Refused);
       }
       crate::platform()
@@ -4120,6 +4194,7 @@ mod tests {
       Permissions,
       Vouched,
       button_ids,
+      drain_held,
       lock,
       remember,
       take_held,
@@ -4148,6 +4223,32 @@ mod tests {
       assert!(take_held(&mut lock(&HELD), &Weak::new(), u64::MAX - 1).is_none());
       assert!(take_held(&mut lock(&HELD), &Weak::new(), u64::MAX).is_some());
       drop(waiting);
+   }
+
+   #[test]
+   fn a_closing_session_lets_go_of_its_requests_as_earlier_hooks_left_them() {
+      let request = |token, changed| {
+         HeldRequest {
+            session: Weak::new(),
+            token,
+            body: b"edited".to_vec(),
+            changed,
+            verdict: Arc::new(Verdict::default()),
+         }
+      };
+      let mut held = vec![request(1, true), request(2, false)];
+      let verdicts = [0, 1].map(|at: usize| Arc::clone(&held[at].verdict));
+      assert!(
+         drain_held(&mut held, std::ptr::null()).is_empty(),
+         "another session's stay"
+      );
+      for left in drain_held(&mut held, Weak::new().as_ptr()) {
+         left.let_go();
+      }
+      assert!(held.is_empty());
+      let [edited, plain] = verdicts.map(|verdict| Later::held(verdict).ended());
+      assert!(matches!(edited, crate::discord::RequestAction::Replace(body) if body == b"edited"));
+      assert!(matches!(plain, crate::discord::RequestAction::Pass));
    }
 
    #[test]

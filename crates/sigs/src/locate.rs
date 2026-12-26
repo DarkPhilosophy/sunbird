@@ -2232,6 +2232,17 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "expanded message toolbar",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.isa != (crate::index::Isa::X86_64 { win64: true }) {
+            return Ok("Windows x86-64 only".to_owned());
+         }
+         message_toolbar::expanded_layout(ix).and_then(|at| hookable(ix, at))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "message toolbar",
       families: DESKTOP,
       run:      |ix| {

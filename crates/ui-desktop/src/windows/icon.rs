@@ -63,15 +63,21 @@ const MAX_PATH: u16 = 260;
 /// `SHCNE_UPDATEITEM` with `SHCNF_PATHW`: this file changed.
 const UPDATE_ITEM: (i32, u32) = (0x2000, 0x0005);
 
-/// `IShellLinkW`'s vtable, with the slots this does not call left as padding.
+/// The common prefix of every COM interface's vtable.
 #[repr(C)]
-struct ShellLink {
+struct Unknown {
    query_interface: unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> i32,
    _add_ref:        usize,
    release:         unsafe extern "system" fn(*mut c_void) -> u32,
-   get_path:        unsafe extern "system" fn(*mut c_void, *mut u16, i32, *mut c_void, u32) -> i32,
-   _to_icon:        [usize; 13],
-   set_icon:        unsafe extern "system" fn(*mut c_void, *const u16, i32) -> i32,
+}
+
+/// `IShellLinkW`'s vtable, with the slots this does not call left as padding.
+#[repr(C)]
+struct ShellLink {
+   unknown:  Unknown,
+   get_path: unsafe extern "system" fn(*mut c_void, *mut u16, i32, *mut c_void, u32) -> i32,
+   _to_icon: [usize; 13],
+   set_icon: unsafe extern "system" fn(*mut c_void, *const u16, i32) -> i32,
 }
 
 /// `IPersistFile`'s vtable up to `Save`.
@@ -121,7 +127,7 @@ impl Com {
 impl Drop for Com {
    fn drop(&mut self) {
       // SAFETY: the object is live and this guard holds its reference.
-      unsafe { (self.vtable::<ShellLink>().release)(self.0) };
+      unsafe { (self.vtable::<Unknown>().release)(self.0) };
    }
 }
 
@@ -180,18 +186,22 @@ fn point(shortcut: &Path, launcher: &Path, icon: &[u16]) -> Result<(), Error> {
    let mut raw = ptr::null_mut();
    // SAFETY: a live `IShellLinkW`.
    check(
-      unsafe { (shell.query_interface)(link.0, &IPERSIST_FILE, &raw mut raw) },
+      unsafe { (shell.unknown.query_interface)(link.0, &IPERSIST_FILE, &raw mut raw) },
       "QueryInterface",
    )?;
    let file = Com(raw);
    let persist = file.vtable::<PersistFile>();
    let path = wide(shortcut);
-   // SAFETY: a live `IPersistFile` and a NUL-terminated path. 2 is
-   // STGM_READWRITE, since the same object saves it.
-   check(unsafe { (persist.load)(file.0, path.as_ptr(), 2) }, "Load")?;
+   // SAFETY: a live `IPersistFile` and a NUL-terminated path. 0 is
+   // STGM_READ, so read-only or broken shortcuts for other apps are skipped
+   // without failing the update.
+   if let Err(err) = check(unsafe { (persist.load)(file.0, path.as_ptr(), 0) }, "Load") {
+      log::debug!("app icon: {}: {err}", shortcut.display());
+      return Ok(());
+   }
    let mut target = [0u16; MAX_PATH as usize];
    // SAFETY: a live `IShellLinkW` and a buffer of the length passed.
-   check(
+   if let Err(err) = check(
       unsafe {
          (shell.get_path)(
             link.0,
@@ -202,7 +212,10 @@ fn point(shortcut: &Path, launcher: &Path, icon: &[u16]) -> Result<(), Error> {
          )
       },
       "GetPath",
-   )?;
+   ) {
+      log::debug!("app icon: {}: {err}", shortcut.display());
+      return Ok(());
+   }
    let len = target
       .iter()
       .position(|&unit| unit == 0)
@@ -214,9 +227,10 @@ fn point(shortcut: &Path, launcher: &Path, icon: &[u16]) -> Result<(), Error> {
    {
       return Ok(());
    }
-   // SAFETY: live interfaces and NUL-terminated strings; a null name saves
-   // to the file it loaded.
+   // SAFETY: live interfaces and NUL-terminated strings. 2 is STGM_READWRITE,
+   // since `Save` with a null name writes back to the loaded file.
    unsafe {
+      check((persist.load)(file.0, path.as_ptr(), 2), "Load")?;
       check(
          (shell.set_icon)(link.0, icon.as_ptr(), 0),
          "SetIconLocation",
