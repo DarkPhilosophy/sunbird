@@ -214,13 +214,13 @@ impl Import {
       form.push(button(action, Press::Submit(field)));
       let mut sections = vec![column(12.0, form)];
       if matches!(self, Self::Theme | Self::Icons) {
-         let press = if self == Self::Theme {
-            Press::PickTheme
+         let (label, press) = if self == Self::Theme {
+            ("Import a file or ZIP", Press::PickTheme)
          } else {
-            Press::PickIcon
+            ("Import a file", Press::PickIcon)
          };
          sections.push(section("", vec![button_row(
-            "Import a file",
+            label,
             ICON_FILE,
             Some(press),
             false,

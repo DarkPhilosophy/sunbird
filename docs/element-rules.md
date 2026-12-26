@@ -1,5 +1,23 @@
 # Element rules
 
+## Theme folders and ZIPs
+
+In **Themes**, open the themes folder and put a folder such as `Dawn` inside it.
+Use `Dawn/theme.css` or `Dawn/theme.json`. The picker also lists `main.css`,
+`index.css`, `*.theme.css` and `*.theme.json` in that folder. Standalone
+`*.theme.css` and `*.theme.json` files still work at the top level.
+On desktop, `url("fonts/Display.ttf")` in `Dawn/theme.css` loads
+`Dawn/fonts/Display.ttf`.
+
+On desktop and mobile, import a ZIP from a file or link. Put the theme files
+together at the archive root or inside one folder. Sunbird copies them and
+their TTF, OTF and TTC fonts and PNG and JPEG images into a new folder.
+Importing again keeps both copies. ZIP imports receive no automatic updates.
+The limits
+are 256 entries, 32 MiB compressed, 64 MiB extracted and 1 MiB per theme file.
+
+## Styling elements
+
 A `.theme.css` can style Discord's elements as well as set its color tokens. Rules whose selectors name elements sit in the same file as the `:root` tokens:
 
 ```css
