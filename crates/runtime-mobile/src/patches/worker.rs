@@ -304,10 +304,7 @@ pub fn try_queue(job: Job) -> bool {
 pub fn run(job: Job) -> Vec<Op> {
    match job {
       Job::Refresh(target) => patches().refreshed(target),
-      Job::AskUnsaved => {
-         patches().ask_unsaved();
-         Vec::new()
-      },
+      Job::AskUnsaved => patches().ask_unsaved(),
       Job::ConfirmDelete(id, on) => delete_confirm::answer(id, on),
       Job::Select {
          pager,
@@ -870,10 +867,10 @@ fn unsaved(place: &Place) -> bool {
          _ => None,
       }
    };
-   match number(AFTER, format!("%:{anchor:0>20}")) {
-      Some(after) => after < i64::from(offset),
-      None => number(RECENT, anchor.clone()) == Some(1),
-   }
+   number(AFTER, format!("%:{anchor:0>20}")).map_or_else(
+      || number(RECENT, anchor.clone()) == Some(1),
+      |after| after < i64::from(offset),
+   )
 }
 
 impl Patches {

@@ -548,11 +548,13 @@ impl Patches {
       ops
    }
 
-   /// Asks again what could not be asked about messages not saved yet.
-   pub fn ask_unsaved(&mut self) {
+   /// Asks again what could not be asked about messages not saved yet. Only the
+   /// answers draw something.
+   pub fn ask_unsaved(&mut self) -> Vec<Op> {
       for (contribution, place) in self.unsaved.drain(..) {
          queue(Job::Evaluate(contribution, place));
       }
+      Vec::new()
    }
 
    /// Records a plugin's answer and redraws the slots it was for.
