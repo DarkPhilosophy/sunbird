@@ -455,7 +455,7 @@ impl Pick {
       extensions: &["js", "wasm"],
    };
    pub const THEME: Self = Self {
-      title:      "Import Sunbird Theme or Icon Pack (.css, .json, .zip)",
+      title:      "Import Sunbird Theme (.css, .json, .zip) or Icon Pack (.json)",
       label:      "Themes and Icon Packs",
       extensions: &["css", "json", "zip"],
    };
