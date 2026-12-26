@@ -1226,14 +1226,15 @@ impl Host {
       }
    }
 
-   /// Removes a plugin at once, for the JS plugin that took its place.
+   /// Removes a plugin at once, or ends the last call of a removed one, for
+   /// the JS plugin that took its place.
    pub fn replace(&self, name: &str) {
       let plugin = lock(&self.plugins).remove(name);
       if let Some(plugin) = plugin {
          plugin.stop(Lifecycle::Off);
-         self.cut_short(name);
-         forget_secrets(name);
       }
+      self.cut_short(name);
+      forget_secrets(name);
    }
 
    /// Turns `plugin` off as the user asked, after its last call.
