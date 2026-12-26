@@ -17,6 +17,7 @@ members  = [
   "collapse-channels",
   "copy-user-urls",
   "ctrl-enter-send",
+  "cursor-screenshare",
   "custom-idle",
   "custom-sounds",
   "custom-timestamps",

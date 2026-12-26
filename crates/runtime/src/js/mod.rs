@@ -275,26 +275,23 @@ pub(super) const RETIRED: [(&str, &str); 2] = [
    (PLAIN_ICONS, "better-folders"),
 ];
 
-const fn default_true() -> bool {
-   true
-}
-
 /// Which plugins the user turned off or on against their default and how
 /// they set each plugin's settings, kept in `home/plugins.json`.
 #[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+#[cfg_attr(
+   any(target_os = "android", test),
+   expect(clippy::struct_excessive_bools, reason = "each flag is an independent saved setting")
+)]
 struct Choices<'a> {
-   #[serde(default)]
    disabled:        BTreeSet<String>,
-   #[serde(default)]
    enabled:         BTreeSet<String>,
-   #[serde(default)]
    settings:        Cow<'a, ChosenMap>,
-   #[serde(default)]
    staff:           bool,
-   #[serde(default)]
    remote_shell:    bool,
-   #[serde(default = "default_true")]
    expand_composer: bool,
+   #[cfg(any(target_os = "android", test))]
+   developer_mode:  bool,
 }
 
 impl Default for Choices<'_> {
@@ -306,6 +303,8 @@ impl Default for Choices<'_> {
          staff:           false,
          remote_shell:    false,
          expand_composer: true,
+         #[cfg(any(target_os = "android", test))]
+         developer_mode:  false,
       }
    }
 }
@@ -959,6 +958,8 @@ impl Engine {
             staff: crate::staff_enabled(),
             remote_shell,
             expand_composer: crate::expand_composer_enabled(),
+            #[cfg(any(target_os = "android", test))]
+            developer_mode: crate::developer_mode(),
          })
       });
       let path = state().choices_path();
@@ -1366,6 +1367,8 @@ pub fn load_plugins(
    crate::STAFF.store(choices.staff, std::sync::atomic::Ordering::Release);
    crate::EXPAND_COMPOSER.store(choices.expand_composer, std::sync::atomic::Ordering::Release);
    crate::set_remote_shell_flag(choices.remote_shell);
+   #[cfg(any(target_os = "android", test))]
+   crate::DEVELOPER_MODE.store(choices.developer_mode, std::sync::atomic::Ordering::Release);
    if let Some(platform) = crate::platform() {
       platform.staff(&state.image);
    }
@@ -1467,6 +1470,16 @@ mod tests {
       let saved = serde_json::to_vec(&off).unwrap();
       let reloaded: Choices<'_> = serde_json::from_slice(&saved).unwrap();
       assert!(!reloaded.expand_composer);
+   }
+
+   #[test]
+   fn developer_mode_is_opt_in_and_survives_a_restart() {
+      let mut choices: Choices<'_> = serde_json::from_str(r#"{"staff":true}"#).unwrap();
+      assert!(!choices.developer_mode);
+      choices.developer_mode = true;
+      let saved = serde_json::to_vec(&choices).unwrap();
+      let loaded: Choices<'_> = serde_json::from_slice(&saved).unwrap();
+      assert!(loaded.developer_mode && loaded.staff);
    }
 
    #[test]

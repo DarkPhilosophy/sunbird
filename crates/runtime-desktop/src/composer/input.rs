@@ -7,6 +7,7 @@ use std::{
    ptr,
    sync::{
       Mutex,
+      Once,
       OnceLock,
       PoisonError,
       atomic::{
@@ -120,6 +121,36 @@ pub(super) fn bar_draws_field() -> bool {
    INPUT.get().is_some_and(|input| input.field.is_none())
 }
 
+/// Has [`super::room`] place the message box of `pane` in the render about to
+/// run, while plugins have buttons beside it.
+///
+/// # Safety
+///
+/// Called on GPUI's thread ahead of the render that draws the box, with its
+/// live pane and Context.
+pub(super) unsafe fn make_room(pane: usize, cx: usize) -> Option<super::room::Drawing> {
+   static UNREAD: Once = Once::new();
+   if !super::room::active() || !crate::elements::supported() {
+      return None;
+   }
+   let input = INPUT.get()?;
+   let editor = ptr::with_exposed_provenance::<u8>(pane).wrapping_add(input.editor);
+   // SAFETY: the pane owns this editor entity, which no lease holds before
+   // its render, and the Context borrows the App, all on GPUI's thread.
+   let text = unsafe {
+      let app = ptr::with_exposed_provenance::<*mut c_void>(cx).read();
+      crate::modal::editor_text(app, editor)
+   };
+   // Text that cannot be read is no empty box, which would move back.
+   let Some(text) = text else {
+      UNREAD.call_once(|| {
+         log::warn!("composer room: the message box's text cannot be read, it stays in place");
+      });
+      return None;
+   };
+   Some(super::room::begin(pane, &text))
+}
+
 unsafe extern "C" fn field_detour(
    a0: usize,
    a1: usize,
@@ -134,8 +165,11 @@ unsafe extern "C" fn field_detour(
    let previous_field = FIELD_DRAWN.replace(false);
    #[cfg(any(x86_desktop, target_os = "macos"))]
    let previous_list = LIST_DRAWN.replace(false);
+   // SAFETY: the render's own pane and Context, before it runs.
+   let drawing = super::room::DRAWING.replace(unsafe { make_room(a0, a4) });
    // SAFETY: forwards every argument to the render.
    let out = unsafe { orig(a0, a1, a2, a3, a4) };
+   super::room::DRAWING.set(drawing);
    IN_FIELD.set(in_field);
    if FIELD_DRAWN.replace(previous_field) {
       // SAFETY: the render has released its child borrows. Its pane,

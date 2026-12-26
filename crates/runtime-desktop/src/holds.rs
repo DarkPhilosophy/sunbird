@@ -79,6 +79,7 @@ pub enum Hold {
    RoleColors(RoleColorPlace),
    CtrlEnterSend,
    GifPaste,
+   ExpandedMessageToolbar,
    PlainFolders,
    Folders(FolderAct),
    VoiceSpectrum,
@@ -129,6 +130,7 @@ impl Hold {
          Self::RoleColors(RoleColorPlace::PollVoters) => "poll voter role colors",
          Self::CtrlEnterSend => "message box keys",
          Self::GifPaste => "GIF picker",
+         Self::ExpandedMessageToolbar => "expanded message toolbar",
          Self::PlainFolders => "server folders",
          Self::Folders(_) => "server folder toggles",
          Self::VoiceSpectrum | Self::VoiceWave => "voice messages",
@@ -222,6 +224,10 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::GifPaste => crate::gif_paste::ready(),
       #[cfg(not(any(x86_desktop, arm64_desktop)))]
       Hold::GifPaste => false,
+      #[cfg(all(x86_desktop, windows))]
+      Hold::ExpandedMessageToolbar => crate::message_toolbar::expanded::ready(),
+      #[cfg(not(all(x86_desktop, windows)))]
+      Hold::ExpandedMessageToolbar => false,
       Hold::PlainFolders => folder_icons::plain_ready(),
       Hold::Folders(_) => crate::folder_toggle::ready(),
       #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
@@ -315,6 +321,7 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::NativeTitlebar
          | Hold::CtrlEnterSend
          | Hold::GifPaste
+         | Hold::ExpandedMessageToolbar
          | Hold::PlainFolders
          | Hold::Folders(_)
          | Hold::VoiceSpectrum
@@ -386,6 +393,12 @@ fn apply(held: &[Held]) {
    crate::ctrl_enter::enable(held.iter().any(|entry| entry.hold == Hold::CtrlEnterSend));
    #[cfg(any(x86_desktop, arm64_desktop))]
    crate::gif_paste::enable(held.iter().any(|entry| entry.hold == Hold::GifPaste));
+   #[cfg(all(x86_desktop, windows))]
+   crate::message_toolbar::expanded::enable(
+      held
+         .iter()
+         .any(|entry| entry.hold == Hold::ExpandedMessageToolbar),
+   );
    crate::folder_toggle::set(held.iter().filter_map(|entry| {
       if let Hold::Folders(act) = entry.hold { Some(act) } else { None }
    }));
