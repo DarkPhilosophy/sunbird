@@ -438,6 +438,12 @@ pub fn zoomed(px: f32) -> u64 {
    gpui_rems(px / 16.0)
 }
 
+/// `px` at Discord's zoom alone. Outside its settings pages, rems carry the
+/// chat font size too, which its own dialogs and server list leave out.
+pub fn at_zoom(px: f32) -> u64 {
+   gpui_px(crate::headers::zoom_px(px))
+}
+
 /// Encodes `Some(Length::Definite(DefiniteLength::Fraction(f)))`, a share of
 /// the parent like [`W_FULL`].
 pub fn fraction(f: f32) -> u64 {
@@ -1419,8 +1425,8 @@ impl Style {
 struct Builder {
    sym:   &'static GpuiSymbols,
    theme: chrome::Theme,
-   /// Encodes text and icon sizes given in px: [`gpui_px`], or [`zoomed`]
-   /// under messages.
+   /// Encodes text and icon sizes given in px: [`gpui_px`], [`zoomed`] under
+   /// messages and in the settings pages, or [`at_zoom`] in dialogs.
    size:  fn(f32) -> u64,
 }
 
@@ -1733,7 +1739,7 @@ impl Builder {
       // native select looks the same.
       let icon = if open { "icons/ChevronSmallUp.svg" } else { "icons/ChevronSmallDown.svg" };
       let drawn = SVG.get().is_some_and(|svgs| {
-         let mut chevron = svg_icon(self, svgs, icon, gpui_px(20.0), muted);
+         let mut chevron = svg_icon(self, svgs, icon, (self.size)(20.0), muted);
          self.push_any(&mut picker, &mut chevron)
       });
       if !drawn {
@@ -2038,8 +2044,11 @@ pub fn dropdown(
    checks: bool,
    clickable: impl Fn(RawDiv, Option<usize>) -> RawDiv,
 ) -> Option<(RawDiv, Option<RawDiv>)> {
-   let sym = SYMBOLS.get()?;
-   Some(Builder::new(sym).dropdown(chosen, open, options, checks, clickable))
+   let b = Builder {
+      size: at_zoom,
+      ..Builder::new(SYMBOLS.get()?)
+   };
+   Some(b.dropdown(chosen, open, options, checks, clickable))
 }
 
 /// Shows the pointing hand over `div`, as over anything pressable.
