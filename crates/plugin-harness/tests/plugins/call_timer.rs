@@ -80,18 +80,15 @@ scenario!(times_no_call_that_ran_before_it_was_on, |app| {
    join(app);
    app.restart();
 
+   // Neither a READY nor another place's voice server says that this call
+   // began now.
+   app.change(Change::SignedIn);
    app.change(Change::VoiceMuted {
       user:    app.me(),
       channel: 500,
    });
    assert_eq!(app.voice_status(), None);
-   // Neither says that this call began now.
-   app.change(Change::SignedIn);
    voice_server(app, 7);
-   app.change(Change::Voice {
-      user:    app.me(),
-      channel: Some(500),
-   });
    assert_eq!(app.voice_status(), None);
 
    // The next channel is a new call.
@@ -108,6 +105,21 @@ scenario!(times_a_call_joined_after_it_was_turned_on, |app| {
    app.restart();
 
    join(app);
+   let timer = app.voice_status().expect("the timer is drawn");
+   assert!(timer.starts_with("00:0"), "{timer}");
+});
+
+scenario!(times_a_call_whose_voice_server_came_first, |app| {
+   app.change(Change::SignedIn);
+   app.restart();
+
+   voice_server(app, 500);
+   // Another account's call.
+   voice_server(app, 7);
+   app.change(Change::Voice {
+      user:    app.me(),
+      channel: Some(500),
+   });
    let timer = app.voice_status().expect("the timer is drawn");
    assert!(timer.starts_with("00:0"), "{timer}");
 });

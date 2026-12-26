@@ -48,8 +48,9 @@ struct State {
    sessions: HashMap<u64, String>,
    /// Each logged-in account's call, `None` while it is known to be in none.
    calls:    HashMap<u64, Option<Call>>,
-   /// The last voice server Discord named, as its place and when.
-   server:   Option<(u64, u64)>,
+   /// When Discord last named a voice server for each place, no older than
+   /// [`JOIN`] when the last one came.
+   servers:  HashMap<u64, u64>,
    /// Generation of the running tick loop, incremented when the shown call changes.
    tick:     u64,
 }
@@ -123,8 +124,9 @@ fn update_voice(state: &mut State, payload: &Value, entry: &Value) -> Option<(u6
          .unwrap_or(channel);
       let joined = before.is_some()
          || state
-            .server
-            .is_some_and(|(at, named)| at == place && since.saturating_sub(named) < JOIN);
+            .servers
+            .get(&place)
+            .is_some_and(|named| since.saturating_sub(*named) < JOIN);
       Call { channel, place, since, joined }
    });
    state.calls.insert(user, call);
@@ -139,7 +141,10 @@ fn update_voice(state: &mut State, payload: &Value, entry: &Value) -> Option<(u6
 fn voice_server(state: &mut State, json: &Value) -> Option<(u64, u64)> {
    let place = id(json, "guild_id").or_else(|| id(json, "channel_id"))?;
    let named = now();
-   state.server = Some((place, named));
+   state
+      .servers
+      .retain(|_, before| named.saturating_sub(*before) < JOIN);
+   state.servers.insert(place, named);
    let mut found = false;
    for call in state.calls.values_mut().flatten() {
       if !call.joined && call.place == place && named.saturating_sub(call.since) < JOIN {
