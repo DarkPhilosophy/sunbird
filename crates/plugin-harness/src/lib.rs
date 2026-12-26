@@ -65,7 +65,10 @@ pub use phoenix_runtime::{
    DmSectionOrder,
    DmSectionSpec,
 };
-pub use recorder::Host;
+pub use recorder::{
+   Host,
+   Placement,
+};
 pub use session::{
    Error,
    Paths,

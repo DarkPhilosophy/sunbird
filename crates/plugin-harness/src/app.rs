@@ -62,6 +62,7 @@ use crate::{
    recorder::{
       ACCOUNT,
       Host,
+      Placement,
       RECORDER,
       on_network,
    },
@@ -3126,6 +3127,13 @@ impl Action<'_> {
    #[must_use]
    pub fn label(&self) -> &str {
       &self.label
+   }
+
+   /// Where the plugin put this row, none where it stays at the end of the
+   /// menu.
+   #[must_use]
+   pub fn place(&self) -> Option<Placement> {
+      RECORDER.action_place(self.id)
    }
 
    /// Whether the row shows in the menu of `message`.

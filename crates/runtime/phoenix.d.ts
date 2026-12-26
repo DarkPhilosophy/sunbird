@@ -1507,6 +1507,8 @@ declare namespace Phoenix {
       | "roles"
       | "close-dm"
       | "leave-group"
+      | "reply"
+      | "forward"
       | "copy-text"
       | "copy-link"
       | "delete";
