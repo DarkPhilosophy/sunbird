@@ -1695,12 +1695,12 @@ impl App {
    fn outgoing(&self, endpoint: &str, body: Vec<u8>) -> Option<Vec<u8>> {
       let channel = RECORDER.discord(|discord| discord.open()).unwrap_or(1);
       let url = format!("https://discord.com/api/v9/channels/{channel}/{endpoint}");
-      self.observed(&url, body)
+      self.observed("POST", &url, body)
    }
 
-   fn observed(&self, url: &str, body: Vec<u8>) -> Option<Vec<u8>> {
+   fn observed(&self, method: &str, url: &str, body: Vec<u8>) -> Option<Vec<u8>> {
       // Desktop holds a request a plugin asks to, until the plugin lets go.
-      let action = match discord::observe_request("POST", url, &[], &body) {
+      let action = match discord::observe_request(method, url, &[], &body) {
          discord::Observed::Now(action) => action,
          discord::Observed::Later(later) => {
             // Longer than the runtime keeps a held request, which then goes
@@ -1763,8 +1763,16 @@ impl App {
    pub fn reports(&self, report: Routine) -> bool {
       let sent = match report {
          Routine::Typing => self.outgoing("typing", Vec::new()),
-         Routine::Analytics => self.observed("https://discord.com/api/v9/science", b"{}".to_vec()),
-         Routine::Metrics => self.observed("https://discord.com/api/v9/metrics/v2", b"{}".to_vec()),
+         Routine::Analytics => {
+            self.observed("POST", "https://discord.com/api/v9/science", b"{}".to_vec())
+         },
+         Routine::Metrics => {
+            self.observed(
+               "POST",
+               "https://discord.com/api/v9/metrics/v2",
+               b"{}".to_vec(),
+            )
+         },
       };
       sent.is_some()
    }
@@ -2232,7 +2240,7 @@ impl App {
       });
    }
 
-   /// Puts a file into the message box, next to its text.
+   /// Puts a file into the open channel's message box, next to its text.
    pub fn attach_file(&self) {
       RECORDER.attach_file();
    }
@@ -2248,9 +2256,9 @@ impl App {
    #[must_use]
    pub fn reaches_discord(&self, method: &str, path: &str, body: &str) -> bool {
       let url = format!("https://discord.com/api/v9{path}");
-      let action = discord::observe_request(method, &url, &[], body.as_bytes()).now_or_pass();
-      self.session.wait().expect("the plugin settles");
-      action.outgoing(body.as_bytes().to_vec()).is_some()
+      self
+         .observed(method, &url, body.as_bytes().to_vec())
+         .is_some()
    }
 
    /// The plugin's setting `key`, as its settings page changes it.

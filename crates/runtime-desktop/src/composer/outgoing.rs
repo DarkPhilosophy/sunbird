@@ -21,6 +21,11 @@ pub(super) fn of(pane: usize, channel: u64, text: &str) -> Outgoing {
    let Some(client) = crate::clients::drawing(pane) else {
       return Outgoing::Unknown;
    };
+   // The answers own strings only Discord's allocator can free.
+   if crate::discord::host_allocator().1.is_none() {
+      log::warn!("outgoing message: Discord's allocator isn't found, so none can be previewed");
+      return Outgoing::Unknown;
+   }
    // One of the `Arc`s `clients` keeps alive, passed as the one-word `&Client`
    // Discord's own callers use.
    let client = (&raw const client).cast::<c_void>();

@@ -114,9 +114,9 @@ pub struct Discord {
    pub(crate) late_message: Option<(String, Vec<u8>)>,
    last_said: u64,
    go_live:   GoLive,
-   /// What the user typed into the open channel's message box and has not sent,
+   /// What the user typed into each channel's message box and has not sent,
    /// which Phoenix has saved.
-   pub(crate) draft:        String,
+   pub(crate) drafts:       BTreeMap<u64, String>,
    /// The reply each channel's message box holds.
    pub(crate) replies:      BTreeMap<u64, cache::DraftReply>,
 
@@ -570,10 +570,14 @@ impl Discord {
          )?);
       }
       if let Some(channel) = self.open {
-         if !self.draft.is_empty() {
-            rows.push(Row::new(Table::Drafts, format!("{channel}:0"), &cache::Draft {
-               draft: self.draft.clone(),
-            })?);
+         if let Some(draft) = self.drafts.get(&channel).filter(|draft| !draft.is_empty()) {
+            rows.push(Row::new(
+               Table::Drafts,
+               format!("{channel}:0"),
+               &cache::Draft {
+                  draft: draft.clone(),
+               },
+            )?);
          }
          if let Some(reply) = self.replies.get(&channel) {
             rows.push(Row::new(Table::Drafts, format!("{channel}:reply"), reply)?);

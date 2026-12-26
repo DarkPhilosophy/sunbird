@@ -198,18 +198,42 @@ fn unread(err: &store::StoreError) -> PreviewError {
    PreviewError::Unavailable
 }
 
+/// Whether `<markup>` is what Discord writes for a mention, a channel, a
+/// command, an emoji or a time.
+fn stands_for_a_name(markup: &str) -> bool {
+   let number = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+   if let Some(who) = markup.strip_prefix('@') {
+      return number(who.strip_prefix(['!', '&']).unwrap_or(who));
+   }
+   if let Some(channel) = markup.strip_prefix('#') {
+      return number(channel);
+   }
+   if let Some(time) = markup.strip_prefix("t:") {
+      let seconds = time.split_once(':').map_or(time, |(seconds, _)| seconds);
+      return number(seconds.strip_prefix('-').unwrap_or(seconds));
+   }
+   ["/", ":", "a:"]
+      .into_iter()
+      .filter_map(|start| markup.strip_prefix(start)?.rsplit_once(':'))
+      .any(|(name, id)| !name.is_empty() && number(id))
+}
+
 /// Whether a box showing `shown` can hold `text`: the same but for a name in
 /// the place of each mention or emoji, `<…>` in `text`.
 fn shows_as(text: &str, shown: &str) -> bool {
    let mut plain = Vec::new();
-   let mut rest = text;
-   while let Some((before, (_, after))) = rest
-      .split_once('<')
-      .and_then(|(before, markup)| Some((before, markup.split_once('>')?)))
-   {
-      plain.push(before);
-      rest = after;
+   let (mut from, mut at) = (0, 0);
+   while let Some(open) = text[at..].find('<').map(|found| at + found) {
+      at = open + 1;
+      if let Some(close) = text[at..].find('>').map(|found| at + found)
+         && stands_for_a_name(&text[at..close])
+      {
+         plain.push(&text[from..open]);
+         from = close + 1;
+         at = from;
+      }
    }
+   let rest = &text[from..];
    let Some((first, between)) = plain.split_first() else {
       return text == shown;
    };
@@ -291,6 +315,15 @@ mod tests {
       // Typed out by hand, it shows as typed.
       assert!(shows_as("a <b> c < d", "a <b> c < d"));
 
+      assert!(shows_as(
+         "<t:1700000000:R> </sum up:5> <a:cat:9> <@!1> <@&2>",
+         "an hour ago /sum up :cat: @a @b"
+      ));
+
+      // Markup Discord doesn't write is text.
+      assert!(!shows_as("hi <b> there", "hi @Alex there"));
+      assert!(!shows_as("a <b <@42>", "a @Alex"));
+      assert!(shows_as("a <b <@42>", "a <b @Alex"));
       assert!(!shows_as("hi <@42>", "hi "));
       assert!(!shows_as("hi <@42> there", "hi @Alex"));
       assert!(!shows_as("hi <@42> there", "bye @Alex there"));

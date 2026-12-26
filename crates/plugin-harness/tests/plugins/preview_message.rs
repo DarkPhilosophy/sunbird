@@ -107,6 +107,22 @@ scenario!(shows_the_message_it_answers, |app| {
    assert!(quiet.mentions().is_empty());
 });
 
+scenario!(leaves_out_the_text_and_files_of_another_channel, |app| {
+   let _first = app.dm().open();
+   app.type_message("left here");
+   app.attach_file();
+   let _second = app.server().channel().open();
+   app.button(MountSlot::ComposerActions).press();
+
+   assert!(app.added().is_none());
+   let said = if on_a_phone(&app) {
+      "No text to preview, and files can't be"
+   } else {
+      "Nothing to preview yet"
+   };
+   assert_eq!(app.toasts(), [said]);
+});
+
 scenario!(leaves_out_the_reply_of_another_channel, |app| {
    let _first = app.dm().open();
    app.answer(900, 42, true);
