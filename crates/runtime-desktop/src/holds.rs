@@ -80,6 +80,7 @@ pub enum Hold {
    CtrlEnterSend,
    GifPaste,
    ExpandedMessageToolbar,
+   ActiveAccountBadge,
    PlainFolders,
    Folders(FolderAct),
 }
@@ -128,6 +129,7 @@ impl Hold {
          Self::RoleColors(RoleColorPlace::PollVoters) => "poll voter role colors",
          Self::CtrlEnterSend => "message box keys",
          Self::GifPaste => "GIF picker",
+         Self::ActiveAccountBadge => "active account badge",
          Self::ExpandedMessageToolbar => "expanded message toolbar",
          Self::PlainFolders => "server folders",
          Self::Folders(_) => "server folder toggles",
@@ -222,9 +224,11 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       #[cfg(not(any(x86_desktop, arm64_desktop)))]
       Hold::GifPaste => false,
       #[cfg(all(x86_desktop, windows))]
+      Hold::ActiveAccountBadge => crate::unread_badge::active::ready(),
+      #[cfg(all(x86_desktop, windows))]
       Hold::ExpandedMessageToolbar => crate::message_toolbar::expanded::ready(),
       #[cfg(not(all(x86_desktop, windows)))]
-      Hold::ExpandedMessageToolbar => false,
+      Hold::ActiveAccountBadge | Hold::ExpandedMessageToolbar => false,
       Hold::PlainFolders => folder_icons::plain_ready(),
       Hold::Folders(_) => crate::folder_toggle::ready(),
       Hold::QuickReactions(_) => reactions::ready(),
@@ -314,6 +318,7 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::NativeTitlebar
          | Hold::CtrlEnterSend
          | Hold::GifPaste
+         | Hold::ActiveAccountBadge
          | Hold::ExpandedMessageToolbar
          | Hold::PlainFolders
          | Hold::Folders(_)
@@ -384,6 +389,8 @@ fn apply(held: &[Held]) {
    crate::ctrl_enter::enable(held.iter().any(|entry| entry.hold == Hold::CtrlEnterSend));
    #[cfg(any(x86_desktop, arm64_desktop))]
    crate::gif_paste::enable(held.iter().any(|entry| entry.hold == Hold::GifPaste));
+   #[cfg(all(x86_desktop, windows))]
+   crate::unread_badge::active::enable(held.iter().any(|h| h.hold == Hold::ActiveAccountBadge));
    #[cfg(all(x86_desktop, windows))]
    crate::message_toolbar::expanded::enable(
       held
