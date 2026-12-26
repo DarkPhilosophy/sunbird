@@ -167,8 +167,8 @@ pub struct PanelSpec {
    pub buttons:  Vec<PanelButtonSpec>,
 }
 
-/// The wait for the shortcut [`Platform::record_shortcut`] started recording.
-pub type ShortcutWait = Box<dyn FnOnce() -> Option<ShortcutSpec> + Send>;
+/// A recording's cancellation ID and the wait for its result.
+pub type ShortcutWait = (u64, Box<dyn FnOnce() -> Option<ShortcutSpec> + Send>);
 
 pub type ChoiceWait = Box<dyn FnOnce() -> Result<Option<u32>, UiRefusal>>;
 
@@ -1620,8 +1620,8 @@ pub trait Platform: Sync {
       Err(UiRefusal::NotOnThisPlatform)
    }
 
-   /// Ends the recording plugin `owner` started, which then takes no key.
-   fn cancel_shortcut_recording(&self, _owner: &str) {}
+   /// Ends only the recording with the ID returned by `record_shortcut`.
+   fn cancel_shortcut_recording(&self, _id: u64) {}
 
    /// Whether this platform can draw wasm user panels now.
    fn user_panels(&self) -> Result<(), UiRefusal> {

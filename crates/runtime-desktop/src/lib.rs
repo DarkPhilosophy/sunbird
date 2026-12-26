@@ -1311,12 +1311,12 @@ impl Platform for Desktop {
       timeout: std::time::Duration,
    ) -> Result<phoenix_runtime::ShortcutWait, UiRefusal> {
       let armed = shortcuts::global::arm(owner, timeout).map_err(|_| UiRefusal::Failed)?;
-      Ok(Box::new(move || armed.wait()))
+      Ok((armed.id, Box::new(move || armed.wait())))
    }
 
    #[cfg(target_os = "windows")]
-   fn cancel_shortcut_recording(&self, owner: &str) {
-      shortcuts::global::cancel(owner);
+   fn cancel_shortcut_recording(&self, id: u64) {
+      shortcuts::global::end(id);
    }
 
    fn user_panels(&self) -> Result<(), UiRefusal> {
