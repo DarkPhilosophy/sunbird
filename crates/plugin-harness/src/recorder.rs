@@ -134,8 +134,8 @@ struct State {
    copied:   Vec<String>,
    /// Text the plugins typed into the message box, oldest first.
    composed: Vec<String>,
-   /// Whether files wait in the open channel's message box.
-   files:    bool,
+   /// The channels whose message box has files waiting.
+   files:    BTreeSet<u64>,
    /// Whether Discord would hear of a message only this device has.
    tells:    bool,
    /// The banners the plugins showed, as title and body.
@@ -320,7 +320,7 @@ impl Recorder {
             voice:    Vec::new(),
             copied:   Vec::new(),
             composed: Vec::new(),
-            files:    false,
+            files:    BTreeSet::new(),
             tells:    false,
             banners:  Vec::new(),
             looks:    Vec::new(),
@@ -560,11 +560,19 @@ impl Recorder {
    }
 
    pub fn type_message(&self, text: &str) {
-      self.with(|state| text.clone_into(&mut state.discord.draft));
+      self.with(|state| {
+         if let Some(channel) = state.discord.open() {
+            state.discord.drafts.insert(channel, text.to_owned());
+         }
+      });
    }
 
    pub fn attach_file(&self) {
-      self.with(|state| state.files = true);
+      self.with(|state| {
+         if let Some(channel) = state.discord.open() {
+            state.files.insert(channel);
+         }
+      });
    }
 
    pub fn tells_of_local(&self) {
@@ -1238,22 +1246,34 @@ impl Platform for Recorder {
 
    fn composer_text(&self) -> Option<String> {
       record("composer_text".to_owned());
-      self.with(|state| state.discord.open().map(|_| state.discord.draft.clone()))
+      self.with(|state| {
+         let channel = state.discord.open()?;
+         Some(
+            state
+               .discord
+               .drafts
+               .get(&channel)
+               .cloned()
+               .unwrap_or_default(),
+         )
+      })
    }
 
    fn composer_draft(&self) -> Option<ComposerDraft> {
       record("composer_draft".to_owned());
       self.with(|state| {
          let desktop = state.host.desktop();
+         let channel = state.discord.open()?;
+         let text = state
+            .discord
+            .drafts
+            .get(&channel)
+            .cloned()
+            .unwrap_or_default();
          Some(ComposerDraft {
             account: Some(state.front),
-            channel: state.discord.open()?,
-            text:    state.discord.draft.clone(),
-            reply:   match state
-               .discord
-               .open()
-               .and_then(|channel| state.discord.replies.get(&channel))
-            {
+            channel,
+            reply: match state.discord.replies.get(&channel) {
                None => DraftReply::None,
                Some(reply) if desktop => {
                   DraftReply::To(PendingReply {
@@ -1265,9 +1285,10 @@ impl Platform for Recorder {
                // A phone shows that there is one, not which.
                Some(_) => DraftReply::Stored,
             },
-            files:   desktop.then_some(state.files),
+            files: desktop.then(|| state.files.contains(&channel)),
             // A phone's send hooks get the text ahead of Discord.
-            sent:    desktop.then(|| posted(&state.discord.draft)),
+            sent: desktop.then(|| posted(&text)),
+            text,
          })
       })
    }

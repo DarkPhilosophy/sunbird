@@ -1,7 +1,7 @@
 //! Messages shown only on this device, fed to Phoenix's own message handlers.
 
 use std::{
-   collections::BTreeSet,
+   collections::VecDeque,
    sync::{
       Mutex,
       MutexGuard,
@@ -46,8 +46,10 @@ const MARK: u64 = 0x3B_6B57;
 const FIRST: u64 = 1_796_083_200_000 - DISCORD_EPOCH_MS;
 /// The millisecond of the last id made up here, so that no two are alike.
 static LAST: AtomicU64 = AtomicU64::new(FIRST);
-/// The texts shown here that Discord never got.
-static UNSENT: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+/// The last texts shown here that Discord never got, the latest at the end. A
+/// title is asked for what was written just before.
+static UNSENT: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+const MOST_UNSENT: usize = 64;
 
 /// A user by id alone. Phoenix draws them as it knows them, and would take any
 /// other field as news about them.
@@ -299,13 +301,22 @@ pub(crate) fn made_up_message(json: &str) -> bool {
    })
 }
 
-fn unsent() -> MutexGuard<'static, BTreeSet<String>> {
+fn unsent() -> MutexGuard<'static, VecDeque<String>> {
    UNSENT.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Puts `text` at the end of `kept`, which loses its oldest when full.
+fn add_latest(kept: &mut VecDeque<String>, text: &str) {
+   kept.retain(|known| known != text);
+   if kept.len() == MOST_UNSENT {
+      kept.pop_front();
+   }
+   kept.push_back(text.to_owned());
 }
 
 /// Notes a text that only this device has.
 pub fn keep(text: &str) {
-   unsent().insert(text.to_owned());
+   add_latest(&mut unsent(), text);
 }
 
 /// The text of a message, or of one to suggest a title for.
@@ -324,7 +335,7 @@ pub(crate) fn may_say(method: &str, path: &str) -> bool {
 /// no holding back.
 pub(crate) fn said(message: &[u8]) {
    if let Ok(said) = serde_json::from_slice::<Said>(message) {
-      unsent().remove(&said.content);
+      unsent().retain(|kept| *kept != said.content);
    }
 }
 
@@ -485,6 +496,18 @@ mod tests {
          r#"{{"id":"900","content":"see {id}"}}"#
       )));
       assert!(!made_up_message("not json"));
+   }
+
+   #[test]
+   fn only_the_last_unsent_texts_are_kept() {
+      let mut kept = VecDeque::new();
+      for index in 0..MOST_UNSENT + 2 {
+         add_latest(&mut kept, &index.to_string());
+      }
+      add_latest(&mut kept, "5");
+      assert_eq!(kept.len(), MOST_UNSENT);
+      assert_eq!(kept.front().map(String::as_str), Some("2"));
+      assert_eq!(kept.back().map(String::as_str), Some("5"));
    }
 
    #[test]
