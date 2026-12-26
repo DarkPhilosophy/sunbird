@@ -1155,7 +1155,6 @@ unsafe extern "C" fn page_clicked<const PAGE: usize>(
    _app: *mut c_void,
 ) {
    gpui::select_tab(Tab::ALL[PAGE]);
-   SWAPPED.store(OPEN.load(Ordering::Acquire), Ordering::Release);
    open();
    // The Settings redraw target is the page body's view, and the header
    // showing the tab's title is Discord's own.
@@ -1174,9 +1173,15 @@ unsafe extern "C" fn entry_clicked(
 
 /// Shows Sunbird and has the sidebar's redraw select page 24 under it.
 fn open() {
+   page_picked();
    PENDING.store(true, Ordering::Release);
    OPEN.store(true, Ordering::Release);
    refresh();
+}
+
+/// Has the next draw start at the top if a Sunbird page shows already.
+pub fn page_picked() {
+   SWAPPED.store(OPEN.load(Ordering::Acquire), Ordering::Release);
 }
 
 /// Whether the page now drawn takes the place of another Sunbird page, once.

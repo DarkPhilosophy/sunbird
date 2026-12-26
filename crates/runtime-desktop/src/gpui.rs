@@ -903,6 +903,7 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
       match action {
          Action::SetTab(tab) => {
             select_tab(tab);
+            crate::settings::page_picked();
          },
          Action::SetFilter(filter) => {
             let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
