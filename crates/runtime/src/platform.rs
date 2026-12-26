@@ -227,6 +227,8 @@ pub enum Tweak {
    /// A GIF chosen in the picker goes into the message box instead of being
    /// sent.
    GifPaste,
+   /// Build the expanded Shift toolbar on message hover. Windows x64 only.
+   ExpandedMessageToolbar,
    /// A collapsed server folder shows the glyph of an open one, not its
    /// servers' icons.
    PlainFolderIcons,
@@ -357,6 +359,7 @@ impl FromStr for Tweak {
          "role-color-poll-voters" => Self::RoleColors(RoleColorPlace::PollVoters),
          "ctrl-enter-send" => Self::CtrlEnterSend,
          "gif-paste" => Self::GifPaste,
+         "expanded-message-toolbar" => Self::ExpandedMessageToolbar,
          "plain-folder-icons" => Self::PlainFolderIcons,
          "folder-close-outside" => Self::Folders(FolderAct::CloseOutside),
          "folder-close-home" => Self::Folders(FolderAct::CloseOnHome),
@@ -392,7 +395,7 @@ pub enum SoundSource {
 }
 
 /// Where a wasm plugin's decorator draws, and what an item's id names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Decoration {
    /// Under a message's content, by message id.
    MessageContent,
@@ -452,9 +455,18 @@ pub struct Glyph {
 /// One run of what a wasm decorator drew. Colors are 32-bit ARGB.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Piece {
+   /// Position in the plugin's list before empty runs were skipped.
+   pub index: u32,
    pub text:  String,
    pub color: Option<u32>,
    pub icons: Vec<Glyph>,
+}
+
+/// A press on a piece of a registered message decorator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DecorationHit {
+   pub decorator: u64,
+   pub piece:     u32,
 }
 
 /// What one wasm decorator drew for one item.
@@ -1325,6 +1337,11 @@ pub trait Platform: Sync {
       Err(DiscordError::NotOnThisPlatform)
    }
 
+   /// The Go Live source id of the display under the cursor.
+   fn cursor_screen(&self) -> Option<String> {
+      None
+   }
+
    /// The account in front, on a platform that keeps several signed in at
    /// once. Plugin hooks ask from Discord's own threads, so it reads only
    /// what the platform already holds and never calls into Discord.
@@ -1493,6 +1510,13 @@ pub trait Platform: Sync {
    }
 
    fn remove_shortcut(&self, _id: u64) {}
+
+   /// Whether the voice connection panel can show an extra line.
+   fn voice_status(&self) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   fn show_voice_status(&self, _id: u64, _text: Option<&str>) {}
 
    /// Like [`Self::add_shortcut`] for wasm shortcut `id`, but in any app and
    /// also without Ctrl or Alt, and the focused app still gets the key.

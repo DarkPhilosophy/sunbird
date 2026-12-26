@@ -46,70 +46,6 @@ fn controls() -> Result<StreamControls, DiscordError> {
    })
 }
 
-/// On builds with a native picker, confirm a plugin's selected source in
-/// Discord before handing it to the ordinary source tile. Dismissing the
-/// dialog must never schedule a start or leave an audio override behind.
-fn confirm_source(source: &str, sound: Option<bool>) -> Result<String, DiscordError> {
-   use crate::modal::{
-      self,
-      ChoiceOption,
-      ModalSection,
-   };
-
-   let cancel = DiscordError::NotSent { path: "Go Live" };
-   if !modal::hooked() || !modal::window_seen() {
-      return Err(DiscordError::NoWindow);
-   }
-   let Some(name) = sources::label(source) else {
-      return Err(cancel);
-   };
-   let audio = match sound {
-      Some(true) => "Audio on",
-      Some(false) => "Audio off",
-      None => "Discord's audio settings",
-   };
-   let answer = modal::ask(
-      "Share in your current Discord call?".to_owned(),
-      Some(ModalSection::Text {
-         title: None,
-         text:  format!("{name}\n{audio}"),
-      }),
-      ["Cancel", "Start sharing"]
-         .into_iter()
-         .map(|label| {
-            ChoiceOption {
-               label:  label.to_owned(),
-               danger: false,
-            }
-         })
-         .collect(),
-      std::time::Duration::from_secs(30),
-   );
-   if !confirmed(answer, &name, || sources::label(source)) {
-      return Err(cancel);
-   }
-   Ok(name)
-}
-
-fn confirmed(answer: i32, shown: &str, current: impl FnOnce() -> Option<String>) -> bool {
-   answer == 1 && still_available(Some(shown), current)
-}
-
-fn still_available(shown: Option<&str>, current: impl FnOnce() -> Option<String>) -> bool {
-   shown.is_none_or(|name| current().as_deref() == Some(name))
-}
-
-#[test]
-fn sharing_requires_the_same_source_after_confirmation() {
-   let source = || Some("Screen 1".to_owned());
-   assert!(confirmed(1, "Screen 1", source));
-   assert!(!confirmed(0, "Screen 1", source));
-   assert!(!confirmed(-1, "Screen 1", source));
-   assert!(!confirmed(1, "Screen 2", source));
-   assert!(!confirmed(1, "Screen 1", || None));
-   assert!(still_available(None, || panic!("no picker on this build")));
-}
-
 fn owned(text: &str) -> Result<[usize; 3], DiscordError> {
    crate::builtins::host_string(text).ok_or(DiscordError::NotInBuild {
       what: "Discord's allocator",
@@ -135,10 +71,6 @@ pub fn share(source: &str, sound: Option<bool>) -> Result<(), DiscordError> {
    if sound::pending() {
       return Err(DiscordError::NotSent { path: "Go Live" });
    }
-   let shown = found
-      .native_picker
-      .then(|| confirm_source(&source, sound))
-      .transpose()?;
    crate::gpui_actions::with_window(move |window, app| {
       if phoenix_runtime::account::current_user() != Some(user) {
          return Err(DiscordError::NoSession);
@@ -157,11 +89,6 @@ pub fn share(source: &str, sound: Option<bool>) -> Result<(), DiscordError> {
    crate::gpui_actions::with_window(move |window, app| {
       if phoenix_runtime::account::current_user() != Some(user) {
          return Err(DiscordError::NoSession);
-      }
-      // The two window renders can each wait several seconds. Reject a
-      // source that disappeared or changed after the user confirmed it.
-      if !still_available(shown.as_deref(), || sources::label(&source)) {
-         return Err(DiscordError::NotSent { path: "Go Live" });
       }
       let mut text = owned(&source)?;
       sound::arm(&source, sound, user);
@@ -347,7 +274,10 @@ mod sound {
    }
 }
 
-pub use sources::sources;
+pub use sources::{
+   cursor_screen,
+   sources,
+};
 
 mod sources {
    //! What Go Live can share, from Windows itself: Discord lists displays as
@@ -375,16 +305,19 @@ mod sources {
          },
       },
       Foundation::{
-         HWND,
+         POINT,
          RECT,
       },
       Graphics::Gdi::{
          EnumDisplayMonitors,
          HDC,
          HMONITOR,
+         MONITOR_DEFAULTTONEAREST,
+         MonitorFromPoint,
       },
       Media::KernelStreaming::KSCATEGORY_VIDEO_CAMERA,
       UI::WindowsAndMessaging::{
+         GetCursorPos,
          GetForegroundWindow,
          GetWindowTextW,
          GetWindowThreadProcessId,
@@ -399,25 +332,20 @@ mod sources {
       }
    }
 
-   /// Resolve the name locally. The confirmation dialog can take focus
-   /// away from the selected window between the two lookups.
-   pub(super) fn label(id: &str) -> Option<String> {
-      let (kind, value) = id.split_once(':')?;
-      let source = match kind {
-         "screen-handle" => screens().into_iter().find(|s| s.id == id)?,
-         "camera" => cameras().into_iter().find(|s| s.id == id)?,
-         "window" => window_source(value.parse::<usize>().ok()? as HWND)?,
-         _ => return None,
+   fn screen_id(monitor: HMONITOR) -> String {
+      format!("screen-handle:{}", monitor as usize)
+   }
+
+   pub fn cursor_screen() -> Option<String> {
+      let mut point = POINT::default();
+      // SAFETY: point is writable and passed by value only after a successful read.
+      let monitor = unsafe {
+         if GetCursorPos(&raw mut point) == 0 {
+            return None;
+         }
+         MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST)
       };
-      let name = source.name.trim();
-      if name.is_empty() || name.chars().any(char::is_control) {
-         return None;
-      }
-      Some(match kind {
-         "camera" => format!("Camera - {name}"),
-         "window" => format!("Window - {name}"),
-         _ => name.to_owned(),
-      })
+      (!monitor.is_null()).then(|| screen_id(monitor))
    }
 
    fn screens() -> Vec<ShareSource> {
@@ -425,7 +353,7 @@ mod sources {
          // SAFETY: the caller lends the vector to this synchronous enumeration.
          let screens = unsafe { &mut *(data as *mut Vec<ShareSource>) };
          screens.push(ShareSource {
-            id:   format!("screen-handle:{}", monitor as usize),
+            id:   screen_id(monitor),
             name: format!("Screen {}", screens.len() + 1),
          });
          1
@@ -512,10 +440,7 @@ mod sources {
 
    fn front_window() -> Option<ShareSource> {
       // SAFETY: no arguments.
-      window_source(unsafe { GetForegroundWindow() })
-   }
-
-   fn window_source(window: HWND) -> Option<ShareSource> {
+      let window = unsafe { GetForegroundWindow() };
       if window.is_null() {
          return None;
       }

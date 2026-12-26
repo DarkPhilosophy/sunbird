@@ -135,6 +135,7 @@ mod stream;
 #[cfg(all(windows, x86_desktop))]
 mod stream_source;
 mod super_reactions;
+mod theme_links;
 mod timestamps;
 #[cfg(target_os = "linux")]
 mod titlebar;
@@ -614,6 +615,10 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("message_edits", || edits::install(&image, &ix));
    #[cfg(x86_desktop)]
    feature("message_toolbar", || message_toolbar::install(&image, &ix));
+   #[cfg(all(x86_desktop, windows))]
+   feature("expanded_message_toolbar", || {
+      message_toolbar::expanded::install(&image, &ix);
+   });
    #[cfg(x86_desktop)]
    feature("message_folds", || folds::install(&image, &ix));
    #[cfg(x86_desktop)]
@@ -1039,6 +1044,11 @@ impl Platform for Desktop {
       Ok(stream_source::sources())
    }
 
+   #[cfg(all(windows, x86_desktop))]
+   fn cursor_screen(&self) -> Option<String> {
+      stream_source::cursor_screen()
+   }
+
    fn front_account(&self) -> FrontAccount {
       // Discord's own record of the account switched to last, a file it
       // writes on every switch. Asking a client instead runs Discord's
@@ -1117,6 +1127,7 @@ impl Platform for Desktop {
             };
             let icon = button.icon.as_ref().and_then(icons::path);
             buttons::set(place, buttons::Button {
+               picker: None,
                id,
                label,
                tint,
@@ -1145,6 +1156,7 @@ impl Platform for Desktop {
          },
          Some(MountSlot::GifPicker) => gif_picker::set_button(
             buttons::Button {
+               picker: None,
                id,
                label,
                tint,
@@ -1187,6 +1199,18 @@ impl Platform for Desktop {
 
    fn remove_shortcut(&self, id: u64) {
       shortcuts::release_wasm(id);
+   }
+
+   fn voice_status(&self) -> Result<(), UiRefusal> {
+      if elements::supports_voice_status() {
+         Ok(())
+      } else {
+         Err(UiRefusal::NotFoundInThisBuild)
+      }
+   }
+
+   fn show_voice_status(&self, id: u64, text: Option<&str>) {
+      elements::voice_status(id, text);
    }
 
    #[cfg(target_os = "windows")]
@@ -1403,6 +1427,7 @@ impl Platform for Desktop {
          Tweak::RoleColors(place) => Hold::RoleColors(place),
          Tweak::CtrlEnterSend => Hold::CtrlEnterSend,
          Tweak::GifPaste => Hold::GifPaste,
+         Tweak::ExpandedMessageToolbar => Hold::ExpandedMessageToolbar,
          Tweak::PlainFolderIcons => Hold::PlainFolders,
          Tweak::Folders(act) => Hold::Folders(act),
          Tweak::QuickReactions(count) => Hold::QuickReactions(count),
@@ -1789,6 +1814,9 @@ impl Platform for Desktop {
             phoenix_runtime::update::check_and_apply_plugins();
             recovery::refresh_launcher();
          });
+      }
+      if config.update_themes {
+         std::thread::spawn(theme_links::update_all);
       }
       if !health::snapshot().critical_failures().is_empty() {
          recovery::start();
@@ -2701,7 +2729,7 @@ fn open_url(url: &str) -> Result<(), UiRefusal> {
          .map_err(|_| UiRefusal::Failed);
    }
    phoenix_ui_desktop::open_url(url).map_err(|err| {
-      log::warn!("open {url}: {err}");
+      log::warn!("open URL: {err}");
       UiRefusal::Failed
    })
 }

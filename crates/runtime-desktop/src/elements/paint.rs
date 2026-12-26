@@ -137,7 +137,7 @@ unsafe fn paint_with<const KIND: usize>(
          // SAFETY: `paint_quad`'s own arguments, decoded by `paints`.
          clip = unsafe { turn_marker(&mut call.x) };
          // SAFETY: as above.
-         unsafe { tell_header_icons(&call.x) };
+         unsafe { measure_quad(&call.x) };
       }
       if KIND == GLYPH && let Some(found) = FOUND.get() {
          let slot = found.paints.subject[GLYPH];
@@ -332,12 +332,14 @@ fn set(sides: &mut Floats, side: u8, value: Option<f32>) {
    }
 }
 
-/// Tells the header icons plugins hear clicks on where this quad is.
+/// The fills of header icons and the message box identify their painted bounds.
 ///
 /// # Safety
 /// `x` are the arguments of `paint_quad`.
-unsafe fn tell_header_icons(x: &[usize; INTS]) {
-   if !crate::double_click::wasm_clicks() {
+unsafe fn measure_quad(x: &[usize; INTS]) {
+   let icons = crate::double_click::wasm_clicks();
+   let composer = crate::composer::room::active();
+   if !icons && !composer {
       return;
    }
    let Some(found) = FOUND.get() else {
@@ -351,7 +353,12 @@ unsafe fn tell_header_icons(x: &[usize; INTS]) {
    // SAFETY: `paint_quad`'s `&PaintQuad`, of the shape `paints` read.
    let [color, bounds] = [shape.solid(), shape.bounds]
       .map(|at| unsafe { quad.add(at).cast::<Floats>().read_unaligned() });
-   crate::double_click::quad_painted(color, bounds);
+   if icons {
+      crate::double_click::quad_painted(color, bounds);
+   }
+   if composer {
+      crate::composer::room::quad_painted(color, bounds);
+   }
 }
 
 /// A copy of a `PaintQuad`, its parts where `shape` has them.

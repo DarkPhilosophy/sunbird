@@ -42,7 +42,7 @@ use crate::permissions::Permissions;
 
 pub mod account;
 pub mod arguments;
-mod atomic_file;
+pub mod atomic_file;
 pub mod capabilities;
 pub mod codecs;
 pub mod console;
@@ -85,6 +85,7 @@ pub use platform::{
    CommandRefusal,
    Completion,
    Decoration,
+   DecorationHit,
    DialogSize,
    DialogSpec,
    DiscordBuild,
@@ -241,6 +242,8 @@ static PLATFORM: OnceLock<&'static dyn Platform> = OnceLock::new();
 /// Phoenix's Staff Settings page reads `(user.flags | flag_override) & 1`, and
 /// the platforms set that bit while this is on.
 static STAFF: AtomicBool = AtomicBool::new(false);
+#[cfg(any(target_os = "android", test))]
+static DEVELOPER_MODE: AtomicBool = AtomicBool::new(false);
 
 /// Keeps every plugin off for this start without saving that over the user's
 /// choices. Set by the platform before [`start`].
@@ -787,10 +790,10 @@ pub use wasm::actions::wasm_decorator_clicks;
 /// message's JSON.
 ///
 /// Blocks on each plugin in turn, and each one hears it. A click on what
-/// `decorator` drew on the message reaches its plugin alone.
+/// a decorator drew on the message reaches its plugin alone.
 #[must_use]
-pub fn wasm_message_click(message: &str, decorator: Option<u64>) -> bool {
-   wasm::actions::clicked(message, decorator)
+pub fn wasm_message_click(message: &str, hit: Option<DecorationHit>) -> bool {
+   wasm::actions::clicked(message, hit)
 }
 
 /// Tells the wasm plugin behind image lens `id` what zoom and size a press
@@ -891,6 +894,18 @@ pub fn set_staff_enabled(enabled: bool) {
    if let Some(engine) = engine() {
       engine.save_choices();
    }
+}
+
+#[cfg(any(target_os = "android", test))]
+#[must_use]
+pub fn developer_mode() -> bool {
+   DEVELOPER_MODE.load(Ordering::Acquire)
+}
+
+#[cfg(any(target_os = "android", test))]
+pub fn set_developer_mode(enabled: bool) {
+   DEVELOPER_MODE.store(enabled, Ordering::Release);
+   save_choices();
 }
 
 /// Whether the localhost debug shell (`127.0.0.1:4242`) is enabled.

@@ -84,6 +84,17 @@ impl Made {
       true
    }
 
+   /// Shows the user's click on a toggle or a checkbox until the plugin sets it
+   /// again, and returns whether this is one.
+   const fn flip(&mut self, on: bool) -> bool {
+      match self {
+         Self::Component(ui::Component::Toggle(toggle)) => toggle.on = on,
+         Self::Checkbox(checkbox) => checkbox.checked = on,
+         _ => return false,
+      }
+      true
+   }
+
    /// Whether what the user did in it is drawn from the node rather than
    /// held by the platform, as a range's dragged pair is.
    const fn picks(&self) -> bool {
@@ -663,18 +674,11 @@ pub fn event(id: u64, event: PageEvent) {
    };
    let mut data = lock(&node);
    let tag = data.tag;
-   let mut select = data.made.picks();
+   let select = data.made.picks();
    let mut pick = None;
    let ui_event = match event {
       PageEvent::Pressed(_) => UiEvent::Press,
-      PageEvent::Toggled(_, on) => {
-         // The user's click shows until the plugin sets the box again.
-         if let Made::Checkbox(checkbox) = &mut data.made {
-            checkbox.checked = on;
-            select = true;
-         }
-         UiEvent::Toggled(on)
-      },
+      PageEvent::Toggled(_, on) => UiEvent::Toggled(on),
       PageEvent::Typed(_, text) => {
          data.typed = Some(text.clone());
          UiEvent::Input(text)
@@ -707,8 +711,6 @@ pub fn event(id: u64, event: PageEvent) {
    // once the page draws again. That redraw runs as the plugin's job, which
    // holds its store like the plugin's own redraws, so an older drawing can't
    // land after a newer one.
-   let feedback =
-      (select && matches!(ui_event, UiEvent::Input(_) | UiEvent::Toggled(_))).then_some(node);
    let Some(session) = session.upgrade() else {
       return;
    };
@@ -722,7 +724,12 @@ pub fn event(id: u64, event: PageEvent) {
          {
             return Ok(());
          }
-         if let Some(node) = feedback {
+         let feedback = match &ui_event {
+            UiEvent::Toggled(on) => lock(&node).made.flip(*on),
+            UiEvent::Input(_) => select,
+            _ => false,
+         };
+         if feedback {
             redraw(&node);
          }
          match exports.ui.as_ref() {
@@ -740,4 +747,23 @@ fn a_queued_pick_cannot_overwrite_a_newer_color() {
    assert!(matches!(made, Made::ColorPicker(0xAB_CDEF, 2)));
    assert!(made.pick_color(0x12_3456, 2));
    assert!(matches!(made, Made::ColorPicker(0x12_3456, 2)));
+}
+
+#[test]
+fn a_click_on_a_toggle_or_a_checkbox_shows() {
+   let mut toggle = Made::Component(ui::Component::Toggle(ui::Toggle {
+      label: String::new(),
+      on:    false,
+   }));
+   assert!(toggle.flip(true));
+   assert!(matches!(&toggle, Made::Component(ui::Component::Toggle(toggle)) if toggle.on));
+   assert!(toggle.flip(false));
+   assert!(matches!(&toggle, Made::Component(ui::Component::Toggle(toggle)) if !toggle.on));
+
+   let mut checkbox = Made::Checkbox(ui::Checkbox {
+      label:   String::new(),
+      checked: true,
+   });
+   assert!(checkbox.flip(false));
+   assert!(matches!(&checkbox, Made::Checkbox(checkbox) if !checkbox.checked));
 }
