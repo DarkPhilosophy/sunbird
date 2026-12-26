@@ -753,7 +753,7 @@ dependencies = [
 
 [[package]]
 name = "sunbird-sdk"
-version = "0.8.7"
+version = "0.8.8"
 dependencies = [
  "sunbird-sdk-macros",
  "talc",
@@ -762,7 +762,7 @@ dependencies = [
 
 [[package]]
 name = "sunbird-sdk-macros"
-version = "0.8.7"
+version = "0.8.8"
 dependencies = [
  "proc-macro2",
  "quote",
