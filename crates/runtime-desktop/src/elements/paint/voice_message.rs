@@ -123,10 +123,6 @@ pub fn show(spectrum: bool, wave: bool) {
       SPECTRUM.swap(spectrum, Ordering::Relaxed),
       WAVE.swap(wave, Ordering::Relaxed),
    );
-   if before == (false, false) {
-      // Blocks are missing since it was last wanted.
-      *decoded() = Decoded::new();
-   }
    if before != (spectrum, wave) {
       request_apply();
    }
@@ -180,6 +176,10 @@ impl Decoded {
    /// Whether to draw it: every second block is enough, and a redraw costs far
    /// more than all of this.
    fn keep(&mut self, block: &[f32]) -> bool {
+      // After a pause, what was queued is decoded again.
+      if self.samples.len() > QUEUED && !self.recent() {
+         self.samples.clear();
+      }
       let mono = block.as_chunks::<4>().0.iter();
       let mono = mono.map(|four| four.iter().sum::<f32>() / 4.0);
       self.samples.extend(mono);
@@ -191,14 +191,16 @@ impl Decoded {
       self.drawn
    }
 
-   /// Whether a message plays and all that is queued of it was kept.
-   fn plays(&self) -> bool {
-      self.last.is_some_and(|last| last.elapsed() < PAUSE) && self.samples.len() >= QUEUED
+   /// Whether blocks still come.
+   fn recent(&self) -> bool {
+      self.last.is_some_and(|last| last.elapsed() < PAUSE)
    }
 
-   /// The samples around the one heard now, unless nothing plays.
+   /// The samples around the one heard now. `None` while nothing plays, and
+   /// until a full queue was kept: the first blocks come at once, a quarter of a
+   /// second before the sound.
    fn heard(&self) -> Option<[f32; SPAN]> {
-      if !self.plays() {
+      if !self.recent() || self.samples.len() < QUEUED {
          return None;
       }
       self.samples.first_chunk().copied()
@@ -219,7 +221,7 @@ pub(super) unsafe fn hold(mut call: Call) -> bool {
    let quad = unsafe { Quad::read(call.x[subject] as *const u8, &found.paints.shape) };
    if quad.get(quad.shape.bounds)[2] < NARROW
       && wanted()
-      && decoded().plays()
+      && decoded().recent()
       // SAFETY: the window being painted.
       && let Some(stack) = unsafe { found.stack(call.x[0]) }
       && stack.names(0).any(|name| name == b"voice-message-cover")
@@ -230,16 +232,18 @@ pub(super) unsafe fn hold(mut call: Call) -> bool {
    let mut bars = BARS.take();
    if let Some(first) = bars.first()
       && first.get(first.shape.solid())[3] > PLAYS
-      && let Some(heard) = decoded().heard()
    {
       // SAFETY: the window being painted, on its thread.
       unsafe { redraw::capture(Target::VoiceMessage, call.x[0] as *mut c_void) };
-      draw(
-         &mut bars,
-         &heard,
-         SPECTRUM.load(Ordering::Relaxed),
-         WAVE.load(Ordering::Relaxed),
-      );
+      let heard = decoded().heard();
+      if let Some(heard) = heard {
+         draw(
+            &mut bars,
+            &heard,
+            SPECTRUM.load(Ordering::Relaxed),
+            WAVE.load(Ordering::Relaxed),
+         );
+      }
    }
    for bar in &bars {
       call.x[subject] = bar.bytes.as_ptr() as usize;
@@ -416,12 +420,17 @@ mod tests {
       let mut decoded = Decoded::new();
       assert!(decoded.heard().is_none());
       decoded.keep(&[0.5; 4 * SPAN]);
-      assert!(decoded.heard().is_none(), "what is heard came before these");
+      assert!(decoded.heard().is_none(), "the sound is not out yet");
       // What was decoded a full queue ago starts to be heard.
       decoded.keep(&[0.0; 4 * QUEUED]);
       let (before, now) = ([0.5; SPAN / 2], [0.0; SPAN / 2]);
       assert_eq!(decoded.heard().unwrap().to_vec(), [before, now].concat());
       decoded.last = Some(Instant::now() - PAUSE);
       assert!(decoded.heard().is_none());
+
+      decoded.keep(&[0.25; 4 * SPAN]);
+      assert!(decoded.heard().is_none(), "the queue fills again");
+      decoded.keep(&[0.25; 4 * QUEUED]);
+      assert_eq!(decoded.heard(), Some([0.25; SPAN]));
    }
 }
