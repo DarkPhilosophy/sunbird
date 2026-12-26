@@ -297,6 +297,7 @@ pub struct Exports {
    gif:           Option<handlers::gif_handler::Guest>,
    voice:         Option<handlers::voice_join_handler::Guest>,
    account:       Option<handlers::account_handler::Guest>,
+   stopping:      Option<handlers::stopping_handler::Guest>,
    gateway_send:  Option<handlers::gateway_send_handler::Guest>,
    dm_list:       Option<handlers::dm_list_handler::Guest>,
 }
@@ -338,6 +339,7 @@ impl Exports {
          gif:           optional!(gif_handler),
          voice:         optional!(voice_join_handler),
          account:       optional!(account_handler),
+         stopping:      optional!(stopping_handler),
          gateway_send:  optional!(gateway_send_handler),
          dm_list:       optional!(dm_list_handler),
       })
@@ -415,6 +417,9 @@ pub(crate) struct Plugin {
    sha256: String,
    header: Header,
    state:  Mutex<Lifecycle>,
+   /// The session whose last call may still run after the plugin was turned
+   /// off.
+   leaving: Mutex<Weak<Session>>,
 }
 
 pub(super) struct Checked {
@@ -880,6 +885,7 @@ impl Host {
          sha256,
          header,
          state: Mutex::new(state),
+         leaving: Mutex::new(Weak::new()),
       });
       let previous = lock(&self.plugins).insert(name.to_owned(), Arc::clone(&plugin));
       if let Some(previous) = previous {
@@ -1081,7 +1087,7 @@ impl Host {
          return Err(crate::ToggleError::Unsupported);
       }
       if !enabled {
-         plugin.stop(Lifecycle::Off);
+         plugin.leave();
          return Ok(());
       }
       let token = token();
@@ -1091,6 +1097,10 @@ impl Host {
             return Ok(());
          }
          *state = Lifecycle::Starting { token, traps: 0 };
+      }
+      let leaving = lock(&plugin.leaving).upgrade();
+      if let Some(leaving) = leaving {
+         leaving.close();
       }
       self.restart(&plugin, token);
       Ok(())
@@ -1203,7 +1213,7 @@ impl Host {
    pub fn unload(&self, name: &str) {
       let plugin = lock(&self.plugins).remove(name);
       if let Some(plugin) = plugin {
-         plugin.stop(Lifecycle::Off);
+         plugin.leave();
          crate::console::redact(crate::console::Owner::Wasm(name.to_owned()), []);
       }
    }
@@ -1295,6 +1305,16 @@ impl Plugin {
          Lifecycle::Off => false,
          _ => true,
       }
+   }
+
+   /// Turns the plugin off as the user asked, after its last call.
+   fn leave(&self) {
+      let old = std::mem::replace(&mut *lock(&self.state), Lifecycle::Off);
+      if let Lifecycle::Running { session, .. } = old {
+         *lock(&self.leaving) = Arc::downgrade(&session);
+         session.finish();
+      }
+      crate::native::unload(&self.shared.name);
    }
 
    /// Moves to `next`, dropping the running store.
