@@ -339,7 +339,7 @@ fn set(sides: &mut Floats, side: u8, value: Option<f32>) {
 /// # Safety
 /// `x` are the arguments of `paint_quad`.
 unsafe fn measure_quad(x: &[usize; 8]) {
-   let icons = crate::double_click::wasm_clicks();
+   let icons = crate::double_click::wasm_clicks() || crate::context_menu::toolbar_secondary();
    let composer = crate::composer::room::active();
    if !icons && !composer {
       return;
