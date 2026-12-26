@@ -236,6 +236,10 @@ pub enum Tweak {
    /// A GIF chosen in the picker goes into the message box instead of being
    /// sent.
    GifPaste,
+   /// Build the expanded Shift toolbar on message hover. Windows x64 only.
+   ExpandedMessageToolbar,
+   /// Only include the foreground account in the Windows taskbar badge.
+   ActiveAccountBadge,
    /// A collapsed server folder shows the glyph of an open one, not its
    /// servers' icons.
    PlainFolderIcons,
@@ -366,6 +370,8 @@ impl FromStr for Tweak {
          "role-color-poll-voters" => Self::RoleColors(RoleColorPlace::PollVoters),
          "ctrl-enter-send" => Self::CtrlEnterSend,
          "gif-paste" => Self::GifPaste,
+         "expanded-message-toolbar" => Self::ExpandedMessageToolbar,
+         "active-account-badge" => Self::ActiveAccountBadge,
          "plain-folder-icons" => Self::PlainFolderIcons,
          "folder-close-outside" => Self::Folders(FolderAct::CloseOutside),
          "folder-close-home" => Self::Folders(FolderAct::CloseOnHome),
@@ -1381,12 +1387,20 @@ pub trait Platform: Sync {
       Err(DiscordError::NotOnThisPlatform)
    }
 
+   /// The Go Live source id of the display under the cursor.
+   fn cursor_screen(&self) -> Option<String> {
+      None
+   }
+
    /// The account in front, on a platform that keeps several signed in at
    /// once. Plugin hooks ask from Discord's own threads, so it reads only
    /// what the platform already holds and never calls into Discord.
    fn front_account(&self) -> FrontAccount {
       FrontAccount::Untracked
    }
+
+   /// The desktop account switcher settled on another account.
+   fn account_switched(&self) {}
 
    /// Whether a client signed in as `user` runs now, which tells the account
    /// Discord's switcher names from one it no longer runs. False where the

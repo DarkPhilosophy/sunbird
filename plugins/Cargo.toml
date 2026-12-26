@@ -1,5 +1,6 @@
 [workspace]
 members  = [
+  "active-account-badge",
   "always-expand-roles",
   "always-super",
   "anonymise-file-names",
@@ -16,6 +17,7 @@ members  = [
   "collapse-channels",
   "copy-user-urls",
   "ctrl-enter-send",
+  "cursor-screenshare",
   "custom-idle",
   "custom-sounds",
   "custom-timestamps",
