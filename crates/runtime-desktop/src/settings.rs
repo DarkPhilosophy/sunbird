@@ -289,6 +289,8 @@ enum Mode {
 static MODE: OnceLock<Mode> = OnceLock::new();
 /// Whether the Sunbird entry was clicked since the last page change.
 static OPEN: AtomicBool = AtomicBool::new(false);
+/// Another Sunbird page was picked while one shows, not drawn yet.
+static SWAPPED: AtomicBool = AtomicBool::new(false);
 static ORIG_SECTION: OnceLock<OrigSection> = OnceLock::new();
 static ORIG_PUSH: OnceLock<PushFn> = OnceLock::new();
 static ORIG_SIDEBAR: OnceLock<SidebarFn> = OnceLock::new();
@@ -1153,6 +1155,7 @@ unsafe extern "C" fn page_clicked<const PAGE: usize>(
    _app: *mut c_void,
 ) {
    gpui::select_tab(Tab::ALL[PAGE]);
+   SWAPPED.store(OPEN.load(Ordering::Acquire), Ordering::Release);
    open();
    // The Settings redraw target is the page body's view, and the header
    // showing the tab's title is Discord's own.
@@ -1174,6 +1177,11 @@ fn open() {
    PENDING.store(true, Ordering::Release);
    OPEN.store(true, Ordering::Release);
    refresh();
+}
+
+/// Whether the page now drawn takes the place of another Sunbird page, once.
+pub fn take_swapped() -> bool {
+   SWAPPED.swap(false, Ordering::AcqRel)
 }
 
 pub fn refresh() {
