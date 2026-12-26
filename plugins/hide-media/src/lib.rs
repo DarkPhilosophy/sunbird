@@ -1212,17 +1212,75 @@ async fn show(message: &Message, id: u64, missing: Missing, record: Record) -> R
       .detach()
       .map_err(|err| format!("copying it: {err:?}"))?;
    let json = copy.json();
-   for (key, text) in &media {
-      if *key == SNAPSHOTS {
-         restore_forwards(&json, text, missing.forwarded)?;
-      } else if !json.set(key, text) {
-         return Err(format!("{key} would not go back on"));
-      }
-   }
+   put_back(&json, &media, missing)?;
    give(vec![json.to_text()])
       .await
       .pop()
       .unwrap_or_else(|| Err("Phoenix gave no answer".to_owned()))
+}
+
+/// Puts the `missing` media back on a copy of the message they came off.
+fn put_back(json: &Value, media: &Media, missing: Missing) -> Result<(), String> {
+   for (key, text) in media {
+      if *key == SNAPSHOTS {
+         restore_forwards(json, text, missing.forwarded)?;
+      } else if !json.set(key, text) {
+         return Err(format!("{key} would not go back on"));
+      }
+   }
+   Ok(())
+}
+
+/// Gives Phoenix the messages it holds without their media again with the
+/// media kept here. Discord sent every message on screen in this run, so only
+/// the media [`MAX_SAVED`] left no room for stay off until Discord restarts.
+async fn give_back() -> Result<(), String> {
+   let ids = SAVED.with_borrow(|saved| saved.order.iter().copied().collect::<Vec<_>>());
+   let list = ids
+      .iter()
+      .map(u64::to_string)
+      .collect::<Vec<_>>()
+      .join(",");
+   let query = "SELECT CAST(v AS TEXT) FROM messages WHERE CAST(substr(k, 22) AS INTEGER) IN \
+                (SELECT value FROM json_each(?))";
+   let mut cached = sql(query.to_owned(), vec![format!("[{list}]")])
+      .await?
+      .rows
+      .iter()
+      .filter_map(|row| {
+         let stores::Cell::Text(text) = row.first()? else {
+            return None;
+         };
+         let json = Value::parse(text)?;
+         Some((json.get("id")?.unsigned()?, json))
+      })
+      .collect::<HashMap<_, _>>();
+   let whole = ids
+      .into_iter()
+      .rev()
+      .filter_map(|id| {
+         let json = drawn(id).or_else(|| cached.remove(&id))?;
+         let missing = missing(id, &json);
+         let wanted = keys(missing.here, missing.forwarded);
+         let mut media = SAVED.with_borrow(|saved| saved.get(id));
+         media.retain(|(key, _)| wanted.contains(key));
+         put_back(&json, &media, missing).ok()?;
+         (!media.is_empty()).then(|| (id, json.to_text()))
+      })
+      .collect::<Vec<_>>();
+   for group in whole.chunks(APPLY_GROUP) {
+      let answers = give(group.iter().map(|(_, text)| text.clone()).collect()).await;
+      for ((id, _), _) in group.iter().zip(answers).filter(|(_, answer)| answer.is_ok()) {
+         RECORDS.with_borrow_mut(|records| {
+            records.update(*id, |record| {
+               record.taken = 0;
+               record.forwarded = 0;
+            })
+         });
+      }
+   }
+   RECORDS.with_borrow(Records::save);
+   Ok(())
 }
 
 /// A snapshot also contains text and any kinds left visible. Keep those
@@ -1372,7 +1430,7 @@ struct HideMedia;
    // from, as Discord sent it.
    grants: [gateway, rewrite, discord_write, http],
    description: "Hides attachments, link previews and stickers until you show them",
-   version: "1.0.6",
+   version: "1.0.7",
    min_sunbird: "2026.12.22.1140",
    author: "DarkPhilosophy",
 )]
@@ -1425,6 +1483,20 @@ impl Plugin for HideMedia {
          CLEANSES.set(CLEANSES.get() + 1);
          TOUCHED.with_borrow_mut(HashSet::clear);
          cleanse(false).await;
+      }
+   }
+
+   async fn stopping() {
+      // Nothing is hidden from here on.
+      HOOKS.take();
+      RESPONSES.take();
+      DECORATOR.take();
+      CLEANSES.set(CLEANSES.get() + 1);
+      if let Err(err) = give_back().await {
+         write(
+            Level::Warn,
+            &format!("hide-media: giving the media back: {err}"),
+         );
       }
    }
 

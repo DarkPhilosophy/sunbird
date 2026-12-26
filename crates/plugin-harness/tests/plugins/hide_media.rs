@@ -754,6 +754,32 @@ scenario!(
    }
 );
 
+scenario!(turning_off_gives_the_media_back, |app| {
+   app.receive(Event::MessageCreate, &post())
+      .expect("Discord takes the message");
+   // Edited since, in Discord's cache and never drawn, as in another channel.
+   app.cache_message(&Message::new(900).in_channel(500).saying("look again"));
+   assert!(app.edited().is_none());
+
+   app.turn(false);
+
+   let shown = app.edited().expect("the media comes back");
+   assert_eq!(shown.content(), "look again");
+   assert_eq!(shown.files(), ["photo.png"]);
+   assert_eq!(shown.titles(), [""]);
+   assert!(app.requests().is_empty());
+   let next = app
+      .receive(Event::MessageCreate, &post())
+      .expect("Discord takes the message");
+   assert_eq!(next.files(), ["photo.png"]);
+
+   // The cache holds what the plugin gave back.
+   app.cache_message(&post());
+   app.turn(true);
+   let hidden = app.edited().expect("the media goes away again");
+   assert!(hidden.files().is_empty());
+});
+
 scenario!(turning_off_cancels_a_hide_before_delivery, |app| {
    app.setting("hideAutomatically").switch(false);
    let hide = app.action_labeled("Hide media");
