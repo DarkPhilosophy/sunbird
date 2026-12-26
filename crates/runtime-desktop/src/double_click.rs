@@ -249,9 +249,15 @@ unsafe fn decoration_press(
    let _ = std::panic::catch_unwind(|| {
       if phase == modal::PHASE_BUBBLE && modal::hovered(hitbox, window) {
          let data = data as u64;
-         PRESSED_DECORATION.set(Some(DecorationHit {
-            decorator: data & u64::from(u32::MAX),
-            piece:     (data >> 32) as u32,
+         // The link under a message shown only here rides as that message's id,
+         // which takes more bits than a decorator's.
+         PRESSED_DECORATION.set(Some(if phoenix_runtime::local::action(data).is_some() {
+            phoenix_runtime::local::action_hit(data)
+         } else {
+            DecorationHit {
+               decorator: data & u64::from(u32::MAX),
+               piece:     (data >> 32) as u32,
+            }
          }));
       }
    });
