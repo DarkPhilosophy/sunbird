@@ -672,6 +672,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
       #[cfg(arm64_desktop)]
       feature("headers", || headers::arm64::install(&image, &ix));
    }
+   #[cfg(all(x86_desktop, windows))]
+   feature("active_account_badge", || unread_badge::active::install(&image, &ix));
    feature("unread_badge", || unread_badge::install(&image, &ix));
    feature("counts", || counts::install(&image, &ix));
    feature("server_tooltip", || server_tooltip::install(&image, &ix));
@@ -800,6 +802,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    // The indexes are tens of MB and nothing reads them after startup.
    drop(ix);
    *PREPARED.lock().unwrap_or_else(PoisonError::into_inner) = Some((image, registry?));
+   #[cfg(all(x86_desktop, windows))]
+   unread_badge::active::prepare(home);
    Ok(())
 }
 
@@ -835,7 +839,10 @@ pub fn start(home: PathBuf, bundled: Vec<Plugin>) -> Result<Started, Error> {
       .unwrap_or_else(PoisonError::into_inner)
       .take();
    if let Some((image, registry)) = prepared {
-      return phoenix_runtime::start_hooked(&Desktop, image, registry, home, bundled);
+      let started = phoenix_runtime::start_hooked(&Desktop, image, registry, home, bundled);
+      #[cfg(all(x86_desktop, windows))]
+      unread_badge::active::started();
+      return started;
    }
    let started = (|| {
       let image = phoenix_runtime::target()?;
@@ -1085,6 +1092,11 @@ impl Platform for Desktop {
       stream_source::cursor_screen()
    }
 
+   #[cfg(all(x86_desktop, windows))]
+   fn account_switched(&self) {
+      unread_badge::active::sync_front();
+   }
+
    fn front_account(&self) -> FrontAccount {
       // Discord's own record of the account switched to last, a file it
       // writes on every switch. Asking a client instead runs Discord's
@@ -1093,9 +1105,14 @@ impl Platform for Desktop {
       let Some(state) = phoenix_runtime::state() else {
          return FrontAccount::NotReady;
       };
-      phoenix_runtime::store::front_account(&state.files_dir())
+      let front = phoenix_runtime::store::front_account(&state.files_dir())
          .and_then(|id| id.parse().ok())
-         .map_or(FrontAccount::Untracked, FrontAccount::User)
+         .map_or(FrontAccount::Untracked, FrontAccount::User);
+      #[cfg(all(x86_desktop, windows))]
+      if let FrontAccount::User(user) = front {
+         unread_badge::active::front_ready(user);
+      }
+      front
    }
 
    fn only_account(&self, user: u64) -> bool {
@@ -1497,6 +1514,7 @@ impl Platform for Desktop {
          Tweak::RoleColors(place) => Hold::RoleColors(place),
          Tweak::CtrlEnterSend => Hold::CtrlEnterSend,
          Tweak::GifPaste => Hold::GifPaste,
+         Tweak::ActiveAccountBadge => Hold::ActiveAccountBadge,
          Tweak::ExpandedMessageToolbar => Hold::ExpandedMessageToolbar,
          Tweak::PlainFolderIcons => Hold::PlainFolders,
          Tweak::Folders(act) => Hold::Folders(act),

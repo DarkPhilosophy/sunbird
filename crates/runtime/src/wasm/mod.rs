@@ -1439,7 +1439,7 @@ impl Plugin {
 #[derive(Default)]
 pub struct Choices {
    /// `None` when the user never toggled it, so its default applies.
-   pub(super) enabled: Option<bool>,
+   pub enabled: Option<bool>,
    chosen:             BTreeMap<String, Chosen>,
 }
 

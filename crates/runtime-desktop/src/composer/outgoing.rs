@@ -18,7 +18,7 @@ const WORDS: usize = 32;
 /// `pane` draws. Files waiting with it don't change its text. Run on GPUI's
 /// thread, where Discord submits too.
 pub(super) fn of(pane: usize, channel: u64, text: &str) -> Outgoing {
-   let Some(client) = crate::clients::drawing(pane) else {
+   let Some(client) = crate::clients::pane_client(pane) else {
       return Outgoing::Unknown;
    };
    // The answers own strings only Discord's allocator can free.

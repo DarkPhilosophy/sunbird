@@ -3096,6 +3096,19 @@ impl Action<'_> {
       self.app.settle();
    }
 
+   /// Right-clicks a toolbar button that registered a secondary action.
+   ///
+   /// # Panics
+   ///
+   /// When there is no secondary action or the plugin does not settle.
+   pub fn right_click(&self, message: &Message) {
+      RECORDER
+         .action_children(self.id)
+         .first()
+         .expect("a secondary action");
+      self.press_row(0, message);
+   }
+
    /// Presses row `row` of the row's submenu, counted from 0.
    ///
    /// # Panics
