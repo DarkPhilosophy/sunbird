@@ -187,6 +187,8 @@ thread_local! {
    static FULL_TOLD: Cell<bool> = const { Cell::new(false) };
    /// A settings change supersedes work started under the old settings.
    static CLEANSES: Cell<u64> = const { Cell::new(0) };
+   /// Set once the plugin is being turned off, after which nothing is hidden.
+   static STOPPED: Cell<bool> = const { Cell::new(false) };
    /// How many [`cleanse`]s run, so messages Discord sends meanwhile are noted.
    static CLEANSING: Cell<u32> = const { Cell::new(0) };
    /// Live deliveries and successful Hides supersede even a cache lookup
@@ -988,7 +990,7 @@ async fn cleanse(after_flush: bool) {
 async fn stage_all(options: &Options, hidden: Kinds) -> Result<(), String> {
    let generation = CLEANSES.get();
    let user = current_user();
-   let superseded = || CLEANSES.get() != generation || current_user() != user;
+   let superseded = || STOPPED.get() || CLEANSES.get() != generation || current_user() != user;
    let keys = cached(hidden).await?;
    for chunk in keys.chunks(CLEANSE_BATCH) {
       if superseded() {
@@ -1040,7 +1042,7 @@ async fn stage_all(options: &Options, hidden: Kinds) -> Result<(), String> {
 
 /// Only remember a Hide once Phoenix has accepted it.
 async fn hide_all(mut batch: Vec<Staged>, manual: bool) {
-   if batch.is_empty() {
+   if batch.is_empty() || STOPPED.get() {
       return;
    }
    let mut answers = give(
@@ -1072,7 +1074,9 @@ async fn hide_all(mut batch: Vec<Staged>, manual: bool) {
          invalidate(Some(id));
       }
    }
-   if let Some((id, why)) = last {
+   if let Some((id, why)) = last
+      && !STOPPED.get()
+   {
       let what = if manual {
          id.to_string()
       } else {
@@ -1234,16 +1238,60 @@ fn put_back(json: &Value, media: &Media, missing: Missing) -> Result<(), String>
 /// Gives Phoenix the messages it holds without their media again with the
 /// media kept here. Discord sent every message on screen in this run, so only
 /// the media [`MAX_SAVED`] left no room for stay off until Discord restarts.
-async fn give_back() -> Result<(), String> {
-   let ids = SAVED.with_borrow(|saved| saved.order.iter().copied().collect::<Vec<_>>());
-   let list = ids
-      .iter()
-      .map(u64::to_string)
-      .collect::<Vec<_>>()
-      .join(",");
+async fn give_back() {
+   let mut ids = SAVED.with_borrow(|saved| saved.order.iter().rev().copied().collect::<Vec<_>>());
+   // One that just came in may reach the cache a little later.
+   for late in [false, true] {
+      if ids.is_empty() {
+         break;
+      }
+      if late {
+         sleep(CACHE_FLUSH_MS).await;
+      }
+      let mut cached = cached_by_id(&ids).await.unwrap_or_else(|err| {
+         write(
+            Level::Warn,
+            &format!("hide-media: reading the messages to give back: {err}"),
+         );
+         HashMap::new()
+      });
+      let mut whole = Vec::new();
+      ids.retain(|&id| {
+         let Some(json) = drawn(id).or_else(|| cached.remove(&id)) else {
+            return true;
+         };
+         let gone = missing(id, &json);
+         let wanted = keys(gone.here, gone.forwarded);
+         let mut media = SAVED.with_borrow(|saved| saved.get(id));
+         media.retain(|(key, _)| wanted.contains(key));
+         if !media.is_empty() && put_back(&json, &media, gone).is_ok() {
+            whole.push((id, json.to_text(), missing(id, &json)));
+         }
+         false
+      });
+      for group in whole.chunks(APPLY_GROUP) {
+         let answers = give(group.iter().map(|(_, text, _)| text.clone()).collect()).await;
+         RECORDS.with_borrow_mut(|records| {
+            for ((id, _, left), answer) in group.iter().zip(answers) {
+               if answer.is_ok() {
+                  records.update(*id, |record| {
+                     record.taken = left.here;
+                     record.forwarded = left.forwarded;
+                  });
+               }
+            }
+            records.save();
+         });
+      }
+   }
+}
+
+/// Phoenix's cached copies of the messages `ids`.
+async fn cached_by_id(ids: &[u64]) -> Result<HashMap<u64, Value>, String> {
+   let list = ids.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
    let query = "SELECT CAST(v AS TEXT) FROM messages WHERE CAST(substr(k, 22) AS INTEGER) IN \
                 (SELECT value FROM json_each(?))";
-   let mut cached = sql(query.to_owned(), vec![format!("[{list}]")])
+   Ok(sql(query.to_owned(), vec![format!("[{list}]")])
       .await?
       .rows
       .iter()
@@ -1254,33 +1302,7 @@ async fn give_back() -> Result<(), String> {
          let json = Value::parse(text)?;
          Some((json.get("id")?.unsigned()?, json))
       })
-      .collect::<HashMap<_, _>>();
-   let whole = ids
-      .into_iter()
-      .rev()
-      .filter_map(|id| {
-         let json = drawn(id).or_else(|| cached.remove(&id))?;
-         let missing = missing(id, &json);
-         let wanted = keys(missing.here, missing.forwarded);
-         let mut media = SAVED.with_borrow(|saved| saved.get(id));
-         media.retain(|(key, _)| wanted.contains(key));
-         put_back(&json, &media, missing).ok()?;
-         (!media.is_empty()).then(|| (id, json.to_text()))
-      })
-      .collect::<Vec<_>>();
-   for group in whole.chunks(APPLY_GROUP) {
-      let answers = give(group.iter().map(|(_, text)| text.clone()).collect()).await;
-      for ((id, _), _) in group.iter().zip(answers).filter(|(_, answer)| answer.is_ok()) {
-         RECORDS.with_borrow_mut(|records| {
-            records.update(*id, |record| {
-               record.taken = 0;
-               record.forwarded = 0;
-            })
-         });
-      }
-   }
-   RECORDS.with_borrow(Records::save);
-   Ok(())
+      .collect())
 }
 
 /// A snapshot also contains text and any kinds left visible. Keep those
@@ -1488,16 +1510,15 @@ impl Plugin for HideMedia {
 
    async fn stopping() {
       // Nothing is hidden from here on.
+      STOPPED.set(true);
       HOOKS.take();
       RESPONSES.take();
       DECORATOR.take();
-      CLEANSES.set(CLEANSES.get() + 1);
-      if let Err(err) = give_back().await {
-         write(
-            Level::Warn,
-            &format!("hide-media: giving the media back: {err}"),
-         );
+      // A Hide Phoenix is running right now is given back too.
+      while BUSY.with_borrow(|busy| !busy.is_empty()) {
+         sleep(10).await;
       }
+      give_back().await;
    }
 
    fn rewrite(_tag: u32, payload: &Payload) -> Verdict {

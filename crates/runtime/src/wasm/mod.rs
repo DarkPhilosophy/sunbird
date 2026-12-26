@@ -886,7 +886,7 @@ impl Host {
             stored:      imports::stored(&storage),
             storage,
             io:          Mutex::default(),
-            applying:    Mutex::default(),
+            applying: Mutex::default(),
          }),
          source,
          crc,
@@ -1268,7 +1268,10 @@ impl Host {
       let name = &session.shared.name;
       {
          let mut leaving = lock(&self.leaving);
-         if !leaving.get(name).is_some_and(|now| Arc::ptr_eq(now, session)) {
+         if !leaving
+            .get(name)
+            .is_some_and(|now| Arc::ptr_eq(now, session))
+         {
             return;
          }
          leaving.remove(name);
