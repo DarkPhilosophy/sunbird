@@ -69,15 +69,12 @@ pub fn set_css(owner: Owner, css: &str, launching: bool) -> bool {
    let mut theme = THEME.lock().unwrap_or_else(PoisonError::into_inner);
    if !launching {
       mana_theme::forget_saved();
-   } else if FOLLOWED.load(Ordering::Acquire)
-      && themes_shown()
-      && mana_theme::active_file().is_some()
-   {
+   } else if FOLLOWED.load(Ordering::Acquire) && themes_shown() && mana_theme::shows_file() {
       return true;
    }
    *theme = Some(Theme { owner, file: None });
    let themed = gpui_theme::set_css(css);
-   // Held until it shows, or the saved theme `follow` brings back could show first.
+   // Held until it shows, or the saved theme could come back in between.
    drop(theme);
    themed
 }
@@ -119,10 +116,13 @@ pub fn release(owner: &Owner) {
    let theme = THEME
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
-      .as_ref()
-      .is_some_and(|theme| &theme.owner == owner);
-   if theme {
-      clear_theme();
+      .take_if(|theme| &theme.owner == owner);
+   if let Some(theme) = theme {
+      // CSS was never the saved theme, which it only covered.
+      if theme.file.is_some() {
+         mana_theme::forget_saved();
+      }
+      restore_saved();
    }
    let fonts = FONTS.lock().unwrap_or_else(PoisonError::into_inner).as_ref() == Some(owner);
    if fonts {
@@ -168,25 +168,27 @@ fn follow(themed: bool) {
    let restore = {
       let mut theme = THEME.lock().unwrap_or_else(PoisonError::into_inner);
       let changed = mana_theme::show_saved(themed);
-      // CSS a plugin set while the others still loaded.
-      let early = !FOLLOWED.swap(true, Ordering::AcqRel)
+      // CSS a plugin set while the others still loaded. Only the thread that
+      // starts Sunbird gets here, which can wait on the theme's file.
+      if !FOLLOWED.swap(true, Ordering::AcqRel)
          && themed
          && theme.as_ref().is_some_and(|theme| theme.file.is_none())
-         && mana_theme::active_file().is_some();
-      if !changed && !early {
+         && mana_theme::cover_css()
+      {
+         *theme = None;
+      }
+      if !changed {
          return;
       }
-      if changed {
-         log::info!(
-            "themes: {}",
-            if themed {
-               "a theme plugin is on"
-            } else {
-               "no theme plugin is on"
-            }
-         );
-      }
-      let restore = early || saved_showing(theme.as_ref().map(|theme| &theme.owner));
+      log::info!(
+         "themes: {}",
+         if themed {
+            "a theme plugin is on"
+         } else {
+            "no theme plugin is on"
+         }
+      );
+      let restore = saved_showing(theme.as_ref().map(|theme| &theme.owner));
       // The tab's theme is the saved one, which `active_file` reads instead.
       if restore {
          *theme = None;
@@ -194,27 +196,44 @@ fn follow(themed: bool) {
       restore
    };
    if restore {
-      // Hiding reads no file but showing does, which the caller's thread
-      // (often Discord's UI thread) shouldn't wait on.
-      if themed {
-         std::thread::spawn(mana_theme::restore_persisted);
-      } else {
-         mana_theme::restore_persisted();
-      }
+      restore_saved();
    }
    crate::settings::refresh();
 }
 
+/// Shows the saved theme, or Discord's own look without one.
+fn restore_saved() {
+   if !themes_shown() || mana_theme::active_file().is_none() {
+      mana_theme::restore_persisted();
+      return;
+   }
+   // Reads the theme's file, which the caller's thread (often Discord's UI
+   // thread) shouldn't wait on.
+   std::thread::spawn(|| {
+      let theme = THEME.lock().unwrap_or_else(PoisonError::into_inner);
+      // A look set since then stays, and one set now waits for this to show.
+      if theme.is_none() {
+         mana_theme::restore_persisted();
+      }
+      drop(theme);
+   });
+}
+
 #[cfg(test)]
 mod tests {
-   use std::sync::PoisonError;
+   use std::sync::{
+      PoisonError,
+      atomic::Ordering,
+   };
 
    use super::{
+      FOLLOWED,
       Owner,
       THEME,
       active_file,
       any_theme_plugin,
       follow,
+      release,
       saved_showing,
       set_css,
    };
@@ -253,45 +272,85 @@ mod tests {
       assert!(!saved_showing(Some(&Owner::Js("theme".to_owned()))));
    }
 
-   #[test]
-   fn a_look_set_while_discord_starts_leaves_the_saved_theme() {
-      const TOKEN: &str = "background-base-low";
+   const TOKEN: &str = "background-base-low";
+
+   /// Runs `test` as Discord starts with `saved.theme.css` turned on, holding
+   /// `css`, or gone without any.
+   fn launch(css: Option<&str>, test: impl FnOnce()) {
       let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-      reset_for_test();
+      let reset = || {
+         *THEME.lock().unwrap_or_else(PoisonError::into_inner) = None;
+         FOLLOWED.store(false, Ordering::Release);
+         reset_for_test();
+      };
+      reset();
       let home = std::env::temp_dir().join(format!("sunbird-launch-test-{}", std::process::id()));
       let _ = std::fs::remove_dir_all(&home);
       std::fs::create_dir_all(home.join("themes")).unwrap();
-      std::fs::write(home.join("themes/saved.theme.css"), ":root { --background-base-low: #010203; }")
-         .unwrap();
+      if let Some(css) = css {
+         std::fs::write(home.join("themes/saved.theme.css"), css).unwrap();
+      }
       std::fs::write(home.join("themes.json"), r#"{"active":"saved.theme.css"}"#).unwrap();
       mana_theme::load_persisted(&home);
-      let saved = shown(TOKEN);
-      assert!(saved.is_some());
-      let tint = |launching| {
-         set_css(Owner::Wasm(1), ":root { --background-base-low: #040506; }", launching)
-      };
-
-      // Before the last plugin is loaded, then after.
-      assert!(tint(true));
-      follow(true);
-      for _ in 0..500 {
-         if shown(TOKEN) == saved {
-            break;
-         }
-         std::thread::sleep(std::time::Duration::from_millis(10));
-      }
-      assert_eq!(shown(TOKEN), saved);
-      assert!(tint(true));
-      assert_eq!(shown(TOKEN), saved);
-      assert_eq!(active_file().as_deref(), Some("saved.theme.css"));
-
-      // A color the user picks later replaces the theme.
-      assert!(tint(false));
-      assert_ne!(shown(TOKEN), saved);
-      assert_eq!(mana_theme::active_file(), None);
-
-      *THEME.lock().unwrap_or_else(PoisonError::into_inner) = None;
-      reset_for_test();
+      test();
+      reset();
       let _ = std::fs::remove_dir_all(&home);
+   }
+
+   fn tint(plugin: u64, launching: bool) {
+      let css = format!(":root {{ --{TOKEN}: #0405{plugin:02}; }}");
+      assert!(set_css(Owner::Wasm(plugin), &css, launching));
+   }
+
+   #[test]
+   fn a_look_set_while_discord_starts_leaves_the_saved_theme() {
+      launch(Some(":root { --background-base-low: #010203; }"), || {
+         let saved = shown(TOKEN);
+         assert!(saved.is_some());
+
+         // Before the last plugin is loaded, then after.
+         tint(1, true);
+         assert_ne!(shown(TOKEN), saved);
+         follow(true);
+         assert_eq!(shown(TOKEN), saved);
+         tint(2, true);
+         assert_eq!(shown(TOKEN), saved);
+         assert_eq!(active_file().as_deref(), Some("saved.theme.css"));
+
+         // A color the user picks later replaces the theme.
+         tint(1, false);
+         assert_ne!(shown(TOKEN), saved);
+         assert_eq!(mana_theme::active_file(), None);
+      });
+   }
+
+   #[test]
+   fn a_plugin_turned_off_leaves_the_saved_theme_it_covered() {
+      launch(Some(":root { --background-base-low: #010203; }"), || {
+         tint(1, true);
+         // No theme plugin is on, so the saved theme stays off.
+         follow(false);
+         assert!(shown(TOKEN).is_some());
+         release(&Owner::Wasm(1));
+         assert_eq!(shown(TOKEN), None);
+         assert_eq!(
+            mana_theme::active_file().as_deref(),
+            Some("saved.theme.css")
+         );
+      });
+   }
+
+   #[test]
+   fn a_look_stays_when_the_saved_theme_is_gone() {
+      launch(None, || {
+         tint(1, true);
+         let first = shown(TOKEN);
+         assert!(first.is_some());
+         follow(true);
+         assert_eq!(shown(TOKEN), first);
+         tint(2, true);
+         assert!(shown(TOKEN).is_some());
+         assert_ne!(shown(TOKEN), first);
+      });
    }
 }
