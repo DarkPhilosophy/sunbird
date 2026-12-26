@@ -269,6 +269,8 @@ pub unsafe fn observe_app(app: *mut c_void) {
       #[cfg(not(target_os = "linux"))]
       if let Some(wake) = transport::Wake::new() {
          let _ = WAKE.set(wake);
+         #[cfg(all(x86_desktop, windows))]
+         crate::unread_badge::active::sync_front();
       }
    }
 }
