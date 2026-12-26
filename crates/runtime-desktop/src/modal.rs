@@ -4271,8 +4271,8 @@ fn plain_text_div(text: &str, argb: Option<u32>, font_px: f32) -> Option<RawDiv>
 fn plain_div(mut any: RawAnyElement, argb: Option<u32>, font_px: f32) -> Option<RawDiv> {
    let mut d = gpui::raw_div()?;
    gpui::style_div(&mut d, |s| {
-      s.length(s.at.font_size, gpui_px(font_px));
-      s.length(s.at.line_height, gpui_px(font_px + 5.0));
+      s.length(s.at.font_size, gpui::zoomed(font_px));
+      s.length(s.at.line_height, gpui::zoomed(font_px + 5.0));
       if let Some(argb) = argb {
          s.hsla(s.at.text_color, argb_to_hsla(argb));
       }

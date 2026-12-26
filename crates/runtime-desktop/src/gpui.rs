@@ -1824,7 +1824,7 @@ impl Builder {
       });
       let path = crate::icons::path(&phoenix_runtime::IconSpec::Mana(mana.to_owned()));
       if let (Some(svgs), Some(path)) = (SVG.get(), path) {
-         let mut icon = svg_icon(self, svgs, path, gpui_px(20.0), color);
+         let mut icon = svg_icon(self, svgs, path, (self.size)(20.0), color);
          self.push_any(&mut cell, &mut icon);
       } else {
          cell = self.push_div(cell, self.text_line(label, color, 13.0)?);
@@ -1849,7 +1849,7 @@ impl Builder {
          s.lengths(&s.at.corner_radii, gpui_px(4.0));
       });
       if let (Some(svgs), Some(path)) = (SVG.get(), crate::icons::register(svg)) {
-         let mut icon = svg_icon(self, svgs, path, gpui_px(18.0), color);
+         let mut icon = svg_icon(self, svgs, path, (self.size)(18.0), color);
          self.push_any(&mut button, &mut icon);
       } else {
          button = self.push_div(button, self.text_line(fallback, color, 16.0)?);
@@ -3281,7 +3281,7 @@ pub fn render_sunbird_page(
    let Some(sym) = SYMBOLS.get() else {
       return false;
    };
-   let b = Builder::new(sym);
+   let b = Builder::new(sym).zoomed();
 
    ACTIONS
       .lock()
