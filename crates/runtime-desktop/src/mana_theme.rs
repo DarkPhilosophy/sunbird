@@ -57,7 +57,7 @@ use phoenix_themes::{
    read_contained_theme,
    save_config,
    spec::LOWEST_BACKGROUND,
-   valid_theme_file,
+   theme_path,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -673,15 +673,7 @@ struct FileStamp {
 /// (rejecting traversal and symlinks escaping `themes_dir`) without reading
 /// file contents.
 fn file_stamp(themes_dir: &Path, file: &str) -> Option<FileStamp> {
-   if !valid_theme_file(file) {
-      return None;
-   }
-   let canonical_dir = fs::canonicalize(themes_dir).ok()?;
-   let canonical_file = fs::canonicalize(themes_dir.join(file)).ok()?;
-   if !canonical_file.starts_with(&canonical_dir) || !canonical_file.is_file() {
-      return None;
-   }
-   let meta = fs::metadata(&canonical_file).ok()?;
+   let meta = fs::metadata(theme_path(themes_dir, file)?).ok()?;
    Some(FileStamp {
       modified: meta.modified().ok()?,
       len:      meta.len(),
@@ -2286,6 +2278,26 @@ pub(crate) mod tests {
       assert!(reload_active().is_err());
       assert_eq!((radius_scale(), shown("background-base-low")), (Some(1.2), color));
 
+      reset_for_test();
+      let _ = std::fs::remove_dir_all(&tmp);
+   }
+
+   #[test]
+   fn a_folder_theme_reloads_when_its_entry_changes() {
+      let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+      reset_for_test();
+      let tmp = std::env::temp_dir().join(format!("sunbird-folder-test-{}", std::process::id()));
+      let folder = tmp.join("themes/Dawn");
+      std::fs::create_dir_all(&folder).expect("theme folder");
+      let path = folder.join("theme.css");
+      std::fs::write(&path, ":root { --radius-scale: 1.1; }").expect("first theme");
+      load_persisted(&tmp);
+      apply_file("Dawn/theme.css").expect("apply folder theme");
+      assert_eq!(radius_scale(), Some(1.1));
+      std::fs::write(&path, ":root { --radius-scale: 1.75; }").expect("edit");
+      showing().poll();
+      showing().poll();
+      assert_eq!(radius_scale(), Some(1.75));
       reset_for_test();
       let _ = std::fs::remove_dir_all(&tmp);
    }
