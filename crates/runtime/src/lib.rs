@@ -1258,7 +1258,7 @@ fn save_source_locked(
    }
    plugins_changed();
    if let Some(host) = wasm_owner(name) {
-      host.unload(name);
+      host.replace(name);
       let component = dir.join(format!("{name}.wasm"));
       match std::fs::remove_file(&component) {
          Err(err) if err.kind() != std::io::ErrorKind::NotFound => {

@@ -148,24 +148,24 @@ impl Session {
    }
 
    /// Lets a plugin with a `stopping-handler` put things back, then closes.
+   /// What it queued before and Discord did not take yet is dropped.
    pub(crate) fn finish(self: &Arc<Self>) {
+      let Some(host) = host() else {
+         return self.close();
+      };
       let told = lock(&self.live)
          .as_ref()
          .is_some_and(|live| live.instance.stopping.is_some());
       let Some(exec) = exec().filter(|_| told) else {
-         return self.close();
+         return host.left(self);
       };
       lock(&self.jobs).clear();
+      for entry in lock(&self.shared.applying).drain(..) {
+         crate::gateway::give_up(entry);
+      }
       // On the executor between steps, since a step holds the store this drops.
       let close = move |session: Arc<Self>, wait| {
-         exec.after(
-            wait,
-            Box::new(move || {
-               if lock(&session.live).is_some() {
-                  session.close();
-               }
-            }),
-         );
+         exec.after(wait, Box::new(move || host.left(&session)));
       };
       close(Arc::clone(self), STOPPING);
       let session = Arc::clone(self);

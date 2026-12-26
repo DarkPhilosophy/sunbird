@@ -237,6 +237,8 @@ pub struct Shared {
    io:          Mutex<Io>,
    stored:      Arc<Mutex<imports::Stored>>,
    database:    Mutex<Option<rusqlite::Connection>>,
+   /// The payloads `rewrite.apply` still waits on.
+   applying:    Mutex<Vec<u64>>,
 }
 
 impl Shared {
@@ -417,9 +419,6 @@ pub(crate) struct Plugin {
    sha256: String,
    header: Header,
    state:  Mutex<Lifecycle>,
-   /// The session whose last call may still run after the plugin was turned
-   /// off.
-   leaving: Mutex<Weak<Session>>,
 }
 
 pub(super) struct Checked {
@@ -452,6 +451,9 @@ pub struct Host {
    plugins: Mutex<BTreeMap<String, Arc<Plugin>>>,
    /// The components the patcher bundled, which a Discord update carries over.
    bundled: Mutex<BTreeMap<String, Source>>,
+   /// The sessions of plugins turned off or removed whose last call still
+   /// runs, by plugin.
+   leaving: Mutex<BTreeMap<String, Arc<Session>>>,
    clock:   Clock,
    cache:   PathBuf,
 }
@@ -554,10 +556,15 @@ pub fn start(home: &Path) -> Result<&'static Host, WasmError> {
          linker,
          plugins: Mutex::new(BTreeMap::new()),
          bundled: Mutex::new(BTreeMap::new()),
+         leaving: Mutex::new(BTreeMap::new()),
          clock,
          cache,
       }
    }))
+}
+
+fn forget_secrets(name: &str) {
+   crate::console::redact(crate::console::Owner::Wasm(name.to_owned()), []);
 }
 
 fn hash(value: &impl std::hash::Hash) -> u64 {
@@ -879,14 +886,15 @@ impl Host {
             stored:      imports::stored(&storage),
             storage,
             io:          Mutex::default(),
+            applying:    Mutex::default(),
          }),
          source,
          crc,
          sha256,
          header,
          state: Mutex::new(state),
-         leaving: Mutex::new(Weak::new()),
       });
+      self.cut_short(name);
       let previous = lock(&self.plugins).insert(name.to_owned(), Arc::clone(&plugin));
       if let Some(previous) = previous {
          previous.stop(Lifecycle::Off);
@@ -1087,7 +1095,7 @@ impl Host {
          return Err(crate::ToggleError::Unsupported);
       }
       if !enabled {
-         plugin.leave();
+         self.leave(&plugin);
          return Ok(());
       }
       let token = token();
@@ -1098,10 +1106,7 @@ impl Host {
          }
          *state = Lifecycle::Starting { token, traps: 0 };
       }
-      let leaving = lock(&plugin.leaving).upgrade();
-      if let Some(leaving) = leaving {
-         leaving.close();
-      }
+      self.cut_short(name);
       self.restart(&plugin, token);
       Ok(())
    }
@@ -1210,11 +1215,67 @@ impl Host {
       (enabled, disabled)
    }
 
+   /// Removes a plugin after its last call.
    pub fn unload(&self, name: &str) {
       let plugin = lock(&self.plugins).remove(name);
       if let Some(plugin) = plugin {
-         plugin.leave();
-         crate::console::redact(crate::console::Owner::Wasm(name.to_owned()), []);
+         self.leave(&plugin);
+         if !lock(&self.leaving).contains_key(name) {
+            forget_secrets(name);
+         }
+      }
+   }
+
+   /// Removes a plugin at once, for the JS plugin that took its place.
+   pub fn replace(&self, name: &str) {
+      let plugin = lock(&self.plugins).remove(name);
+      if let Some(plugin) = plugin {
+         plugin.stop(Lifecycle::Off);
+         self.cut_short(name);
+         forget_secrets(name);
+      }
+   }
+
+   /// Turns `plugin` off as the user asked, after its last call.
+   fn leave(&self, plugin: &Plugin) {
+      let session = {
+         let mut state = lock(&plugin.state);
+         match std::mem::replace(&mut *state, Lifecycle::Off) {
+            Lifecycle::Running { session, .. } => {
+               lock(&self.leaving).insert(plugin.shared.name.clone(), Arc::clone(&session));
+               Some(session)
+            },
+            _ => None,
+         }
+      };
+      if let Some(session) = session {
+         session.finish();
+      }
+      crate::native::unload(&plugin.shared.name);
+   }
+
+   /// Ends the last call of the plugin `name` if it still runs.
+   fn cut_short(&self, name: &str) {
+      let leaving = lock(&self.leaving).remove(name);
+      if let Some(leaving) = leaving {
+         leaving.close();
+      }
+   }
+
+   /// Closes `session` after its last call. A removed plugin's secrets are
+   /// scrubbed from its log lines until then.
+   fn left(&self, session: &Arc<Session>) {
+      let name = &session.shared.name;
+      {
+         let mut leaving = lock(&self.leaving);
+         if !leaving.get(name).is_some_and(|now| Arc::ptr_eq(now, session)) {
+            return;
+         }
+         leaving.remove(name);
+      }
+      session.close();
+      if !self.owns(name) {
+         forget_secrets(name);
       }
    }
 
@@ -1305,16 +1366,6 @@ impl Plugin {
          Lifecycle::Off => false,
          _ => true,
       }
-   }
-
-   /// Turns the plugin off as the user asked, after its last call.
-   fn leave(&self) {
-      let old = std::mem::replace(&mut *lock(&self.state), Lifecycle::Off);
-      if let Lifecycle::Running { session, .. } = old {
-         *lock(&self.leaving) = Arc::downgrade(&session);
-         session.finish();
-      }
-      crate::native::unload(&self.shared.name);
    }
 
    /// Moves to `next`, dropping the running store.
