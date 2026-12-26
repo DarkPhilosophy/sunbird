@@ -88,7 +88,10 @@ impl Place {
                redraw::invalidate_or_fallback(&[Target::Members, Target::Dms, Target::Profiles]);
             } else {
                let _ = redraw::invalidate(&[Target::Dms, Target::Profiles]);
-               crate::accessories::invalidate_discord_windows();
+               // Rows built from nodes are kept until Discord changes them.
+               if !crate::mana_theme::rebuild_rows() {
+                  crate::accessories::invalidate_discord_windows();
+               }
             }
             #[cfg(not(any(x86_desktop, target_os = "macos")))]
             crate::accessories::invalidate_discord_windows();

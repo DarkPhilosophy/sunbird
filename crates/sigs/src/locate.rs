@@ -1811,14 +1811,17 @@ pub const LOCATORS: &[Locator] = &[
       run:      |ix| {
          mana_theme::mana_theme(ix).and_then(|found| {
             Ok(format!(
-               "set_global {}, pool {:#x}, pool_set {}, sync {:#x}, drop {:#x}, size {:#x}, \
-                get_mut {:#x}, colors {:#x}, {:x?}, gradient {:x?}",
+               "set_global {}, pool {:#x}, pool_set {}, raise_version {}, sync {:#x}, \
+                drop {:#x}, size {:#x}, get_mut {:#x}, colors {:#x}, {:x?}, gradient {:x?}",
                hookable(ix, found.set_global)?,
                found.sync_pool,
                match found.pool_set {
                   Some(pool_set) => hookable(ix, pool_set)?,
                   None => "none".to_owned(),
                },
+               found
+                  .raise_version
+                  .map_or_else(|| "none".to_owned(), |raise| format!("{raise:#x}")),
                found.sync_theme,
                found.drop_in_place,
                found.size,
