@@ -6,6 +6,7 @@ use std::{
    path::PathBuf,
    sync::{
       Mutex,
+      MutexGuard,
       PoisonError,
       atomic::{
          AtomicBool,
@@ -113,17 +114,16 @@ pub fn clear_fonts() {
 
 /// Brings back Discord's theme and fonts where `owner` set them last.
 pub fn release(owner: &Owner) {
-   let theme = THEME
-      .lock()
-      .unwrap_or_else(PoisonError::into_inner)
-      .take_if(|theme| &theme.owner == owner);
-   if let Some(theme) = theme {
-      // CSS was never the saved theme, which it only covered.
-      if theme.file.is_some() {
+   let mut theme = THEME.lock().unwrap_or_else(PoisonError::into_inner);
+   if let Some(was) = theme.take_if(|theme| &theme.owner == owner) {
+      // CSS was never the saved theme, which it only covered, and a file
+      // applied just now is not this owner's.
+      if was.file.is_some() && was.file == mana_theme::active_file() {
          mana_theme::forget_saved();
       }
-      restore_saved();
+      restore_saved(&theme);
    }
+   drop(theme);
    let fonts = FONTS.lock().unwrap_or_else(PoisonError::into_inner).as_ref() == Some(owner);
    if fonts {
       clear_fonts();
@@ -165,44 +165,40 @@ pub fn follow_theme_plugins() {
 }
 
 fn follow(themed: bool) {
-   let restore = {
-      let mut theme = THEME.lock().unwrap_or_else(PoisonError::into_inner);
-      let changed = mana_theme::show_saved(themed);
-      // CSS a plugin set while the others still loaded. Only the thread that
-      // starts Sunbird gets here, which can wait on the theme's file.
-      if !FOLLOWED.swap(true, Ordering::AcqRel)
-         && themed
-         && theme.as_ref().is_some_and(|theme| theme.file.is_none())
-         && mana_theme::cover_css()
-      {
-         *theme = None;
-      }
-      if !changed {
-         return;
-      }
-      log::info!(
-         "themes: {}",
-         if themed {
-            "a theme plugin is on"
-         } else {
-            "no theme plugin is on"
-         }
-      );
-      let restore = saved_showing(theme.as_ref().map(|theme| &theme.owner));
-      // The tab's theme is the saved one, which `active_file` reads instead.
-      if restore {
-         *theme = None;
-      }
-      restore
-   };
-   if restore {
-      restore_saved();
+   let mut theme = THEME.lock().unwrap_or_else(PoisonError::into_inner);
+   let changed = mana_theme::show_saved(themed);
+   // CSS a plugin set while the others still loaded. Only the thread that
+   // starts Sunbird gets here, which can wait on the theme's file.
+   if !FOLLOWED.swap(true, Ordering::AcqRel)
+      && themed
+      && theme.as_ref().is_some_and(|theme| theme.file.is_none())
+      && mana_theme::cover_css()
+   {
+      *theme = None;
    }
+   if !changed {
+      return;
+   }
+   log::info!(
+      "themes: {}",
+      if themed {
+         "a theme plugin is on"
+      } else {
+         "no theme plugin is on"
+      }
+   );
+   if saved_showing(theme.as_ref().map(|theme| &theme.owner)) {
+      // The tab's theme is the saved one, which `active_file` reads instead.
+      *theme = None;
+      restore_saved(&theme);
+   }
+   drop(theme);
    crate::settings::refresh();
 }
 
-/// Shows the saved theme, or Discord's own look without one.
-fn restore_saved() {
+/// Shows the saved theme, or Discord's own look without one. Takes the locked
+/// [`THEME`], so no look set meanwhile is covered by it.
+fn restore_saved(_theme: &MutexGuard<'_, Option<Theme>>) {
    if !themes_shown() || mana_theme::active_file().is_none() {
       mana_theme::restore_persisted();
       return;
