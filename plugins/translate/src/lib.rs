@@ -342,6 +342,7 @@ const DIALOG: u32 = 11;
 const PICK_IN: u32 = 12;
 const PICK_OUT: u32 = 13;
 const TICK_AUTO_OUT: u32 = 15;
+const AUTO_TITLE: &str = "Auto Translate";
 const TICK_IN_PLACE: u32 = 16;
 const DONE: u32 = 17;
 const PICK_SCOPE: u32 = 18;
@@ -505,12 +506,36 @@ fn mount_button() {
 }
 
 fn redraw_button() {
-   let look = button_look(&Prefs::load());
+   let prefs = Prefs::load();
    CHAT_BUTTON.with_borrow(|button| {
       if let Some((node, _)) = button.as_ref() {
-         let _ = node.update(&look);
+         let _ = node.update(&button_look(&prefs));
       }
    });
+   AUTO_SWITCH.with_borrow(|slot| {
+      if let Some(node) = slot.as_ref() {
+         let _ = node.update(&switch(AUTO_TITLE, prefs.auto_out));
+      }
+   });
+}
+
+fn switch(label: &str, on: bool) -> Component {
+   Component::Toggle(Toggle {
+      label: label.to_owned(),
+      on,
+   })
+}
+
+/// Has your messages go out as typed once no place is listed, true when they
+/// went out translated: with none they do in every chat, which is not what
+/// taking the last one off asks for.
+fn stop_sending_without_places() -> bool {
+   let stops =
+      Prefs::load().auto_out && chosen(SERVERS).is_empty() && chosen(CHANNELS).is_empty();
+   if stops {
+      keep_switch(AUTO_OUT, false);
+   }
+   stops
 }
 
 fn muted(text: &str) -> Result<Node, UiError> {
@@ -635,6 +660,8 @@ thread_local! {
    static PLACES: RefCell<Option<(Node, Node)>> = const { RefCell::new(None) };
    /// The server the dialog's second dropdown lists the channels of.
    static PICKING: Cell<Option<u64>> = const { Cell::new(None) };
+   /// The open dialog's switch for translating what you send.
+   static AUTO_SWITCH: RefCell<Option<Node>> = const { RefCell::new(None) };
 }
 
 fn button(tag: u32, label: &str, style: ButtonStyle) -> Result<Node, UiError> {
@@ -816,7 +843,7 @@ async fn open_settings() -> Result<(), UiError> {
    for (tag, title, about, on) in [
       (
          TICK_AUTO_OUT,
-         "Auto Translate",
+         AUTO_TITLE,
          "Automatically translate your messages before sending, in every chat, or only in the \
           servers and channels below once you list some. The translate button in the chat bar \
           toggles this too",
@@ -830,14 +857,12 @@ async fn open_settings() -> Result<(), UiError> {
          prefs.in_place,
       ),
    ] {
-      root.insert(
-         &Node::create(tag, &Component::Toggle(Toggle {
-            label: title.to_owned(),
-            on,
-         }))?,
-         None,
-      );
+      let node = Node::create(tag, &switch(title, on))?;
+      root.insert(&node, None);
       root.insert(&muted(about)?, None);
+      if tag == TICK_AUTO_OUT {
+         AUTO_SWITCH.set(Some(node));
+      }
    }
    root.insert(&Node::create(DIALOG, &Component::Divider)?, None);
    let section = Node::create(DIALOG, &Component::Column(column))?;
@@ -878,6 +903,7 @@ async fn open_settings() -> Result<(), UiError> {
    Ok(())
 }
 
+const NO_PLACE_LEFT: &str = "No place is left, so your messages go out as typed";
 const TURNED_OFF: &str = "translating your messages was turned off, sent as typed";
 
 /// Lets your held-back message or edit go out as Discord built it, every
@@ -2418,12 +2444,8 @@ impl Plugin for Translate {
          _ => return,
       };
       pick(key, id, on);
-      // With no place listed your messages go out translated in every chat,
-      // which is not what stopping one asks for.
-      let last = !on && chosen(SERVERS).is_empty() && chosen(CHANNELS).is_empty();
-      if last && Prefs::load().auto_out {
-         keep_switch(AUTO_OUT, false);
-         toast(&format!("{done}. No place is left, so your messages go out as typed"));
+      if stop_sending_without_places() {
+         toast(&format!("{done}. {NO_PLACE_LEFT}"));
          return;
       }
       toast(done);
@@ -2436,6 +2458,10 @@ impl Plugin for Translate {
          // Off is also what the dialog sets for no chat at all.
          OptionsKey::Everywhere if options.everywhere => store_flag(NOWHERE, false),
          OptionsKey::Servers | OptionsKey::Channels => {
+            // Also what the dialog's Remove buttons come to.
+            if stop_sending_without_places() {
+               toast(NO_PLACE_LEFT);
+            }
             store_flag(NOWHERE, false);
             follow_setting(SERVERS);
             follow_setting(CHANNELS);
@@ -2694,6 +2720,7 @@ impl Plugin for Translate {
          (DONE, Event::Press) | (DIALOG, Event::Dismissed) => {
             SETTINGS_DIALOG.with_borrow_mut(|dialog| drop(dialog.take()));
             PLACES.with_borrow_mut(|shown| drop(shown.take()));
+            AUTO_SWITCH.set(None);
          },
          _ => {},
       }

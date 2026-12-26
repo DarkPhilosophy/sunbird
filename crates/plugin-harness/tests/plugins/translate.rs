@@ -364,6 +364,7 @@ fn on_server(app: &App, label: &str, server: Server) {
 
 const TRANSLATE_NEW: &str = "Translate new messages";
 const STOP: &str = "Stop translating new messages";
+const NO_PLACE_LEFT: &str = "No place is left, so your messages go out as typed";
 
 scenario!(translates_new_messages_in_channels_picked_from_their_menu, |app| {
    app.setting("replace").switch(false);
@@ -599,6 +600,24 @@ scenario!(sends_as_typed_once_the_last_place_is_taken_off, |app| {
    );
    let posted = app.post(Draft::new("hello")).expect("the message goes out");
    assert_eq!(posted.content(), "hello");
+});
+
+scenario!(the_last_place_off_the_settings_page_stops_it_too, |app| {
+   google(app, "Salut", "en");
+   let sent = app.setting("translateSent");
+   sent.switch(true);
+   app.setting("servers").text("42");
+   app.setting("channels").text("44");
+
+   app.setting("servers").text("");
+   assert!(sent.is_on(), "a channel is left");
+   app.setting("channels").text("");
+
+   assert!(!sent.is_on());
+   assert_eq!(app.toasts(), [NO_PLACE_LEFT]);
+   let posted = app.post(Draft::new("hello")).expect("the message goes out");
+   assert_eq!(posted.content(), "hello");
+   assert!(!asked_with(app, "query.text=hello"));
 });
 
 scenario!(another_plugin_still_changes_a_translated_message, |app| {
@@ -1492,4 +1511,22 @@ scenario!(the_dialog_adds_and_removes_a_server_and_a_channel, |app| {
    app.page().press(0);
    assert_eq!(app.page().buttons(), ["Done"]);
    assert!(!translated(905, other, channel));
+});
+
+scenario!(the_last_place_removed_in_the_dialog_stops_what_you_send, |app| {
+   google(app, "Salut", "en");
+   let server = app.server();
+   let _ = server.channel().open();
+   app.setting("translateSent").switch(true);
+   app.setting("servers").text(&server.id().to_string());
+   open_dialog(app);
+   app.page().choose("picked");
+
+   app.page().press(0);
+
+   assert!(!app.setting("translateSent").is_on());
+   assert_eq!(app.toasts(), [NO_PLACE_LEFT]);
+   let posted = app.post(Draft::new("hello")).expect("the message goes out");
+   assert_eq!(posted.content(), "hello");
+   assert!(app.page().flip(AUTO_TRANSLATE), "the dialog showed it off");
 });
