@@ -346,6 +346,50 @@ pub fn published_column(ix: &Index<'_>, sidebar: &ChannelSidebar) -> Found<Publi
    found.ok_or_else(|| "no published column adds the rail back".to_owned())
 }
 
+/// Where the server name's menu goes.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct ServerMenu {
+   /// `(f32, f32) place(f32 column, &RootModel, &App)`, the menu's corner,
+   /// centered below a channel list `column` wide that starts at the rail.
+   pub func: usize,
+   /// The call to `rail()` in it.
+   pub rail: usize,
+}
+
+/// Finds [`ServerMenu`] as the function given the published column right
+/// after it is read, which reads the rail before anything else.
+pub fn server_menu(
+   ix: &Index<'_>,
+   sidebar: &ChannelSidebar,
+   column: &PublishedColumn,
+) -> Found<ServerMenu> {
+   let mut found = ix
+      .func(column.func)?
+      .flat_callers()
+      .into_iter()
+      .flat_map(|caller| {
+         flat_calls(&caller)
+            .windows(2)
+            .filter(|calls| calls[0].1 == column.func)
+            .filter_map(|calls| {
+               let func = ix.func(calls[1].1).ok()?;
+               if flat_calls(&func).first()?.1 != sidebar.rail {
+                  return None;
+               }
+               let rail = func.steps().into_iter().find(|step| {
+                  matches!(step.op, Op::Call(_)) && func.callee(step) == Some(sidebar.rail)
+               })?;
+               Some((func.start, rail.at))
+            })
+            .collect::<Vec<_>>()
+      })
+      .collect::<Vec<_>>();
+   found.sort_unstable();
+   found.dedup();
+   let (func, rail) = one("place of the server name's menu", &found)?;
+   Ok(ServerMenu { func, rail })
+}
+
 /// Whether `func` branches on its third argument past the return slot before
 /// calling anything.
 fn tests_flag(ix: &Index<'_>, func: usize) -> bool {

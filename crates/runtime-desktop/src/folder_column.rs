@@ -12,7 +12,8 @@
 //! The sidebar then publishes its width past the column, for the views placed
 //! beside it. The channel list's rows read their own width from that, less the
 //! rail, so the published column gives the column back to them, all but the
-//! calls that add the rail back for the sidebar's edge.
+//! calls that add the rail back for the sidebar's edge. The server name's
+//! menu, placed from the rail, moves by the column too.
 //!
 //! A folder also opens and closes at once while the tweak is held: the
 //! folder drawer's open transition reads as already settled, so neither the
@@ -38,7 +39,10 @@ use std::{
 
 use phoenix_hook::image::Image;
 use phoenix_sigs::locate::{
-   channel::PublishedColumn,
+   channel::{
+      PublishedColumn,
+      ServerMenu,
+   },
    rail::{
       FolderArea,
       Folders,
@@ -88,6 +92,19 @@ struct Captures {
 
 type ClosureFn = unsafe extern "C" fn(*mut u8, usize, *const Captures) -> *mut u8;
 
+/// `Corner place(f32 column, &RootModel, &App)`, where the server name's menu
+/// goes.
+#[cfg(arm64_desktop)]
+type MenuFn = unsafe extern "C" fn(f32, usize, usize) -> Corner;
+
+/// Returned in `s0` and `s1`, as Discord's own pair is.
+#[cfg(arm64_desktop)]
+#[repr(C)]
+struct Corner {
+   x: f32,
+   y: f32,
+}
+
 /// A tile's servers' capacity for a lone server, and for no tile at all.
 const LONE: u64 = u64::MAX;
 const NO_TILE: u64 = u64::MAX - 1;
@@ -113,6 +130,8 @@ static COLUMN: OnceLock<ColumnFn> = OnceLock::new();
 static TRANSITION: OnceLock<TransitionFn> = OnceLock::new();
 static AREA: OnceLock<AreaFn> = OnceLock::new();
 static CLOSURE: OnceLock<ClosureFn> = OnceLock::new();
+#[cfg(arm64_desktop)]
+static MENU: OnceLock<MenuFn> = OnceLock::new();
 /// Whether the published column and every call adding the rail back to it are
 /// hooked, so the sidebar may publish its width past the column.
 static SPANS: AtomicBool = AtomicBool::new(false);
@@ -174,6 +193,10 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
             "folder column: {err}, the views past the sidebar keep its width without the column"
          );
       },
+   }
+   match crate::located::SERVER_MENU.get(ix) {
+      Ok(menu) => hook_menu(image, menu),
+      Err(err) => log::warn!("folder column: {err}, the server name's menu stays at the rail"),
    }
    // SAFETY: the locator found `contains` as the call the folder drawer asks
    // with the open set and a folder id, returning a `bool`.
@@ -428,10 +451,67 @@ fn hook_column(image: &Image<'static>, found: &PublishedColumn) -> bool {
    }
 }
 
+/// Hooks what places the server name's menu: on x86 its call reading the
+/// rail, and on arm64 the whole function.
+#[cfg(not(arm64_desktop))]
+fn hook_menu(image: &Image<'static>, found: ServerMenu) {
+   // SAFETY: runs from `prepare` before Discord's threads; the detour takes
+   // and returns what `rail()` does.
+   let _ = unsafe {
+      crate::hook_call::<usize>(
+         image,
+         found.rail,
+         menu_rail as *const () as usize,
+         "server name menu",
+      )
+   };
+}
+
+#[cfg(arm64_desktop)]
+fn hook_menu(image: &Image<'static>, found: ServerMenu) {
+   // SAFETY: runs from `prepare` before Discord's threads; the detour takes
+   // the function's own arguments and calls it through `MENU`.
+   if let Some(original) = unsafe {
+      crate::hook::<MenuFn>(
+         image,
+         found.func,
+         menu_place as *const () as usize,
+         "server name menu",
+      )
+   } {
+      let _ = MENU.set(original);
+   }
+}
+
+/// The rail and the column beside it, for the menu Discord places from the
+/// rail's edge.
+#[cfg(not(arm64_desktop))]
+unsafe extern "C" fn menu_rail() -> f32 {
+   crate::sidebar::rail().unwrap_or_default() + unscaled_width()
+}
+
+#[cfg(arm64_desktop)]
+unsafe extern "C" fn menu_place(column: f32, root: usize, cx: usize) -> Corner {
+   // SAFETY: forwards the call's own arguments.
+   let mut corner = unsafe { MENU.wait()(column, root, cx) };
+   corner.x += unscaled_width();
+   corner
+}
+
 /// The width the sidebar can include when the channel list can subtract it.
 pub fn published_width() -> f32 {
    if SPANS.load(Ordering::Acquire) {
-      width()
+      unscaled_width()
+   } else {
+      0.0
+   }
+}
+
+/// The column's width before Discord's zoom, as Discord keeps the rail's and
+/// the sidebar's.
+fn unscaled_width() -> f32 {
+   if width() > 0.0 {
+      crate::sidebar::rail().unwrap_or_default() * (1.0 - crate::rail_row::SIDE)
    } else {
       0.0
    }
