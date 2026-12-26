@@ -5,6 +5,7 @@
 #![cfg(any(windows, target_os = "macos", target_os = "linux"))]
 
 mod accessories;
+mod app_icon;
 #[cfg(any(x86_desktop, target_os = "macos"))]
 mod autoscroll;
 mod avatar_viewer;
@@ -615,6 +616,10 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("message_edits", || edits::install(&image, &ix));
    #[cfg(x86_desktop)]
    feature("message_toolbar", || message_toolbar::install(&image, &ix));
+   #[cfg(all(x86_desktop, windows))]
+   feature("expanded_message_toolbar", || {
+      message_toolbar::expanded::install(&image, &ix);
+   });
    #[cfg(x86_desktop)]
    feature("message_folds", || folds::install(&image, &ix));
    #[cfg(any(x86_desktop, all(target_os = "macos", target_arch = "aarch64")))]
@@ -1044,6 +1049,11 @@ impl Platform for Desktop {
       Ok(stream_source::sources())
    }
 
+   #[cfg(all(windows, x86_desktop))]
+   fn cursor_screen(&self) -> Option<String> {
+      stream_source::cursor_screen()
+   }
+
    fn front_account(&self) -> FrontAccount {
       // Discord's own record of the account switched to last, a file it
       // writes on every switch. Asking a client instead runs Discord's
@@ -1156,6 +1166,7 @@ impl Platform for Desktop {
             };
             let icon = button.icon.as_ref().and_then(icons::path);
             buttons::set(place, buttons::Button {
+               picker: None,
                id,
                label,
                tint,
@@ -1184,6 +1195,7 @@ impl Platform for Desktop {
          },
          Some(MountSlot::GifPicker) => gif_picker::set_button(
             buttons::Button {
+               picker: None,
                id,
                label,
                tint,
@@ -1454,6 +1466,7 @@ impl Platform for Desktop {
          Tweak::RoleColors(place) => Hold::RoleColors(place),
          Tweak::CtrlEnterSend => Hold::CtrlEnterSend,
          Tweak::GifPaste => Hold::GifPaste,
+         Tweak::ExpandedMessageToolbar => Hold::ExpandedMessageToolbar,
          Tweak::PlainFolderIcons => Hold::PlainFolders,
          Tweak::Folders(act) => Hold::Folders(act),
          Tweak::VoiceMessageSpectrum => Hold::VoiceSpectrum,
@@ -1837,6 +1850,7 @@ impl Platform for Desktop {
          }
       }
       std::thread::spawn(discord_version::check);
+      app_icon::start();
       match phoenix_ui_desktop::claim_links() {
          Ok(()) | Err(phoenix_ui_desktop::Error::Unsupported) => {},
          Err(err) => log::info!("discord links stay with Discord: {err}"),

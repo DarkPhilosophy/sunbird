@@ -146,6 +146,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cursor-screenshare"
+version = "1.0.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "custom-idle"
 version = "0.1.0"
 dependencies = [
@@ -760,7 +767,7 @@ dependencies = [
 
 [[package]]
 name = "sunbird-sdk"
-version = "0.8.7"
+version = "0.8.8"
 dependencies = [
  "sunbird-sdk-macros",
  "talc",
@@ -769,7 +776,7 @@ dependencies = [
 
 [[package]]
 name = "sunbird-sdk-macros"
-version = "0.8.7"
+version = "0.8.8"
 dependencies = [
  "proc-macro2",
  "quote",

@@ -20,6 +20,7 @@ use crate::{
    Piece,
    Rendered,
    WasmDecorator,
+   permissions::Permissions,
    wasm::{
       Guest,
       bindings::sunbird::plugin::ui,
@@ -287,7 +288,11 @@ fn render_one_with(decorator: u64, id: u64, wait: bool) -> Result<Option<Rendere
             index,
             text:  piece.text,
             color: piece.color,
-            icons: piece.icons.into_iter().map(Glyph::from).collect(),
+            icons: piece
+               .icons
+               .into_iter()
+               .map(|icon| glyph(icon, &session.shared.permissions))
+               .collect(),
          }
       })
       .filter(|piece| {
@@ -311,24 +316,57 @@ fn render_one_with(decorator: u64, id: u64, wait: bool) -> Result<Option<Rendere
    }))
 }
 
-impl From<ui::Glyph> for Glyph {
-   fn from(glyph: ui::Glyph) -> Self {
-      let (frames, frame_ms) = match glyph.art {
-         ui::GlyphArt::Svg(svg) => (vec![svg], 100),
-         ui::GlyphArt::Frames(frames) => (frames.svgs, frames.frame_ms),
-      };
-      Self {
-         frames,
-         frame_ms,
-         color: glyph.color,
-         uri: glyph.uri,
-      }
+/// `icon` for the platform, without a `uri` the plugin has no grant for.
+fn glyph(icon: ui::Glyph, permissions: &Permissions) -> Glyph {
+   let (frames, frame_ms) = match icon.art {
+      ui::GlyphArt::Svg(svg) => (vec![svg], 100),
+      ui::GlyphArt::Frames(frames) => (frames.svgs, frames.frame_ms),
+   };
+   Glyph {
+      frames,
+      frame_ms,
+      color: icon.color,
+      uri: icon.uri.filter(|uri| permissions.image(uri)),
    }
 }
 
 #[cfg(test)]
 mod tests {
+   use std::collections::BTreeSet;
+
    use super::*;
+   use crate::permissions::Permission;
+
+   #[test]
+   fn an_icon_loads_only_what_its_plugin_has_a_grant_for() {
+      let uri = |uri: &str, permissions: &Permissions| {
+         let icon = ui::Glyph {
+            art:   ui::GlyphArt::Svg("<svg/>".to_owned()),
+            color: None,
+            uri:   Some(uri.to_owned()),
+         };
+         let drawn = glyph(icon, permissions);
+         assert_eq!(drawn.frames, ["<svg/>"], "the shape stays");
+         drawn.uri
+      };
+      let none = Permissions::Declared(BTreeSet::new());
+      let http = Permissions::Declared(BTreeSet::from([Permission::Http]));
+      let foreign = "https://example.org/icon.png";
+
+      assert_eq!(uri(foreign, &none), None);
+      assert_eq!(uri(foreign, &http).as_deref(), Some(foreign));
+      let relative = "//example.org/icon.png";
+      assert_eq!(uri(relative, &none), None);
+      assert_eq!(uri(relative, &http).as_deref(), Some(relative));
+      for own in [
+         "//cdn.discordapp.com/emojis/1.webp",
+         "res://ic_mana_check",
+         "data:image/png;base64,AAAA",
+         "https://cdn.discordapp.com/emojis/1.webp",
+      ] {
+         assert_eq!(uri(own, &none).as_deref(), Some(own));
+      }
+   }
 
    #[test]
    fn a_busy_decorator_is_asked_again() {
