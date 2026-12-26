@@ -1491,9 +1491,13 @@ unsafe fn remember_message(message: *const u8, id: u64) {
    }
 }
 
-/// Lets go of message `id` as the last menu had it, once its row shows a newer
-/// one.
+/// Lets go of message `id` as the last menu had it, and of whether rows and
+/// buttons show for it, once its row shows a newer one.
 pub fn forget_message(id: u64) {
+   ASKED
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .invalidate_target(id);
    MENU_MESSAGE
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
@@ -2730,6 +2734,15 @@ mod tests {
       assert_eq!(message_json(id, 5), "at the menu");
       crate::rows::note(id, 1, Some("since".into()));
       assert_eq!(message_json(id, 5), "since");
+   }
+
+   #[test]
+   fn buttons_are_asked_about_again_for_a_message_that_changed() {
+      let id = 1 << 42;
+      let target = Target::Message { id, channel: 5 };
+      assert!(shown(7, target, || Some(true)));
+      crate::rows::note(id, 1, Some("since".into()));
+      assert!(!shown(7, target, || Some(false)));
    }
 
    #[test]
