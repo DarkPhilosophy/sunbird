@@ -3790,7 +3790,9 @@ pub unsafe fn editor_text(app: *mut c_void, entity: *const u8) -> Option<String>
    Some(unsafe { field_text(tf, field.as_ptr().cast(), app) })
 }
 
-/// Whether the one-line dialog's field still has to get the focus.
+/// Whether the one-line dialog's field still has to get the focus. Where no
+/// caret observer is located, on arm64 Linux and Windows, it waits for a click.
+#[cfg(any(x86_desktop, target_os = "macos"))]
 static FOCUS_FIELD: AtomicBool = AtomicBool::new(false);
 
 /// Focuses the editor of the field `entity`, so typing goes to it at once.
@@ -7012,11 +7014,15 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
                   // SAFETY: the render's live `app` and `window`, and `ent` is
                   // the one-line field, which nothing leases here.
                   unsafe { set_field_text(app, window, &ent, init) };
+                  #[cfg(any(x86_desktop, target_os = "macos"))]
                   FOCUS_FIELD.store(true, Ordering::Release);
                }
                #[cfg(any(x86_desktop, target_os = "macos"))]
                // SAFETY: as above.
-               if FOCUS_FIELD.load(Ordering::Acquire) && unsafe { focus_field(app, window, &ent) } {
+               if interactive
+                  && FOCUS_FIELD.load(Ordering::Acquire)
+                  && unsafe { focus_field(app, window, &ent) }
+               {
                   FOCUS_FIELD.store(false, Ordering::Release);
                }
                // SAFETY: `ent` is the live URL field's entity.

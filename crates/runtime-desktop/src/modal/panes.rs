@@ -518,8 +518,9 @@ fn with_bar(
 fn short_body() -> Option<f32> {
    #[cfg(x86_desktop)]
    let zoom = crate::headers::zoom_px(1.0);
+   // Discord's zoom is only located on x86.
    #[cfg(not(x86_desktop))]
-   let zoom = crate::headers::chrome_px(1.0);
+   let zoom = 1.0;
    let (_, height) = crate::floating_panels::plugin_window_size()?;
    (height < SHORT_WINDOW * zoom).then(|| {
       (DIALOG_CHROME + FOOTER)
