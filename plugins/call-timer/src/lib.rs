@@ -23,6 +23,17 @@ use sunbird::plugin::{
 };
 use sunbird_sdk::Event;
 
+/// How soon after a join Discord names the voice server, in milliseconds.
+const JOIN: u64 = 2000;
+
+struct Call {
+   channel: u64,
+   since:   u64,
+   /// Whether it began at `since`. A call that was already running when the
+   /// plugin started has no known start.
+   joined:  bool,
+}
+
 #[derive(Default)]
 struct State {
    hooks:    Vec<Subscription>,
@@ -31,8 +42,10 @@ struct State {
    /// Each signed-in account's READY session. A voice state for another
    /// session is another device's call.
    sessions: HashMap<u64, String>,
-   /// Active call `(channel, started)` per logged-in account.
-   calls:    HashMap<u64, (u64, u64)>,
+   /// Each logged-in account's call, `None` while it is known to be in none.
+   calls:    HashMap<u64, Option<Call>>,
+   /// When Discord last named a voice server.
+   server:   u64,
    /// Generation of the running tick loop, incremented when the shown call changes.
    tick:     u64,
 }
@@ -59,8 +72,9 @@ fn active_user(state: &State) -> Option<u64> {
 fn sync_display(state: &mut State) -> Option<(u64, u64)> {
    state.tick += 1;
    let started = active_user(state)
-      .and_then(|me| state.calls.get(&me))
-      .map(|&(_, started)| started);
+      .and_then(|me| state.calls.get(&me)?.as_ref())
+      .filter(|call| call.joined)
+      .map(|call| call.since);
    if let Some(since) = started {
       Some((state.tick, since))
    } else {
@@ -90,21 +104,32 @@ fn update_voice(state: &mut State, entry: &Value) -> Option<(u64, u64)> {
    } else {
       channel
    };
-   if channel == state.calls.get(&user).map(|&(ch, _)| ch) {
+   let before = state.calls.get(&user);
+   if before.is_some_and(|call| channel == call.as_ref().map(|call| call.channel)) {
       return None;
    }
-   match channel {
-      Some(ch) => {
-         state.calls.insert(user, (ch, now()));
-      },
-      None => {
-         state.calls.remove(&user);
-      },
-   }
+   let since = now();
+   let joined =
+      before.is_some() || known.is_some() || since.saturating_sub(state.server) < JOIN;
+   state.calls.insert(user, channel.map(|channel| Call { channel, since, joined }));
    if Some(user) != front {
       return None;
    }
    sync_display(state)
+}
+
+/// Discord names a voice server when you join a call, not when you mute, so a
+/// call first seen just before began then.
+fn voice_server(state: &mut State) -> Option<(u64, u64)> {
+   state.server = now();
+   let mut found = false;
+   for call in state.calls.values_mut().flatten() {
+      if !call.joined && state.server.saturating_sub(call.since) < JOIN {
+         call.joined = true;
+         found = true;
+      }
+   }
+   if found { sync_display(state) } else { None }
 }
 
 async fn run_timer(tick: u64, since: u64) {
@@ -126,7 +151,7 @@ struct CallTimer;
    platform: "desktop",
    grants: [gateway],
    description: "Shows elapsed time under the voice channel name (Desktop)",
-   version: "0.4.0",
+   version: "0.4.1",
    min_sunbird: "2026.12.24.1300",
    author: "pieter0101",
 )]
@@ -142,8 +167,10 @@ impl Plugin for CallTimer {
          subscribe(0, Event::Ready.name(), all)?,
          subscribe(0, Event::VoiceStateUpdate.name(), all)?,
       ];
-      if let Ok(batch) = subscribe(0, Event::VoiceStateUpdateBatch.name(), all) {
-         hooks.push(batch);
+      for event in [Event::VoiceStateUpdateBatch, Event::VoiceServerUpdate] {
+         if let Ok(hook) = subscribe(0, event.name(), all) {
+            hooks.push(hook);
+         }
       }
 
       STATE.with_borrow_mut(|state| {
@@ -186,7 +213,9 @@ impl Plugin for CallTimer {
       }
 
       let next = STATE.with_borrow_mut(|state| {
-         if let Some(states) = json.get("voice_states") {
+         if payload.event() == Event::VoiceServerUpdate.name() {
+            voice_server(state)
+         } else if let Some(states) = json.get("voice_states") {
             let mut next = None;
             for entry in states.items() {
                if let Some(found) = update_voice(state, &entry) {

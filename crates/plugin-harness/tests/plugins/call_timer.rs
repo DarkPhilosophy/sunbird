@@ -66,3 +66,42 @@ scenario!(keeps_timing_after_another_account_sends_ready, |app| {
    );
    assert_eq!(app.voice_status(), None);
 });
+
+scenario!(times_no_call_that_ran_before_it_was_on, |app| {
+   app.change(Change::SignedIn);
+   app.change(Change::Voice {
+      user:    app.me(),
+      channel: Some(500),
+   });
+   app.restart();
+
+   app.change(Change::VoiceMuted {
+      user:    app.me(),
+      channel: 500,
+   });
+   assert_eq!(app.voice_status(), None);
+
+   // The next channel is a new call.
+   app.change(Change::Voice {
+      user:    app.me(),
+      channel: Some(501),
+   });
+   let timer = app.voice_status().expect("the timer is drawn");
+   assert!(timer.starts_with("00:0"), "{timer}");
+});
+
+scenario!(times_a_call_joined_after_it_was_turned_on, |app| {
+   app.change(Change::SignedIn);
+   app.restart();
+
+   app.change(Change::Voice {
+      user:    app.me(),
+      channel: Some(500),
+   });
+   app.gateway_json(
+      Event::VoiceServerUpdate,
+      r#"{"token":"t","guild_id":"1","endpoint":null}"#,
+   );
+   let timer = app.voice_status().expect("the timer is drawn");
+   assert!(timer.starts_with("00:0"), "{timer}");
+});
