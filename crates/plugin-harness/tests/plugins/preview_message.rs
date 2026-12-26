@@ -113,6 +113,22 @@ scenario!(shows_the_message_it_answers, |app| {
    assert!(quiet.mentions().is_empty());
 });
 
+scenario!(shows_no_answer_to_a_message_only_this_device_has, |app| {
+   let _channel = app.dm().open();
+   app.type_message("1+1=2");
+   app.button(MountSlot::ComposerActions).press();
+   let preview = app.added().expect("the preview is in the chat");
+   let said = app.toasts();
+
+   app.answer(preview.id(), ME, true);
+   app.type_message("on it");
+   app.button(MountSlot::ComposerActions).press();
+   // All Discord hears of is that the first preview goes.
+   assert!(app.added().is_none_or(|gone| gone.id() == preview.id()));
+   let refused = "Can't preview this, it wouldn't be sent as a message";
+   assert_eq!(app.toasts()[said.len()..], [refused]);
+});
+
 scenario!(leaves_out_the_text_and_files_of_another_channel, |app| {
    let _first = app.dm().open();
    app.type_message("left here");

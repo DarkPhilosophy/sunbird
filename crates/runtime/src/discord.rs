@@ -832,7 +832,7 @@ pub fn observe_request(
 pub(crate) fn rehearse_request(path: &str, body: Vec<u8>) -> Option<Vec<u8>> {
    hooked("POST", path, &body, Some(Duration::from_secs(15)))
       .now_or_pass()
-      .outgoing(body)
+      .rehearsed(path, body)
 }
 
 impl RequestAction {
@@ -843,6 +843,15 @@ impl RequestAction {
          Self::Pass => Some(body),
          Self::Replace(body) | Self::Rewrite { body, .. } => Some(body),
          Self::Drop | Self::Respond { .. } => None,
+      }
+   }
+
+   /// [`Self::outgoing`] for a rehearsed request to `path`. `None` too when a
+   /// hook sends it elsewhere, which posts nothing in that path's channel.
+   fn rehearsed(self, path: &str, body: Vec<u8>) -> Option<Vec<u8>> {
+      match self {
+         Self::Rewrite { path: to, .. } if to.split('?').next() != Some(path) => None,
+         action => action.outgoing(body),
       }
    }
 }
@@ -1441,6 +1450,22 @@ mod tests {
       assert!(titled());
       answered(200, br#"{"id":"5","content":"a draft"}"#);
       assert!(!titled());
+   }
+
+   #[test]
+   fn a_message_sent_elsewhere_has_no_preview_here() {
+      let here = "/channels/1/messages";
+      let sent_to = |to: &str| {
+         let action = RequestAction::Rewrite {
+            path: to.to_owned(),
+            body: b"changed".to_vec(),
+         };
+         action.rehearsed(here, b"typed".to_vec())
+      };
+      assert_eq!(sent_to("/channels/2/messages"), None);
+      let changed = Some(b"changed".to_vec());
+      assert_eq!(sent_to(here), changed);
+      assert_eq!(sent_to("/channels/1/messages?a=b"), changed);
    }
 
    #[test]

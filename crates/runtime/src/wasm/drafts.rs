@@ -111,8 +111,7 @@ impl Draft {
             }
          },
       };
-      let posted =
-         past_request_hooks(&channel, &content, flags, body).ok_or(PreviewError::KeptBack)?;
+      let posted = past_request_hooks(&channel, &content, flags, body)?;
       // Another account may have come to the front while the hooks ran.
       if !target.active() {
          return Err(PreviewError::Unavailable);

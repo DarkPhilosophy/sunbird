@@ -114,7 +114,10 @@ use crate::{
             host,
             http,
             log as guest_log,
-            messages,
+            messages::{
+               self,
+               PreviewError,
+            },
             native,
             rewrite,
             settings,
@@ -1430,7 +1433,7 @@ thread_local! {
 #[must_use]
 pub fn rehearse_send(channel: &str, text: String) -> Option<String> {
    let text = past_send_hooks(channel, text)?;
-   Some(past_request_hooks(channel, &text, 0, None)?.content)
+   Some(past_request_hooks(channel, &text, 0, None).ok()?.content)
 }
 
 fn previewing<T>(run: impl FnOnce() -> T) -> T {
@@ -1463,13 +1466,13 @@ pub(super) struct ReplyBody {
 }
 
 /// The message Discord posts with `content`, `flags` and `reply`, as every
-/// request hook leaves it, or `None` when one keeps it back.
+/// request hook leaves it.
 pub(super) fn past_request_hooks(
    channel: &str,
    content: &str,
    flags: u64,
    reply: Option<ReplyBody>,
-) -> Option<Posted> {
+) -> Result<Posted, PreviewError> {
    #[derive(serde::Serialize)]
    struct Draft<'a> {
       content: &'a str,
@@ -1486,10 +1489,15 @@ pub(super) fn past_request_hooks(
       flags,
       reply,
    })
-   .ok()?;
+   .map_err(|_| PreviewError::Unavailable)?;
    let path = format!("/channels/{channel}/messages");
-   let posted = previewing(|| crate::discord::rehearse_request(&path, draft))?;
-   serde_json::from_slice(&posted).ok()
+   let posted = previewing(|| crate::discord::rehearse_request(&path, draft))
+      .ok_or(PreviewError::KeptBack)?;
+   // As it would leave, it is refused, like an answer to another preview.
+   if crate::local::named_in(&path, &posted) {
+      return Err(PreviewError::NoMessage);
+   }
+   serde_json::from_slice(&posted).map_err(|_| PreviewError::KeptBack)
 }
 
 impl messages::HostLocalMessage for Guest {
