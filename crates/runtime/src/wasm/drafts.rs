@@ -209,8 +209,9 @@ fn stands_for_a_name(markup: &str) -> bool {
       return number(channel);
    }
    if let Some(time) = markup.strip_prefix("t:") {
-      let seconds = time.split_once(':').map_or(time, |(seconds, _)| seconds);
-      return number(seconds.strip_prefix('-').unwrap_or(seconds));
+      let (seconds, style) = time.split_once(':').unwrap_or((time, "f"));
+      return number(seconds.strip_prefix('-').unwrap_or(seconds))
+         && matches!(style, "t" | "T" | "d" | "D" | "f" | "F" | "s" | "S" | "R");
    }
    ["/", ":", "a:"]
       .into_iter()
@@ -222,16 +223,15 @@ fn stands_for_a_name(markup: &str) -> bool {
 /// the place of each mention or emoji, `<…>` in `text`.
 fn shows_as(text: &str, shown: &str) -> bool {
    let mut plain = Vec::new();
-   let (mut from, mut at) = (0, 0);
-   while let Some(open) = text[at..].find('<').map(|found| at + found) {
-      at = open + 1;
-      if let Some(close) = text[at..].find('>').map(|found| at + found)
-         && stands_for_a_name(&text[at..close])
+   let (mut from, mut after) = (0, 0);
+   for (close, _) in text.match_indices('>') {
+      if let Some(open) = text[after..close].rfind('<').map(|found| after + found)
+         && stands_for_a_name(&text[open + 1..close])
       {
          plain.push(&text[from..open]);
          from = close + 1;
-         at = from;
       }
+      after = close + 1;
    }
    let rest = &text[from..];
    let Some((first, between)) = plain.split_first() else {
@@ -322,6 +322,7 @@ mod tests {
 
       // Markup Discord doesn't write is text.
       assert!(!shows_as("hi <b> there", "hi @Alex there"));
+      assert!(!shows_as("<t:1:bogus>", "an hour ago"));
       assert!(!shows_as("a <b <@42>", "a @Alex"));
       assert!(shows_as("a <b <@42>", "a <b @Alex"));
       assert!(!shows_as("hi <@42>", "hi "));
