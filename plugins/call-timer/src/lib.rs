@@ -16,6 +16,10 @@ use sunbird::plugin::{
       sleep,
    },
    json::Value,
+   log::{
+      Level,
+      write,
+   },
    ui::{
       VoiceStatus,
       add_voice_status,
@@ -191,8 +195,10 @@ impl Plugin for CallTimer {
          subscribe(0, Event::VoiceStateUpdate.name(), all)?,
       ];
       for event in [Event::VoiceStateUpdateBatch, Event::VoiceServerUpdate] {
-         if let Ok(hook) = subscribe(0, event.name(), all) {
-            hooks.push(hook);
+         let event = event.name();
+         match subscribe(0, event, all) {
+            Ok(hook) => hooks.push(hook),
+            Err(err) => write(Level::Warn, &format!("{event} is not tracked: {err:?}")),
          }
       }
 
