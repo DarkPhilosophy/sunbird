@@ -515,9 +515,9 @@ mod tests {
    #[test]
    fn a_recording_starts_without_the_last_one() {
       let mut sound = Sound::new(SPAN / 2);
-      sound.keep(&[0.5; 2 * SPAN], 2);
+      sound.keep(&[0.5; SPAN + 2], 2);
       sound.levels.push(1.0);
-      sound.last = Some(Instant::now() - PAUSE);
+      sound.last = Instant::now().checked_sub(PAUSE);
       sound.keep(&[0.0; SPAN], 2);
       assert!(sound.heard().is_none() && sound.levels.is_empty());
    }
@@ -526,18 +526,18 @@ mod tests {
    fn draws_what_is_heard_and_nothing_in_a_pause() {
       let mut decoded = Sound::new(QUEUED);
       assert!(decoded.heard().is_none());
-      decoded.keep(&[0.5; 4 * SPAN], 4);
+      decoded.keep(&vec![0.5; 4 * SPAN], 4);
       assert!(decoded.heard().is_none(), "the sound is not out yet");
       // What was decoded a full queue ago starts to be heard.
-      decoded.keep(&[0.0; 4 * QUEUED], 4);
-      let (before, now) = ([0.5; SPAN / 2], [0.0; SPAN / 2]);
-      assert_eq!(decoded.heard().unwrap().to_vec(), [before, now].concat());
-      decoded.last = Some(Instant::now() - PAUSE);
+      decoded.keep(&vec![0.0; 4 * QUEUED], 4);
+      let edge = [[0.5; SPAN / 2], [0.0; SPAN / 2]].concat();
+      assert_eq!(decoded.heard().unwrap().to_vec(), edge);
+      decoded.last = Instant::now().checked_sub(PAUSE);
       assert!(decoded.heard().is_none());
 
-      decoded.keep(&[0.25; 4 * SPAN], 4);
+      decoded.keep(&vec![0.25; 4 * SPAN], 4);
       assert!(decoded.heard().is_none(), "the queue fills again");
-      decoded.keep(&[0.25; 4 * QUEUED], 4);
+      decoded.keep(&vec![0.25; 4 * QUEUED], 4);
       assert_eq!(decoded.heard(), Some([0.25; SPAN]));
    }
 }
