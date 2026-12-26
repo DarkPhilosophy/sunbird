@@ -84,7 +84,7 @@ impl Engine {
                rquickjs::String::from_str(ctx.clone(), &name).map(|name| Ok(name.into_value()))
             },
             Settlement::Saved(Err(err)) => Ok(Err(err.to_owned())),
-            Settlement::Fetch(Err(err)) => Ok(Err(err.to_string())),
+            Settlement::Fetch(Err(err)) => Ok(Err(err.reason())),
             Settlement::Unit(Ok(())) => Ok(Ok(Value::new_undefined(ctx.clone()))),
             Settlement::Discord(Err(err))
             | Settlement::Text(Err(err))

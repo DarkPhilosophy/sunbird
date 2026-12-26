@@ -80,6 +80,8 @@ names! {
       TypingStart = "TYPING_START",
       VoiceStateUpdate = "VOICE_STATE_UPDATE",
       VoiceStateUpdateBatch = "VOICE_STATE_UPDATE_BATCH",
+      StreamCreate = "STREAM_CREATE",
+      StreamDelete = "STREAM_DELETE",
       PassiveUpdateV2 = "PASSIVE_UPDATE_V2",
       CallCreate = "CALL_CREATE",
       CallDelete = "CALL_DELETE",
@@ -203,6 +205,8 @@ names! {
       /// A GIF chosen in the picker goes into the message box as its link instead of being
       /// sent. Desktop.
       GifPaste = "gif-paste",
+      /// Use the Shift layout for hovered messages. Windows x64 only.
+      ExpandedMessageToolbar = "expanded-message-toolbar",
       /// A collapsed server folder shows the folder glyph an open one shows, in the folder's
       /// colour, in place of its servers' icons, and without its mention and voice badges.
       /// Desktop.

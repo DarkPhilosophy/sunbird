@@ -93,6 +93,7 @@ pub mod lens;
 mod gray;
 mod paint;
 mod path;
+mod region;
 #[cfg(all(windows, x86_desktop))]
 pub mod sharp;
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -214,6 +215,7 @@ static LIT_CHANGED: AtomicBool = AtomicBool::new(false);
 /// Whether the row's layout and paint hooks are installed.
 static PADS: AtomicBool = AtomicBool::new(false);
 static PUBLISHED: Mutex<Published> = Mutex::new(Published {
+   folder:   String::new(),
    read:     None,
    elements: None,
    fonts:    Vec::new(),
@@ -222,6 +224,8 @@ static PUBLISHED: Mutex<Published> = Mutex::new(Published {
 
 /// The newest rules `apply` was given, and the font files they bring.
 struct Published {
+   /// Identical rules in different folders can reference different fonts.
+   folder:   String,
    /// As read, problems and all, though it holds no rule.
    read:     Option<Arc<Elements>>,
    elements: Option<Arc<Elements>>,
@@ -489,6 +493,10 @@ pub fn header_clicks() -> bool {
    crate::double_click::wasm_clicks() && supported()
 }
 
+fn measure_composer() -> bool {
+   crate::composer::room::active() && supported()
+}
+
 /// Every hook, in the order of [`Found::targets`], and whether `sheet` needs
 /// it.
 fn hooks(sheet: Option<&Sheet>) -> [(&'static Hook, bool); 7] {
@@ -512,10 +520,10 @@ fn hooks(sheet: Option<&Sheet>) -> [(&'static Hook, bool); 7] {
       (picture, ending(Target::Image) || graying() || lens),
       (svg, ending(Target::Icon)),
       // The server row turns its markers there.
-      // Painting tells where the icons in message headers are.
+      // Header icons and the message box measure their bounds here.
       (
          quad,
-         ending(Target::Box) || lens || row || header_clicks(),
+         ending(Target::Box) || lens || row || header_clicks() || measure_composer(),
       ),
    ]
 }
@@ -592,16 +600,19 @@ fn guard(what: &str, work: impl FnOnce()) {
 /// theme's lock, and published when they are.
 pub fn apply(elements: Option<&Arc<Elements>>, file: &str, home: Option<&Path>) {
    let mut published = PUBLISHED.lock().unwrap_or_else(PoisonError::into_inner);
-   if published.read.as_ref() == elements {
+   let folder = file.split_once('/').map_or("", |(folder, _)| folder);
+   let same_folder = folder == published.folder;
+   if same_folder && published.read.as_ref() == elements {
       return;
    }
+   folder.clone_into(&mut published.folder);
    published.read = elements.cloned();
    for problem in elements.iter().flat_map(|elements| &elements.problems) {
       let from = if problem.text == 0 { file } else { "quick CSS" };
       log::warn!("element rules: {from}: {problem}");
    }
    let elements = elements.filter(|elements| !elements.is_empty());
-   if published.elements.as_ref() == elements {
+   if same_folder && published.elements.as_ref() == elements {
       return;
    }
    published.elements = elements.cloned();
@@ -650,11 +661,16 @@ pub fn apply(elements: Option<&Arc<Elements>>, file: &str, home: Option<&Path>) 
 /// taken back: Discord keeps the fonts it looked up, and may look for their
 /// family again.
 fn fonts(faces: &[Face], file: &str, home: Option<&Path>) -> Fonts {
-   let themes = home.map(|home| home.join("themes"));
+   let themes = home.and_then(|home| home.join("themes").canonicalize().ok());
    let contained = |url: &str| {
       let themes = themes.as_deref()?;
-      let path = fs::canonicalize(themes.join(url)).ok()?;
-      path.starts_with(fs::canonicalize(themes).ok()?).then_some(path)
+      let folder = file.split_once('/').map_or("", |(folder, _)| folder);
+      let base = themes.join(folder);
+      if !base.starts_with(themes) || Path::new(url).is_absolute() {
+         return None;
+      }
+      let path = fs::canonicalize(base.join(url)).ok()?;
+      path.starts_with(&base).then_some(path)
    };
    let families = |url: &str| {
       let path = contained(url).ok_or_else(|| format!("no font file {url} in the themes folder"))?;
@@ -691,7 +707,7 @@ struct Flushed {
    /// Whether the hooks went in for the debug shell.
    recording:  bool,
    /// Extra paints needed outside a theme.
-   paints:     (bool, bool, bool, bool),
+   paints:     (bool, bool, bool, bool, bool),
    /// Whether they went in for the body's padding.
    padding:    bool,
 }
@@ -746,7 +762,13 @@ impl Flushed {
          _ => false,
       };
       let recording = inspecting() || crate::edits::clicking();
-      let paints = (graying(), lensing(), gradient::wanted(), header_clicks());
+      let paints = (
+         graying(),
+         lensing(),
+         gradient::wanted(),
+         header_clicks(),
+         measure_composer(),
+      );
       let paints_changed = std::mem::replace(&mut self.paints, paints) != paints;
       let padding = padding();
       let padded = std::mem::replace(&mut self.padding, padding) != padding;
@@ -1086,6 +1108,7 @@ mod tests {
    fn reset() {
       *OFF.lock().unwrap_or_else(PoisonError::into_inner) = None;
       *PUBLISHED.lock().unwrap_or_else(PoisonError::into_inner) = Published {
+         folder:   String::new(),
          read:     None,
          elements: None,
          fonts:    Vec::new(),
@@ -1189,6 +1212,15 @@ mod tests {
       let css = "@font-face { font-family: \"gg sans\"; src: url(\"fonts/g.ttf\"); }";
       let elements = Arc::new(ThemeSpec::parse_css(css).elements());
       apply(Some(&elements), "t", Some(&home));
+      flush(ThemeMode::Dark);
+      assert_eq!(crate::gpui_font::theme().0, "Geneva");
+      apply(Some(&elements), "other/theme.css", Some(&home));
+      flush(ThemeMode::Dark);
+      assert_eq!(crate::gpui_font::theme().0, "");
+      std::fs::create_dir_all(home.join("themes/pack/fonts")).expect("theme folder");
+      std::fs::copy("/System/Library/Fonts/Geneva.ttf", home.join("themes/pack/fonts/g.ttf"))
+         .expect("a font in the theme folder");
+      apply(Some(&elements), "pack/theme.css", Some(&home));
       flush(ThemeMode::Dark);
       assert_eq!(crate::gpui_font::theme().0, "Geneva");
       reset();

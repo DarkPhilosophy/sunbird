@@ -716,6 +716,9 @@ pub enum Event {
    Ready,
    ReadySupplemental,
    ChannelCreate,
+   VoiceStateUpdateBatch,
+   StreamCreate,
+   StreamDelete,
    MessageCreate,
    MessageUpdate,
    MessageDelete,
@@ -729,6 +732,9 @@ impl Event {
          Self::Ready => "READY",
          Self::ReadySupplemental => "READY_SUPPLEMENTAL",
          Self::ChannelCreate => "CHANNEL_CREATE",
+         Self::VoiceStateUpdateBatch => "VOICE_STATE_UPDATE_BATCH",
+         Self::StreamCreate => "STREAM_CREATE",
+         Self::StreamDelete => "STREAM_DELETE",
          Self::MessageCreate => "MESSAGE_CREATE",
          Self::MessageUpdate => "MESSAGE_UPDATE",
          Self::MessageDelete => "MESSAGE_DELETE",
@@ -2117,6 +2123,11 @@ impl App {
       RECORDER.discord(|discord| discord.go_live().add_screen(name))
    }
 
+   /// Moves the cursor to a display, or makes its position unavailable.
+   pub fn cursor_screen(&self, id: Option<&str>) {
+      RECORDER.discord(|discord| discord.go_live().cursor = id.map(str::to_owned));
+   }
+
    /// Removes a display, keeping the remaining source IDs stable.
    pub fn unplug_screen(&self, id: &str) {
       RECORDER.discord(|discord| {
@@ -2163,6 +2174,23 @@ impl App {
    pub fn share_from_picker(&self, at: usize) {
       RECORDER.discord(|discord| discord.go_live().share_from_picker(at));
       self.tell_voice();
+   }
+
+   /// Starts or changes a share from Discord, including windows and cameras.
+   pub fn share_source(&self, id: &str, sound: bool) {
+      RECORDER.discord(|discord| discord.go_live().share(id, sound));
+      self.tell_voice();
+   }
+
+   /// How many times the plugin asked Go Live to start or change a share.
+   #[must_use]
+   pub fn share_requests(&self) -> usize {
+      self
+         .session
+         .trace()
+         .iter()
+         .filter(|line| line.starts_with("share_screen "))
+         .count()
    }
 
    /// Simulates a missing share-start hook.
