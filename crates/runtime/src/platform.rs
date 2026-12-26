@@ -239,6 +239,8 @@ pub enum Tweak {
    /// A GIF chosen in the picker goes into the message box instead of being
    /// sent.
    GifPaste,
+   /// Build the expanded Shift toolbar on message hover. Windows x64 only.
+   ExpandedMessageToolbar,
    /// A collapsed server folder shows the glyph of an open one, not its
    /// servers' icons.
    PlainFolderIcons,
@@ -369,6 +371,7 @@ impl FromStr for Tweak {
          "role-color-poll-voters" => Self::RoleColors(RoleColorPlace::PollVoters),
          "ctrl-enter-send" => Self::CtrlEnterSend,
          "gif-paste" => Self::GifPaste,
+         "expanded-message-toolbar" => Self::ExpandedMessageToolbar,
          "plain-folder-icons" => Self::PlainFolderIcons,
          "folder-close-outside" => Self::Folders(FolderAct::CloseOutside),
          "folder-close-home" => Self::Folders(FolderAct::CloseOnHome),
@@ -1415,6 +1418,11 @@ pub trait Platform: Sync {
    /// The sources Go Live can share.
    fn share_sources(&self) -> Result<ShareSources, DiscordError> {
       Err(DiscordError::NotOnThisPlatform)
+   }
+
+   /// The Go Live source id of the display under the cursor.
+   fn cursor_screen(&self) -> Option<String> {
+      None
    }
 
    /// The account in front, on a platform that keeps several signed in at

@@ -142,6 +142,10 @@ enum Press {
    /// The page that updates Discord itself, and starting that update.
    OpenDiscordUpdate,
    StartDiscordUpdate,
+   #[cfg(target_os = "android")]
+   InstallDiscord(u32),
+   #[cfg(target_os = "android")]
+   ToggleDeveloperMode,
    /// A progress bar's track, which reports its width for its fill's spring.
    Measure,
    OpenThemes,
@@ -164,6 +168,10 @@ enum Press {
    ThemeParam(usize, usize, usize),
    PickTheme,
    ToggleExpandComposer,
+   /// Picks the image to show as Discord's launcher icon, and goes back to
+   /// Discord's own. Both rebuild the installed APK, on Android only.
+   PickAppIcon,
+   RestoreAppIcon,
    ToggleStaff,
    ToggleRemoteShell,
    /// Switches between the stable and prerelease update channels.
@@ -233,6 +241,8 @@ enum Search {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Field {
    Eval,
+   #[cfg(target_os = "android")]
+   DiscordVersion,
    Install,
    ThemeUrl,
    IconUrl,
@@ -412,6 +422,8 @@ pub fn start() {
                   .collect::<Vec<_>>();
                state.drafts.retain(|field, _| {
                   match *field {
+                     #[cfg(target_os = "android")]
+                     Field::DiscordVersion => true,
                      Field::Eval
                      | Field::Install
                      | Field::Repository
@@ -441,6 +453,8 @@ pub fn start() {
    });
    #[cfg(target_os = "android")]
    thread::spawn(|| {
+      // Reads the APK here, so the General page finds it read.
+      crate::app_icon::installed();
       // Sunbird's banner first, since a banner replaces the one showing.
       phoenix_runtime::update::check_and_notify();
       crate::discord_update::check();

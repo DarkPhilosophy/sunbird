@@ -871,6 +871,14 @@ impl Platform for Recorder {
       })
    }
 
+   fn cursor_screen(&self) -> Option<String> {
+      self.with(|state| {
+         matches!(state.host, Host::Windows)
+            .then(|| state.discord.go_live().cursor.clone())
+            .flatten()
+      })
+   }
+
    fn share_sources(&self) -> Result<ShareSources, DiscordError> {
       self.asked("share_sources".to_owned(), Host::windows_share)?;
       Ok(self.with(|state| state.discord.go_live().sources.clone()))
