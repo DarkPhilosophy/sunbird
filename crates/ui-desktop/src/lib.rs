@@ -466,9 +466,10 @@ impl Pick {
       extensions: &["js", "wasm"],
    };
    pub const THEME: Self = Self {
-      title:      "Import Sunbird Theme (.css, .json)",
-      label:      "Themes",
-      extensions: &["css", "json"],
+      title:      "Import Theme (.css, .json, .zip) or Icon Pack (.json)",
+      label:      "Themes and Icon Packs",
+      // The macOS panel has no All Files fallback. Keep extensionless imports selectable.
+      extensions: if cfg!(target_os = "macos") { &[] } else { &["css", "json", "zip"] },
    };
    pub const PLUGIN_LIST: Self = Self {
       title:      "Import Sunbird Plugin List (.json)",

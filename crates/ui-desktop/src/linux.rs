@@ -429,6 +429,17 @@ const fn platform(message: String) -> Error {
 
 pub struct Host;
 
+fn add_file_filters(pick: &Pick, zenity: &mut Command, kdialog: &mut Command) {
+   if pick.extensions.is_empty() {
+      kdialog.arg("All Files (*)");
+   } else {
+      let patterns = pick.patterns().join(" ");
+      zenity.arg(format!("--file-filter={} | {patterns}", pick.label));
+      kdialog.arg(format!("{} ({patterns})|All Files (*)", pick.label));
+   }
+   zenity.arg("--file-filter=All Files | *");
+}
+
 impl DesktopHost for Host {
    fn pointer() -> Option<Pointer> {
       crate::pointer_source()
@@ -573,16 +584,11 @@ impl DesktopHost for Host {
    fn pick_path(pick: &Pick, save: Option<&str>) -> Result<Option<PathBuf>, Error> {
       use std::os::unix::ffi::OsStrExt as _;
 
-      let patterns = pick.patterns().join(" ");
       let mut zenity = Command::new("zenity");
       zenity.args([
          "--file-selection".to_owned(),
          format!("--title={}", pick.title),
       ]);
-      if !pick.extensions.is_empty() {
-         zenity.arg(format!("--file-filter={} | {patterns}", pick.label));
-      }
-      zenity.arg("--file-filter=All Files | *");
       let mut kdialog = Command::new("kdialog");
       kdialog.args(["--title", pick.title]);
       if let Some(name) = save {
@@ -591,7 +597,7 @@ impl DesktopHost for Host {
       } else {
          kdialog.args(["--getopenfilename", "."]);
       }
-      kdialog.arg(format!("{patterns}|{}", pick.label));
+      add_file_filters(pick, &mut zenity, &mut kdialog);
       // The first dialog that starts decides; a cancel there is final.
       let output = [zenity, kdialog]
          .into_iter()
@@ -769,7 +775,24 @@ fn start_indicator() -> Result<(u64, ChildStdin), Error> {
 
 #[cfg(test)]
 mod tests {
-   use super::with_icon;
+   use super::{
+      Command,
+      Pick,
+      add_file_filters,
+      with_icon,
+   };
+
+   #[test]
+   fn theme_pickers_keep_extensionless_files_selectable() {
+      let mut zenity = Command::new("zenity");
+      let mut kdialog = Command::new("kdialog");
+      add_file_filters(&Pick::THEME, &mut zenity, &mut kdialog);
+      assert!(zenity.get_args().eq([
+         "--file-filter=Themes and Icon Packs | *.css *.json *.zip",
+         "--file-filter=All Files | *",
+      ]));
+      assert!(kdialog.get_args().eq(["Themes and Icon Packs (*.css *.json *.zip)|All Files (*)"]));
+   }
 
    const ENTRY: &str =
       "[Desktop Entry]\nName=Sunbird\nIcon=tools.sunbird.Sunbird\nTerminal=false\n";
