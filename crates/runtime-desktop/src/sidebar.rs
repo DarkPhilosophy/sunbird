@@ -44,7 +44,7 @@ type CoveredFn = unsafe extern "C" fn(*const c_void, *const c_void) -> bool;
 type HandleFn = unsafe extern "C" fn(f32) -> f32;
 
 /// The server rail's right border, which the column's width leaves out.
-const RAIL_BORDER: f32 = 1.0;
+pub const RAIL_BORDER: f32 = 1.0;
 
 static COLLAPSED: AtomicBool = AtomicBool::new(false);
 /// What the last publish added past the sidebar for the folder column, as
@@ -279,10 +279,15 @@ pub fn published_extra() -> f32 {
    f32::from_bits(PUBLISHED_EXTRA.load(Ordering::Acquire))
 }
 
-/// The rail's width with its border, or `None` before the hooks are in.
-pub fn rail_width() -> Option<f32> {
+/// The rail's width before Discord's zoom, or `None` before the hooks are in.
+pub fn rail() -> Option<f32> {
    // SAFETY: the rail width reads only Discord's density setting.
-   RAIL.get().map(|rail| unsafe { rail() } + RAIL_BORDER)
+   RAIL.get().map(|rail| unsafe { rail() })
+}
+
+/// [`rail`] with its border.
+pub fn rail_width() -> Option<f32> {
+   rail().map(|rail| rail + RAIL_BORDER)
 }
 
 unsafe extern "C" fn column_detour(root: *const c_void, cx: *const c_void) -> f32 {
