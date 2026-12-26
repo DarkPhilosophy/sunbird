@@ -129,6 +129,8 @@ struct Shown {
    /// Set when it first shows, so a banner waiting behind the shown ones keeps
    /// its whole duration.
    until:  Option<Instant>,
+   /// Offers an update. One such banner is kept.
+   update: bool,
 }
 
 static READY: AtomicBool = AtomicBool::new(false);
@@ -178,6 +180,15 @@ pub fn wait_ready(wait: Duration) {
 /// Shows `notice` and returns its ID, or `None` when banners cannot be drawn
 /// on this build.
 pub fn show(notice: Notice) -> Option<u64> {
+   add(notice, false)
+}
+
+/// [`show`] for a notice that offers an update, in place of the last one.
+pub fn show_update(notice: Notice) -> Option<u64> {
+   add(notice, true)
+}
+
+fn add(notice: Notice, update: bool) -> Option<u64> {
    static NEXT: AtomicU64 = AtomicU64::new(1);
 
    if !READY.load(Ordering::Acquire) {
@@ -186,10 +197,12 @@ pub fn show(notice: Notice) -> Option<u64> {
    let id = NEXT.fetch_add(1, Ordering::Relaxed);
    {
       let mut shown = shown();
+      shown.retain(|shown| !update || !shown.update);
       shown.push(Shown {
          id,
          notice: Arc::new(notice),
          until: None,
+         update,
       });
       let extra = shown.len().saturating_sub(MAX_KEPT);
       shown.drain(..extra);
@@ -246,19 +259,10 @@ pub fn dismiss(id: u64) {
    crate::modal::refresh_overlays();
 }
 
-/// The banner that offers an update, 0 for none.
-static UPDATE: AtomicU64 = AtomicU64::new(0);
-
-/// [`show`] for a notice that offers an update, in place of the last one.
-pub fn show_update(notice: Notice) -> Option<u64> {
-   let id = show(notice)?;
-   dismiss(UPDATE.swap(id, Ordering::AcqRel));
-   Some(id)
-}
-
 /// Drops the banner that offers an update, once the update was taken elsewhere.
 pub fn dismiss_update() {
-   dismiss(UPDATE.swap(0, Ordering::AcqRel));
+   shown().retain(|shown| !shown.update);
+   crate::modal::refresh_overlays();
 }
 
 pub fn is_shown(id: u64) -> bool {
