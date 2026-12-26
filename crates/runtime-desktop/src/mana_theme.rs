@@ -481,6 +481,10 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          );
       },
    }
+   #[cfg(any(x86_desktop, target_os = "macos"))]
+   if found.raise_version.is_none() {
+      log::warn!("mana theme: no theme version, member decorations stay as first drawn");
+   }
    log::info!(
       "mana theme: hooked set_global @ {:#x} (size {:#x}, colors {:#x}, get_mut {:#x})",
       found.set_global,
