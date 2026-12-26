@@ -3,8 +3,8 @@
 //!
 //! Discord's decoder hands on a block every 20 ms, a third of a second before
 //! it is heard, and every second one has the player drawn again. The player's
-//! bars are its only narrow quads and come one after another. They are held
-//! back until the next wider quad, when all of them are known.
+//! bars are its only narrow quads and come one after another. While one plays,
+//! they are held back until the next wider quad, when all of them are known.
 
 use std::{
    cell::RefCell,
@@ -123,6 +123,10 @@ pub fn show(spectrum: bool, wave: bool) {
       SPECTRUM.swap(spectrum, Ordering::Relaxed),
       WAVE.swap(wave, Ordering::Relaxed),
    );
+   if before == (false, false) {
+      // Blocks are missing since it was last wanted.
+      *decoded() = Decoded::new();
+   }
    if before != (spectrum, wave) {
       request_apply();
    }
@@ -187,9 +191,16 @@ impl Decoded {
       self.drawn
    }
 
+   /// Whether a message plays and all that is queued of it was kept.
+   fn plays(&self) -> bool {
+      self.last.is_some_and(|last| last.elapsed() < PAUSE) && self.samples.len() >= QUEUED
+   }
+
    /// The samples around the one heard now, unless nothing plays.
    fn heard(&self) -> Option<[f32; SPAN]> {
-      self.last.filter(|last| last.elapsed() < PAUSE)?;
+      if !self.plays() {
+         return None;
+      }
       self.samples.first_chunk().copied()
    }
 }
@@ -207,6 +218,8 @@ pub(super) unsafe fn hold(mut call: Call) -> bool {
    // SAFETY: `paint_quad`'s `&PaintQuad`, of the shape `paints` read.
    let quad = unsafe { Quad::read(call.x[subject] as *const u8, &found.paints.shape) };
    if quad.get(quad.shape.bounds)[2] < NARROW
+      && wanted()
+      && decoded().plays()
       // SAFETY: the window being painted.
       && let Some(stack) = unsafe { found.stack(call.x[0]) }
       && stack.names(0).any(|name| name == b"voice-message-cover")
@@ -403,6 +416,7 @@ mod tests {
       let mut decoded = Decoded::new();
       assert!(decoded.heard().is_none());
       decoded.keep(&[0.5; 4 * SPAN]);
+      assert!(decoded.heard().is_none(), "what is heard came before these");
       // What was decoded a full queue ago starts to be heard.
       decoded.keep(&[0.0; 4 * QUEUED]);
       let (before, now) = ([0.5; SPAN / 2], [0.0; SPAN / 2]);
