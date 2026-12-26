@@ -2777,6 +2777,12 @@ mod tests {
    use super::*;
 
    #[test]
+   fn the_rows_have_the_names_plugins_are_tested_with() {
+      let names = ROWS.iter().map(|(name, _)| *name).collect::<Vec<_>>();
+      assert_eq!(names, phoenix_runtime::capabilities::DESKTOP_MENU_ROWS);
+   }
+
+   #[test]
    fn every_row_is_looked_up_by_the_hash_of_its_key() {
       for label in ROWS.iter().flat_map(|(_, labels)| *labels) {
          assert_eq!(

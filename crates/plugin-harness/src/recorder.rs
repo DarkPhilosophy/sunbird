@@ -70,6 +70,7 @@ use phoenix_runtime::{
    WasmTab,
    account::FrontAccount,
    capabilities::{
+      self,
       MobileSlot,
       MobileTweak,
    },
@@ -1112,7 +1113,7 @@ impl Platform for Recorder {
    fn place_action(&self, id: u64, side: MenuSide, row: &str) -> Result<(), UiRefusal> {
       self.asked(format!("action_placed {side:?} {row:?}"), |host| {
          if host.desktop() {
-            Ok(())
+            capabilities::on_desktop_beside(row)
          } else {
             side.on_mobile(row)
          }
