@@ -68,6 +68,7 @@ use crate::{
       pages::PageSection,
       patches,
       profile,
+      slots::without_message,
       targets::Target,
       tree,
       wasm,
@@ -468,14 +469,15 @@ fn evaluate(contribution: ContributionId, place: Place) -> Vec<Op> {
             | Target::ServerAction
       )
    );
-   let pressed = if action || matches!(place, Place::MessageNear { .. }) {
-      let Some(context) = saved_context(&place) else {
-         return patches().evaluated(contribution, place, Outcome::Unsaved);
-      };
-      Some(context)
+   let (pressed, waits) = if action || matches!(place, Place::MessageNear { .. }) {
+      let (context, waits) = saved_context(&place);
+      (Some(context), waits)
    } else {
-      None
+      (None, false)
    };
+   if waits && !action {
+      return patches().evaluated(contribution, place, Outcome::Unsaved);
+   }
    let context = match pressed {
       Some(context) if action => context,
       pressed => {
@@ -516,6 +518,11 @@ fn evaluate(contribution: ContributionId, place: Place) -> Vec<Op> {
          .and_then(|engine| ui_evaluate(&engine, contribution, &place, &context))
    });
    outcome.map_or_else(Vec::new, |outcome| {
+      let outcome = if waits {
+         without_message(outcome)
+      } else {
+         outcome
+      };
       patches().evaluated(contribution, place, outcome)
    })
 }
@@ -828,14 +835,17 @@ pub fn press_context(place: &Place) -> UiContext {
    context
 }
 
-/// [`press_context`], or `None` for a message Phoenix has yet to save.
-fn saved_context(place: &Place) -> Option<UiContext> {
+/// [`press_context`], and whether it lacks a message Phoenix has yet to save.
+fn saved_context(place: &Place) -> (UiContext, bool) {
    let context = press_context(place);
    if context.message.is_some() || !matches!(place, Place::Message(_) | Place::MessageNear { .. }) {
-      return Some(context);
+      return (context, false);
+   }
+   if unsaved(place) {
+      return (context, true);
    }
    // It may have been saved since it was looked for.
-   (!unsaved(place)).then(|| press_context(place))
+   (press_context(place), false)
 }
 
 /// Whether the message at `place` is not saved, and new enough that Phoenix may
