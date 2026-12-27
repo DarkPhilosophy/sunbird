@@ -273,7 +273,9 @@ pub fn supports(target: MenuTarget) -> bool {
       MenuTarget::Guild => TARGET_ORIG[2].get().is_some(),
       MenuTarget::Folder => TARGET_ORIG[4].get().is_some(),
       MenuTarget::Status => STATUS_ORIG.get().is_some(),
-      MenuTarget::Attach => ATTACH_ORIG.get().is_some(),
+      // Its rows get the channel of the message box, which the store may not
+      // know yet.
+      MenuTarget::Attach => ATTACH_ORIG.get().is_some() && crate::composer::input::tracks_channel(),
       #[cfg(x86_desktop)]
       MenuTarget::MessageToolbar => crate::message_toolbar::ready(),
       #[cfg(not(x86_desktop))]
@@ -1595,8 +1597,8 @@ unsafe extern "C" fn attach_menu_detour(
       // SAFETY: `items` is the pane's argument, forwarded.
       unsafe {
          add_to_new(items, MenuTarget::Attach, || {
-            let here = phoenix_runtime::Platform::here(&crate::Desktop);
-            here.channel?.parse().ok().map(Target::Attach)
+            // The box this menu belongs to was drawn with it.
+            crate::composer::input::drawn_channel().map(Target::Attach)
          });
       }
    }
