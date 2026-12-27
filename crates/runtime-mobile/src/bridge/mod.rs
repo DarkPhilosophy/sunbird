@@ -32,6 +32,7 @@ use std::{
 #[cfg(target_os = "ios")] use ios as backend;
 #[cfg(target_os = "android")] use jni as backend;
 use phoenix_ui_mobile::{
+   DecodeError,
    Op,
    decode,
    encode,
@@ -45,6 +46,17 @@ pub enum Action {
    Pass,
    Drop,
    Replace(Vec<u8>),
+}
+
+/// Logs why a batch passes unread, and which Discord sent it: a new op shows
+/// up here first.
+pub fn undecodable(part: &str, err: &DecodeError) {
+   #[cfg(target_os = "android")]
+   if let Some(discord) = crate::discord_update::running() {
+      log::warn!("{part}: undecodable batch from Discord {discord}: {err}");
+      return;
+   }
+   log::warn!("{part}: undecodable batch: {err}");
 }
 
 /// Receives every UI-op batch Rust sends and every view event the host
