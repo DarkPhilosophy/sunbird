@@ -133,10 +133,13 @@ struct State {
    copied:   Vec<String>,
    /// How far each bar under a local message got, none as it goes.
    bars:     Vec<Option<f32>>,
-   /// Text the plugins typed into the message box, oldest first.
-   composed: Vec<String>,
+   /// Text the plugins typed into message boxes, oldest first, with the channel
+   /// each is in.
+   composed: Vec<(Option<u64>, String)>,
    /// What the user typed into the open channel's message box and has not sent.
    draft:    String,
+   /// The same for the message boxes on screen beside it, by channel.
+   beside:   BTreeMap<u64, String>,
    /// The banners the plugins showed, as title and body.
    banners:  Vec<(String, String)>,
    /// The themes and fonts the plugins have on.
@@ -325,6 +328,7 @@ impl Recorder {
             bars:     Vec::new(),
             composed: Vec::new(),
             draft:    String::new(),
+            beside:   BTreeMap::new(),
             banners:  Vec::new(),
             looks:    Vec::new(),
             sounds:   Vec::new(),
@@ -634,12 +638,16 @@ impl Recorder {
       self.with(|state| state.copied.clone())
    }
 
-   pub fn composed(&self) -> Vec<String> {
+   pub fn composed(&self) -> Vec<(Option<u64>, String)> {
       self.with(|state| state.composed.clone())
    }
 
    pub fn type_message(&self, text: &str) {
       self.with(|state| text.clone_into(&mut state.draft));
+   }
+
+   pub fn type_beside(&self, channel: u64, text: &str) {
+      self.with(|state| state.beside.insert(channel, text.to_owned()));
    }
 
    /// Whether a picker or a recording has an answer waiting.
@@ -1315,15 +1323,28 @@ impl Platform for Recorder {
       Ok(())
    }
 
-   fn insert_composer(&self, text: &str) -> Result<(), UiRefusal> {
-      record(format!("insert_composer {text:?}"));
-      self.with(|state| state.composed.push(text.to_owned()));
-      Ok(())
+   fn insert_composer(&self, channel: Option<u64>, text: &str) -> Result<(), UiRefusal> {
+      record(format!("insert_composer {channel:?} {text:?}"));
+      self.with(|state| {
+         let open = state.discord.open();
+         let shown = |channel| open == Some(channel) || state.beside.contains_key(&channel);
+         if channel.is_some_and(|channel| !shown(channel)) {
+            return Err(UiRefusal::Failed);
+         }
+         state.composed.push((channel.or(open), text.to_owned()));
+         Ok(())
+      })
    }
 
-   fn composer_text(&self) -> Option<String> {
+   fn composer_text(&self, channel: Option<u64>) -> Option<String> {
       record("composer_text".to_owned());
-      self.with(|state| state.discord.open().map(|_| state.draft.clone()))
+      self.with(|state| {
+         let open = state.discord.open();
+         match channel {
+            Some(channel) if open != Some(channel) => state.beside.get(&channel).cloned(),
+            _ => open.map(|_| state.draft.clone()),
+         }
+      })
    }
 
    fn start_gesture(&self, message: u64, gesture: Gesture) -> Result<(), UiRefusal> {

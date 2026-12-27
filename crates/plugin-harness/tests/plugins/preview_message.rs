@@ -67,3 +67,20 @@ scenario!(shows_where_the_setting_says, |app| {
    assert_eq!(app.attach_actions().len(), 1);
    assert!(app.has_button(MountSlot::ComposerActions));
 });
+
+scenario!(previews_the_message_box_its_menu_is_in, |app| {
+   if !matches!(app.host(), Host::Linux | Host::Windows) {
+      return;
+   }
+   let _channel = app.dm().open();
+   app.type_message("beside the thread");
+   let thread = app.dm();
+   app.type_beside(thread, "in the thread");
+   app.setting("shown").pick("menu");
+   app.attach_actions()[0].press(thread);
+
+   assert_eq!(app.toasts(), [""; 0]);
+   let preview = app.added().expect("the preview is in the thread");
+   assert_eq!(preview.content(), "in the thread");
+   assert!(preview.is_in(thread));
+});
