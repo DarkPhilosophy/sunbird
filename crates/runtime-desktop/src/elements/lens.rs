@@ -138,6 +138,8 @@ struct Taken {
 }
 
 thread_local! {
+   // The viewer branch can still need restoring after the lens is gone.
+   static ZOOMED: Cell<bool> = const { Cell::new(false) };
    static HOLD: RefCell<Option<Hold>> = const { RefCell::new(None) };
    static TAKEN: RefCell<Option<Taken>> = const { RefCell::new(None) };
    /// Whether the lens was laid out and waits for its picture.
@@ -222,7 +224,12 @@ unsafe extern "C" fn choose(
    previous: *const c_void,
 ) -> *mut c_void {
    #[expect(clippy::cast_possible_truncation, reason = "a factor for pixels")]
-   let zoom = HOLD.with_borrow(|hold| hold.as_ref().map_or(1.0, |hold| hold.lens.zoom as f32));
+   let zoom = HOLD.with(|hold| {
+      hold.try_borrow()
+         .ok()
+         .and_then(|held| held.as_ref().map(|h| h.lens.zoom as f32))
+         .unwrap_or(1.0)
+   });
    // SAFETY: Discord's own arguments but for the size.
    unsafe { SOURCE.wait().0(out, item, width * zoom, height * zoom, previous) }
 }
@@ -274,7 +281,7 @@ pub fn set(lens: Option<(u64, ImageLens)>) -> Result<(), UiRefusal> {
       // A press lives on the UI thread. Where this can't get there, the next
       // input ends it.
       crate::redraw::with_app(Box::new(|_| {
-         end_withdrawn();
+         check_hold();
       }));
    }
    Ok(())
@@ -395,35 +402,39 @@ fn glass(hold: &Hold) -> Option<RawAnyElement> {
    gpui::div_any(lens)
 }
 
-/// Starts or ends a press, during which the viewer takes the path of its own
-/// zoom and so loads a bigger source. Not longer: drawn at the viewer's size
-/// that looks jagged, and most pictures are opened without the lens.
-fn hold(new: Option<Hold>) -> Option<Hold> {
-   if let (Some((_, zoomed)), Some(state)) = (SOURCE.get(), phoenix_runtime::state()) {
-      // SAFETY: one byte, how far a short jump goes, written on the thread that
-      // draws the viewer. Both ways are Discord's.
-      let written = unsafe { apply_all(&state.image, std::slice::from_ref(zoomed), new.is_some()) };
-      if let Err(err) = written {
-         log::warn!("image lens: {err}");
-      }
+/// Use the viewer's zoomed source only during a press. If restoring the
+/// branch fails, remember it independently of the lens and retry on input.
+fn zoomed_source(on: bool) {
+   if ZOOMED.get() == on {
+      return;
    }
-   HOLD.replace(new)
+   let (Some((_, patch)), Some(state)) = (SOURCE.get(), phoenix_runtime::state()) else {
+      return;
+   };
+   // SAFETY: a short jump's one-byte displacement, on the viewer's UI
+   // thread. Both paths belong to Discord.
+   match unsafe { apply_all(&state.image, std::slice::from_ref(patch), on) } {
+      Ok(()) => ZOOMED.set(on),
+      Err(err) => log::warn!("image lens: {err}"),
+   }
 }
 
-/// Ends a press whose plugin took its lens back while the button was down.
-/// Whether there was one.
-fn end_withdrawn() -> bool {
-   let held = HOLD.try_with(|hold| Some(hold.try_borrow().ok()?.as_ref()?.id));
-   let Ok(Some(held)) = held else {
+/// Whether the press still belongs to a registered lens.
+fn check_hold() -> bool {
+   let held = HOLD.try_with(|hold| hold.try_borrow().map(|h| h.as_ref().map(|h| h.id)));
+   let Ok(Ok(id)) = held else {
       return false;
    };
-   let shown = *LENS.lock().unwrap_or_else(PoisonError::into_inner);
-   if shown.is_some_and(|(id, _)| id == held) {
-      return false;
+   if let Some(id) = id {
+      let shown = *LENS.lock().unwrap_or_else(PoisonError::into_inner);
+      if shown.is_some_and(|(current, _)| current == id) {
+         return true;
+      }
+      HOLD.take();
+      redraw::invalidate_or_fallback(&[Target::Lens]);
    }
-   hold(None);
-   redraw::invalidate_or_fallback(&[Target::Lens]);
-   true
+   zoomed_source(false);
+   false
 }
 
 /// `(self, &MouseDownEvent, phase, &Hitbox, &mut Window, &mut App)`.
@@ -446,7 +457,8 @@ unsafe fn press(
       }
       let lens = *LENS.lock().unwrap_or_else(PoisonError::into_inner);
       if let (Some((id, lens)), Some(at)) = (lens, press_position(event)) {
-         hold(Some(Hold {
+         zoomed_source(true);
+         HOLD.set(Some(Hold {
             id,
             lens,
             at,
@@ -466,8 +478,7 @@ pub unsafe fn input(event: *mut u8) -> Input {
    let Some(found) = LOCATED.get() else {
       return Input::Pass;
    };
-   let held = HOLD.try_with(|hold| hold.try_borrow().is_ok_and(|hold| hold.is_some()));
-   if held != Ok(true) || event.is_null() || end_withdrawn() {
+   if event.is_null() || !check_hold() {
       return Input::Pass;
    }
    let at = &found.input;
@@ -556,10 +567,11 @@ fn turn(lens: &mut ImageLens, delta: f64, shift: bool) {
 }
 
 /// Takes the lens away. Whether there was one, whose release is no click.
-fn let_go() -> bool {
-   let Some(hold) = hold(None) else {
+pub fn let_go() -> bool {
+   let Some(hold) = HOLD.take() else {
       return false;
    };
+   zoomed_source(false);
    redraw::invalidate_or_fallback(&[Target::Lens]);
    phoenix_runtime::wasm_lens_changed(hold.id, hold.lens.zoom, hold.lens.size);
    true
