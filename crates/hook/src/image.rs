@@ -2834,6 +2834,25 @@ mod tests {
    #[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
    const LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
+   /// Whether this is the process that runs the test `name` alone. Otherwise
+   /// starts it and expects the test to pass there.
+   #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+   fn in_its_own_process(name: &str) -> bool {
+      const CHILD: &str = "PHOENIX_HOOK_TEST_CHILD";
+      if std::env::var_os(CHILD).is_some() {
+         return true;
+      }
+      let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+      let out = child
+         .args([name, "--exact"])
+         .env(CHILD, "1")
+         .output()
+         .unwrap();
+      let text = String::from_utf8_lossy(&out.stdout);
+      assert!(out.status.success() && text.contains("1 passed"), "{out:?}");
+      false
+   }
+
    /// Has files run out while a call is replaced: whether threads still wait at
    /// it, `at`, once a replacement failed, and whether one did.
    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -2941,21 +2960,10 @@ mod tests {
       const TARGETS: [usize; 2] = [0x60, 0x1_0170];
       /// Windows waits until every thread has stopped, each time.
       const TURNS: usize = if cfg!(windows) { 20 } else { 200 };
-      #[cfg(target_os = "linux")]
-      const CHILD: &str = "PHOENIX_HOOK_TEST_CHILD";
 
-      // In a process of its own, whose files run out below.
+      // Files run out below.
       #[cfg(target_os = "linux")]
-      if std::env::var_os(CHILD).is_none() {
-         let name = "image::tests::a_call_is_replaced_while_threads_run_it";
-         let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-         let out = child
-            .args([name, "--exact"])
-            .env(CHILD, "1")
-            .output()
-            .unwrap();
-         let text = String::from_utf8_lossy(&out.stdout);
-         assert!(out.status.success() && text.contains("1 passed"), "{out:?}");
+      if !in_its_own_process("image::tests::a_call_is_replaced_while_threads_run_it") {
          return;
       }
 
