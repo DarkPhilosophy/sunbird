@@ -10,11 +10,6 @@ use std::{
       PoisonError,
    },
 };
-#[cfg(any(unix, windows))]
-use std::{
-   thread,
-   time::Duration,
-};
 #[cfg(unix)]
 use std::{
    ffi::{
@@ -519,7 +514,7 @@ impl Image<'static> {
       }
       // SAFETY: forwarded from the caller, and `restore` holds each slot's
       // page.
-      unsafe { swap_protected(writes, Duration::ZERO, page_size, &restore) }
+      unsafe { swap_protected(writes, || (), page_size, &restore) }
    }
 }
 
@@ -552,7 +547,7 @@ pub unsafe fn swap_words(writes: &[(usize, usize)]) -> Result<Vec<usize>, crate:
       return unsafe { swap_code(writes, page_size, &restore) };
    }
    // SAFETY: forwarded from the caller, and `restore` holds each slot's page.
-   unsafe { swap_protected(writes, Duration::ZERO, page_size, &restore) }
+   unsafe { swap_protected(writes, || (), page_size, &restore) }
 }
 
 /// [`swap_protected`] for code pages. A signed image's `__TEXT` never takes
@@ -744,9 +739,9 @@ fn region_protection(addr: usize) -> Option<c_int> {
 }
 
 /// Swaps each `(slot, value)` pair with every page in `restore` made writable,
-/// a `pause` before each, then gives each page its protection back. Nothing can
-/// fail after the first swap. A page that stays writable after
-/// a failed restore is left that way, since the swap has already landed.
+/// and calls `between` before each, then gives each page its protection back.
+/// Nothing can fail after the first swap. A page that stays writable after a
+/// failed restore is left that way, since the swap has already landed.
 ///
 /// # Safety
 ///
@@ -755,7 +750,7 @@ fn region_protection(addr: usize) -> Option<c_int> {
 #[cfg(unix)]
 unsafe fn swap_protected(
    writes: &[(usize, usize)],
-   pause: Duration,
+   between: fn(),
    page_size: usize,
    restore: &[(usize, c_int)],
 ) -> Result<Vec<usize>, crate::Error> {
@@ -785,7 +780,7 @@ unsafe fn swap_protected(
    let previous = writes
       .iter()
       .map(|&(slot, value)| {
-         thread::sleep(pause);
+         between();
          // SAFETY: the caller guarantees aligned slots, now writable.
          unsafe { AtomicUsize::from_ptr(slot as *mut usize) }.swap(value, Ordering::AcqRel)
       })
@@ -914,11 +909,11 @@ impl Image<'static> {
 /// either value.
 pub unsafe fn swap_words(writes: &[(usize, usize)]) -> Result<Vec<usize>, crate::Error> {
    // SAFETY: forwarded from the caller.
-   unsafe { swap_paced(writes, Duration::ZERO) }
+   unsafe { swap_paced(writes, || ()) }
 }
 
 #[cfg(all(unix, not(target_vendor = "apple")))]
-/// [`swap_words`] in the order of `writes` with a `pause` before each, after
+/// [`swap_words`] in the order of `writes`, with `between` before each, after
 /// everything that can fail.
 ///
 /// # Safety
@@ -926,7 +921,7 @@ pub unsafe fn swap_words(writes: &[(usize, usize)]) -> Result<Vec<usize>, crate:
 /// As for [`swap_words`].
 unsafe fn swap_paced(
    writes: &[(usize, usize)],
-   pause: Duration,
+   between: fn(),
 ) -> Result<Vec<usize>, crate::Error> {
    // SAFETY: sysconf has no preconditions.
    let page_size = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(4096);
@@ -949,7 +944,7 @@ unsafe fn swap_paced(
          }
       })?;
    // SAFETY: forwarded from the caller, and `restore` holds each slot's page.
-   unsafe { swap_protected(writes, pause, page_size, &restore) }
+   unsafe { swap_protected(writes, between, page_size, &restore) }
 }
 
 #[cfg(all(unix, not(target_vendor = "apple")))]
@@ -1002,7 +997,6 @@ pub(crate) mod win32 {
          read: *mut usize,
       ) -> i32;
       pub fn GetSystemInfo(info: *mut SystemInfo);
-      #[cfg(target_arch = "aarch64")]
       pub fn FlushInstructionCache(process: *mut c_void, addr: *const c_void, size: usize) -> i32;
       pub fn VirtualAlloc(addr: *const c_void, size: usize, kind: u32, protect: u32)
       -> *mut c_void;
@@ -1024,6 +1018,52 @@ pub(crate) mod win32 {
          filename: *mut u16,
          size: u32,
       ) -> u32;
+   }
+
+   #[cfg(target_arch = "x86_64")]
+   #[link(name = "kernel32")]
+   unsafe extern "system" {
+      pub fn GetCurrentThreadId() -> u32;
+      pub fn GetThreadId(thread: *mut c_void) -> u32;
+      pub fn SuspendThread(thread: *mut c_void) -> u32;
+      pub fn GetThreadContext(thread: *mut c_void, context: *mut Context) -> i32;
+      pub fn ResumeThread(thread: *mut c_void) -> u32;
+      pub fn WaitForSingleObject(object: *mut c_void, milliseconds: u32) -> u32;
+      pub fn CloseHandle(object: *mut c_void) -> i32;
+   }
+
+   #[cfg(target_arch = "x86_64")]
+   #[link(name = "ntdll")]
+   unsafe extern "system" {
+      pub fn NtGetNextThread(
+         process: *mut c_void,
+         last: *mut c_void,
+         access: u32,
+         attributes: u32,
+         flags: u32,
+         next: *mut *mut c_void,
+      ) -> i32;
+   }
+
+   /// `CONTEXT` of x86-64, 1232 bytes.
+   #[cfg(target_arch = "x86_64")]
+   #[repr(C, align(16))]
+   pub struct Context {
+      home:  [u64; 6],
+      flags: u32,
+      rest:  [u8; 1180],
+   }
+
+   #[cfg(target_arch = "x86_64")]
+   impl Context {
+      /// Asks for `CONTEXT_CONTROL`.
+      pub const fn control() -> Self {
+         Self {
+            home:  [0; 6],
+            flags: 0x0010_0001,
+            rest:  [0; 1180],
+         }
+      }
    }
 }
 
@@ -1191,19 +1231,18 @@ impl Image<'static> {
 /// either value.
 pub unsafe fn swap_words(writes: &[(usize, usize)]) -> Result<Vec<usize>, crate::Error> {
    // SAFETY: forwarded from the caller.
-   unsafe { swap_paced(writes, Duration::ZERO) }
+   unsafe { swap_held(writes, || Ok(())) }
 }
 
 #[cfg(windows)]
-/// [`swap_words`] in the order of `writes` with a `pause` before each, after
-/// everything that can fail.
+/// [`swap_words`] while what `hold` returns is there.
 ///
 /// # Safety
 ///
 /// As for [`swap_words`].
-unsafe fn swap_paced(
+unsafe fn swap_held<T>(
    writes: &[(usize, usize)],
-   pause: Duration,
+   hold: impl FnOnce() -> Result<T, crate::Error>,
 ) -> Result<Vec<usize>, crate::Error> {
    let mut info = win32::SystemInfo {
       arch_or_oem: 0,
@@ -1225,7 +1264,11 @@ unsafe fn swap_paced(
       .lock()
       .unwrap_or_else(std::sync::PoisonError::into_inner);
    let mut restore = Vec::with_capacity(pages.len());
-   for page in pages {
+   let mut previous = Vec::with_capacity(writes.len());
+   // `hold` may stop a thread in the middle of an allocation, so until it is
+   // dropped nothing here allocates, frees or takes a lock.
+   let others = hold()?;
+   for &page in &pages {
       let mut old = 0u32;
       // SAFETY: `page` is a mapped page in this process.
       if unsafe {
@@ -1252,23 +1295,91 @@ unsafe fn swap_paced(
       restore.push((page, old));
    }
 
-   let previous = writes
-      .iter()
-      .map(|&(slot, value)| {
-         thread::sleep(pause);
-         // SAFETY: the caller guarantees aligned, mapped slots, now writable.
-         unsafe { AtomicUsize::from_ptr(slot as *mut usize) }.swap(value, Ordering::AcqRel)
-      })
-      .collect();
+   previous.extend(writes.iter().map(|&(slot, value)| {
+      // SAFETY: the caller guarantees aligned, mapped slots, now writable.
+      unsafe { AtomicUsize::from_ptr(slot as *mut usize) }.swap(value, Ordering::AcqRel)
+   }));
 
    // A page left writable after a failed restore stays that way: the swap
    // has landed, and reporting an error would hide it from the caller.
-   for (page, prot) in restore {
+   for &(page, prot) in &restore {
       let mut ignored = 0u32;
       // SAFETY: restoring the page's original protection.
       unsafe { win32::VirtualProtect(page as *mut c_void, page_size, prot, &raw mut ignored) };
    }
+   drop(others);
    Ok(previous)
+}
+
+/// Every other thread of this process, suspended until dropped. Listing them
+/// takes no memory from the heap, which one of them may hold the lock of.
+#[cfg(all(windows, target_arch = "x86_64"))]
+struct Suspended(Vec<*mut c_void>);
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+impl Suspended {
+   fn others() -> Result<Self, crate::Error> {
+      const MOST: usize = 4096;
+      /// To suspend it, read its context and ID, and wait for its end.
+      const ACCESS: u32 = 0x0010_0000 | 0x0800 | 0x0008 | 0x0002;
+      const NO_MORE_ENTRIES: i32 = 0x8000_001A_u32.cast_signed();
+      /// Makes an `NTSTATUS` one of the codes `std` can name.
+      const FROM_NT: i32 = 0x1000_0000;
+      /// How many milliseconds a thread that can't be suspended has to end.
+      const ENDS: u32 = 100;
+
+      let failed = |source| Err(crate::Error::Protect { addr: 0, source });
+      let mut suspended = Self(Vec::with_capacity(MOST));
+      // SAFETY: neither has preconditions.
+      let (process, this) = unsafe { (win32::GetCurrentProcess(), win32::GetCurrentThreadId()) };
+      // A thread started meanwhile comes last, and once all are suspended none
+      // is left to start one.
+      while suspended.0.len() < MOST {
+         let last = suspended.0.last().copied().unwrap_or_default();
+         let mut thread = std::ptr::null_mut();
+         // SAFETY: `last` is null or the thread it returned before.
+         let status =
+            unsafe { win32::NtGetNextThread(process, last, ACCESS, 0, 0, &raw mut thread) };
+         if status == NO_MORE_ENTRIES {
+            return Ok(suspended);
+         }
+         if status < 0 {
+            return failed(std::io::Error::from_raw_os_error(status | FROM_NT));
+         }
+         suspended.0.push(thread);
+         let mut context = win32::Context::control();
+         // SAFETY: an open thread with these rights. `SuspendThread` returns
+         // before the thread stops, and `GetThreadContext` waits until it has.
+         let stopped = unsafe {
+            win32::GetThreadId(thread) == this
+               || win32::SuspendThread(thread) != u32::MAX
+                  && win32::GetThreadContext(thread, &raw mut context) != 0
+         };
+         let source = std::io::Error::last_os_error();
+         // SAFETY: as above. A thread on its way out can't be suspended.
+         if !stopped && unsafe { win32::WaitForSingleObject(thread, ENDS) } != 0 {
+            return failed(source);
+         }
+      }
+      failed(std::io::ErrorKind::OutOfMemory.into())
+   }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+impl Drop for Suspended {
+   fn drop(&mut self) {
+      // SAFETY: the threads `others` opened. What it did not suspend, its own
+      // and the last after an error, has no count to lower or gets it back.
+      unsafe {
+         win32::FlushInstructionCache(win32::GetCurrentProcess(), std::ptr::null(), 0);
+         for &thread in &self.0 {
+            win32::ResumeThread(thread);
+         }
+         for &thread in &self.0 {
+            win32::CloseHandle(thread);
+         }
+      }
+   }
 }
 
 #[cfg(any(unix, windows))]
@@ -1281,6 +1392,19 @@ impl Image<'static> {
    /// No thread runs or reads the bytes while they are written, which spans
    /// more than one atomic write when they cross a word boundary.
    pub unsafe fn write_code(&self, addr: usize, bytes: &[u8]) -> Result<(), crate::Error> {
+      let writes = self.words(addr, bytes)?;
+      // SAFETY: aligned words in this module, under the caller's guarantee.
+      unsafe { self.swap_words(&writes) }?;
+      // SAFETY: the range was just written and stays mapped.
+      #[cfg(all(any(target_os = "linux", windows), target_arch = "aarch64"))]
+      unsafe {
+         flush_icache(addr, bytes.len());
+      }
+      Ok(())
+   }
+
+   /// The aligned words that `bytes` at `addr` cover, with them in place.
+   fn words(&self, addr: usize, bytes: &[u8]) -> Result<Vec<(usize, usize)>, crate::Error> {
       const WORD: usize = size_of::<usize>();
       let span = addr..addr + bytes.len();
       let mut writes = Vec::new();
@@ -1296,14 +1420,7 @@ impl Image<'static> {
          }
          writes.push((word, usize::from_le_bytes(current)));
       }
-      // SAFETY: aligned words in this module, under the caller's guarantee.
-      unsafe { self.swap_words(&writes) }?;
-      // SAFETY: the range was just written and stays mapped.
-      #[cfg(all(any(target_os = "linux", windows), target_arch = "aarch64"))]
-      unsafe {
-         flush_icache(addr, bytes.len());
-      }
-      Ok(())
+      Ok(writes)
    }
 
    /// Refuses, since the call-site hook only rewrites x86 calls. The macOS
@@ -1373,40 +1490,69 @@ impl Image<'static> {
    /// cross a word boundary. A thread that comes to it halfway waits in a jump
    /// to itself, whose two bytes come and go in one atomic write.
    ///
+   /// A core may go on with bytes it fetched before a write. So before each of
+   /// them, `membarrier` has every thread of the process run a serializing
+   /// instruction, which discards those.
+   ///
    /// # Safety
    ///
    /// A whole instruction is at `at`, and a thread that ran the old one can go
    /// on behind `code`.
-   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+   #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
    unsafe fn write_running(&self, at: usize, code: &[u8]) -> Result<(), crate::Error> {
       const WAIT: [u8; 2] = [0xEB, 0xFE];
-      /// Far longer than a core holds on to bytes it fetched before a write.
-      const FETCHED: Duration = Duration::from_millis(1);
-      const WORD: usize = size_of::<usize>();
+      const SYNC_CORE: libc::c_int = 1 << 5;
+      const REGISTER_SYNC_CORE: libc::c_int = 1 << 6;
 
-      let start = at & !(WORD - 1);
-      let head = at - start;
-      if head == WORD - 1 {
-         return Err(crate::Error::Attach {
+      let refuse = |message: String| {
+         Err(crate::Error::Attach {
             backend: "call",
-            target:  at,
-            message: "its first two bytes are in two words".to_owned(),
-         });
+            target: at,
+            message,
+         })
+      };
+      if at % size_of::<usize>() == size_of::<usize>() - 1 {
+         return refuse("its first two bytes are in two words".to_owned());
       }
-      let mut bytes = self
-         .read(start, (head + code.len()).next_multiple_of(WORD))
-         .ok_or(crate::Error::Unmapped { addr: at })?
-         .to_vec();
-      let mut writes = Vec::new();
-      let (first, rest) = code.split_at(WAIT.len());
-      for (from, part) in [(head, &WAIT[..]), (head + WAIT.len(), rest), (head, first)] {
-         bytes[from..from + part.len()].copy_from_slice(part);
-         let words = bytes.as_chunks().0.iter().copied();
-         writes.extend((start..).step_by(WORD).zip(words.map(usize::from_le_bytes)));
+      let membarrier = |command: libc::c_int| {
+         // SAFETY: neither command touches memory.
+         unsafe { libc::syscall(libc::SYS_membarrier, command, 0, 0) == 0 }
+      };
+      if !membarrier(REGISTER_SYNC_CORE) || !membarrier(SYNC_CORE) {
+         return refuse(format!("membarrier: {}", std::io::Error::last_os_error()));
       }
+      let mut writes = self.words(at, &WAIT)?;
+      writes.extend(self.words(at, &[&WAIT, &code[WAIT.len()..]].concat())?);
+      writes.extend(self.words(at, code)?);
+      let sync = || {
+         // It worked above and does until a reboot, says its manual. The kernel
+         // can only be out of memory for a moment.
+         // SAFETY: as above.
+         while unsafe { libc::syscall(libc::SYS_membarrier, SYNC_CORE, 0, 0) } != 0 {
+            std::hint::spin_loop();
+         }
+      };
       // SAFETY: aligned words in this module. A thread runs the old call, waits
       // at it, or runs the new one, and nothing fails while one waits.
-      unsafe { swap_paced(&writes, FETCHED) }?;
+      unsafe { swap_paced(&writes, sync) }?;
+      Ok(())
+   }
+
+   /// Writes the instruction `code` over the one at `at`, as long, while every
+   /// other thread is suspended.
+   ///
+   /// Windows has no call that promises what `membarrier` does on Linux:
+   /// `FlushProcessWriteBuffers` is only documented to make writes visible.
+   ///
+   /// # Safety
+   ///
+   /// A whole instruction is at `at`, and a thread that ran the old one can go
+   /// on behind `code`.
+   #[cfg(all(windows, target_arch = "x86_64"))]
+   unsafe fn write_running(&self, at: usize, code: &[u8]) -> Result<(), crate::Error> {
+      let writes = self.words(at, code)?;
+      // SAFETY: aligned words in this module, which no thread runs meanwhile.
+      unsafe { swap_held(&writes, Suspended::others) }?;
       Ok(())
    }
 
@@ -2587,7 +2733,7 @@ mod tests {
       assert_eq!(unsafe { call() }, 2);
    }
 
-   #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+   #[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
    fn image_of(segments: Vec<Segment<'static>>) -> Image<'static> {
       Image {
          path: String::new(),
@@ -2668,22 +2814,101 @@ mod tests {
       assert_eq!(call(), 2);
    }
 
+   /// Has files run out while a call is replaced: whether threads still wait at
+   /// it, `at`, once a replacement failed, and whether one did.
    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+   fn out_of_files<'scope>(
+      scope: &'scope std::thread::Scope<'scope, '_>,
+      at: usize,
+      replace: &impl Fn(usize) -> Result<(), crate::Error>,
+   ) -> (bool, bool) {
+      use std::{
+         sync::{
+            Arc,
+            atomic::AtomicBool,
+         },
+         thread,
+         time::{
+            Duration,
+            Instant,
+         },
+      };
+
+      let refused = Arc::new(AtomicBool::new(false));
+      let failed = Arc::clone(&refused);
+      let watch = scope.spawn(move || {
+         // SAFETY: the aligned word with the first byte of the call, which
+         // stays mapped. A relaxed load only needs to read it.
+         let word = unsafe { AtomicUsize::from_ptr((at / 8 * 8) as *mut usize) };
+         let waits = || word.load(Ordering::Relaxed).to_le_bytes()[at % 8] == 0xEB;
+         let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+         // SAFETY: a plain query, then a limit no higher than it.
+         unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) };
+         let set = |rlim_cur| unsafe {
+            libc::setrlimit(libc::RLIMIT_NOFILE, &libc::rlimit { rlim_cur, ..limit })
+         };
+         while !waits() {
+            std::hint::spin_loop();
+         }
+         set(0);
+         // The replacement under way ends, however long that takes, and the
+         // next one can't open its file. One that never ends runs out of time.
+         let start = Instant::now();
+         while !failed.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(30) {
+            thread::sleep(Duration::from_millis(1));
+         }
+         let stuck = waits();
+         set(limit.rlim_cur);
+         stuck
+      });
+      for turn in (1..).take_while(|_| !watch.is_finished()) {
+         if replace(turn).is_err() {
+            refused.store(true, Ordering::Release);
+         }
+      }
+      (watch.join().unwrap(), refused.load(Ordering::Relaxed))
+   }
+
+   /// Has the kernel know no `membarrier` for the calling thread any more.
+   #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+   fn no_membarrier() {
+      let step = |code, jf, k| libc::sock_filter { code, jt: 0, jf, k };
+      let number = u32::try_from(libc::SYS_membarrier).unwrap();
+      let mut steps = [
+         step(0x20, 0, 0),      // load the call's number
+         step(0x15, 1, number), // skip one unless it is this
+         step(0x06, 0, libc::SECCOMP_RET_ERRNO | libc::ENOSYS.cast_unsigned()),
+         step(0x06, 0, libc::SECCOMP_RET_ALLOW),
+      ];
+      let filter = libc::sock_fprog {
+         len:    4,
+         filter: steps.as_mut_ptr(),
+      };
+      // SAFETY: the kernel copies the four steps.
+      unsafe {
+         assert_eq!(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
+         assert_eq!(
+            libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &raw const filter),
+            0
+         );
+      }
+   }
+
+   #[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
    #[test]
    fn a_call_is_replaced_while_threads_run_it() {
-      use std::{
-         sync::atomic::AtomicBool,
-         time::Instant,
-      };
+      use std::sync::atomic::AtomicBool;
 
       const LEN: usize = 0x1_1000;
       /// Two bytes before a cache line ends.
       const CALL: usize = 62;
       /// Their distances differ on both sides of that. A mix leads to an `int3`.
       const TARGETS: [usize; 2] = [0x60, 0x1_0170];
+      #[cfg(target_os = "linux")]
       const CHILD: &str = "PHOENIX_HOOK_TEST_CHILD";
 
       // In a process of its own, whose files run out below.
+      #[cfg(target_os = "linux")]
       if std::env::var_os(CHILD).is_none() {
          let name = "image::tests::a_call_is_replaced_while_threads_run_it";
          let mut child = std::process::Command::new(std::env::current_exe().unwrap());
@@ -2699,11 +2924,7 @@ mod tests {
       };
       // SAFETY: a fresh mapping of `LEN` bytes, written before anything runs.
       let (image, page) = unsafe {
-         let all = libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC;
-         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
-         let page = libc::mmap(std::ptr::null_mut(), LEN, all, flags, -1, 0);
-         assert_ne!(page, libc::MAP_FAILED);
-         let page = page.cast::<u8>();
+         let page = alloc_exec(0, LEN).unwrap() as *mut u8;
          page.write_bytes(0xCC, LEN);
          let put = |at: usize, code: &[u8]| {
             std::ptr::copy_nonoverlapping(code.as_ptr(), page.add(at), code.len());
@@ -2714,8 +2935,11 @@ mod tests {
          for (target, answer) in TARGETS.into_iter().zip(1..) {
             put(target, &[0xB8, answer, 0, 0, 0, 0xC3]); // mov eax, answer; ret
          }
-         let code = libc::PROT_READ | libc::PROT_EXEC;
-         assert_eq!(libc::mprotect(page.cast(), LEN, code), 0);
+         #[cfg(target_os = "linux")]
+         {
+            let code = libc::PROT_READ | libc::PROT_EXEC;
+            assert_eq!(libc::mprotect(page.cast(), LEN, code), 0);
+         }
          let image = image_of(vec![Segment {
             addr:       page as usize,
             bytes:      Cow::Borrowed(slice::from_raw_parts(page, LEN)),
@@ -2726,55 +2950,39 @@ mod tests {
       };
       // SAFETY: the function around `CALL`, which returns what it calls returns.
       let call = unsafe { std::mem::transmute::<usize, extern "C" fn() -> u32>(page + CALL - 4) };
-      let (done, refused) = (AtomicBool::new(false), AtomicBool::new(false));
+      // SAFETY: a call to the other target, which also takes nothing.
+      let replace =
+         |turn: usize| unsafe { image.write_running(page + CALL, &to(TARGETS[turn % 2])) };
+      let done = AtomicBool::new(false);
       std::thread::scope(|scope| {
          for _ in 0..2 {
             scope.spawn(|| {
                while !done.load(Ordering::Relaxed) {
                   assert!(matches!(call(), 1 | 2));
+                  // One of them may hold the heap's lock when it is suspended.
+                  drop(std::hint::black_box(vec![0_u8; 64]));
                }
             });
          }
-         // SAFETY: a call to the other target, which also takes nothing.
-         let replace =
-            |turn: usize| unsafe { image.write_running(page + CALL, &to(TARGETS[turn % 2])) };
          let replaced = (1..=200).all(|turn| replace(turn).is_ok()) && call() == 1;
 
-         let out_of_files = scope.spawn(|| {
-            // SAFETY: the aligned word with the first byte of the call, which
-            // stays mapped. A relaxed load only needs to read it.
-            let word = unsafe { AtomicUsize::from_ptr((page + CALL / 8 * 8) as *mut usize) };
-            let waits = || word.load(Ordering::Relaxed).to_le_bytes()[CALL % 8] == 0xEB;
-            let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
-            // SAFETY: a plain query, then a limit no higher than it.
-            unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) };
-            let set = |rlim_cur| unsafe {
-               libc::setrlimit(libc::RLIMIT_NOFILE, &libc::rlimit { rlim_cur, ..limit })
-            };
-            while !waits() {
-               std::hint::spin_loop();
-            }
-            set(0);
-            // The replacement under way ends, however long that takes, and the
-            // next one can't open its file. One that never ends runs out of time.
-            let start = Instant::now();
-            while !refused.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(30) {
-               thread::sleep(Duration::from_millis(1));
-            }
-            let stuck = waits();
-            set(limit.rlim_cur);
-            stuck
-         });
-         for turn in (1..).take_while(|_| !out_of_files.is_finished()) {
-            if replace(turn).is_err() {
-               refused.store(true, Ordering::Release);
-            }
-         }
+         #[cfg(target_os = "linux")]
+         let (stuck, refused) = out_of_files(scope, page + CALL, &replace);
          done.store(true, Ordering::Relaxed);
          assert!(replaced);
-         assert!(!out_of_files.join().unwrap(), "threads wait at the call");
-         assert!(refused.load(Ordering::Relaxed), "no file was opened");
+         #[cfg(target_os = "linux")]
+         {
+            assert!(!stuck, "threads wait at the call");
+            assert!(refused, "no file was opened");
+         }
       });
+      #[cfg(target_os = "linux")]
+      {
+         let before = call();
+         no_membarrier();
+         assert!(replace(1).is_err() && replace(2).is_err());
+         assert_eq!(call(), before);
+      }
    }
 
    #[test]
