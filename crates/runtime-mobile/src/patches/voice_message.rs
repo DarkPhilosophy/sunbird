@@ -15,6 +15,7 @@ use std::{
       self,
       File,
    },
+   iter,
    mem,
    os::unix::fs::{
       FileExt,
@@ -72,6 +73,8 @@ pub static WAVE: Holds = Holds::new();
 const FRAME: Duration = Duration::from_millis(67);
 /// Longer than Discord ever says nothing while a message plays.
 const SILENT: Duration = Duration::from_millis(600);
+/// How many batches may fail to arrive before a message is given up.
+const TRIES: u32 = 15;
 
 /// How tall Discord's lowest and highest bar are.
 const LOW: f32 = 2.0;
@@ -95,19 +98,23 @@ pub struct Player {
    /// Distinguishes two plays of the same message, even when the file changed.
    turn:    u64,
    running: bool,
-   /// Failed to match this play to a file. Wait for another play, not another
-   /// frame.
+   /// Failed to match this play to a file or to draw it. Wait for another play,
+   /// not another frame.
    refused: bool,
+   /// How many batches of this play did not arrive.
+   missed:  u32,
    /// Whether the app is in the background.
    away:    bool,
 }
 
 struct Row {
-   bars:  Vec<Bar>,
+   bars:     Vec<Bar>,
    /// Whether the button beside the bars pauses.
-   plays: bool,
-   /// Whether the bars have a look of ours.
-   ours:  bool,
+   plays:    bool,
+   /// Whether the bars have a look of ours, or may have.
+   ours:     bool,
+   /// Whether they certainly have the height of ours.
+   laid_out: bool,
 }
 
 /// A bar's node, and the height Discord gave it.
@@ -132,6 +139,7 @@ struct Playing {
 impl Row {
    /// What gives the bars Discord's look back, if they are ours.
    fn give_back(&mut self) -> Vec<Op> {
+      self.laid_out = false;
       if !mem::take(&mut self.ours) {
          return Vec::new();
       }
@@ -172,6 +180,7 @@ impl Player {
       }
       self.turn += 1;
       self.refused = false;
+      self.missed = 0;
       self.playing = Some(Playing {
          turn: self.turn,
          id: id.to_owned(),
@@ -184,7 +193,9 @@ impl Player {
       Some(self.turn)
    }
 
-   /// The row of the message that plays, the only one with a pause button.
+   /// The row of the message that plays, the only one with a pause button. No
+   /// id links the two, but Discord turns the button of a message back a tenth
+   /// of a second before it reports the next.
    fn row(&self) -> Option<i32> {
       let mut rows = self.rows.iter().filter(|(_, row)| row.plays);
       let row = rows.next().map(|(&id, _)| id);
@@ -229,13 +240,14 @@ impl Player {
          .collect::<Vec<_>>();
       let row = playing.and_then(|id| self.rows.get_mut(&id));
       if let Some(row) = row {
-         let ours = mem::replace(&mut row.ours, true);
+         row.ours = true;
+         let laid_out = mem::replace(&mut row.laid_out, true);
          for (bar, [tall, up]) in row.bars.iter().zip(looks) {
             let mut props = vec![
                (prop!("scaleY"), Value::F64((tall / HIGH).into())),
                (prop!("translateY"), Value::F64((-up).into())),
             ];
-            if !ours {
+            if !laid_out {
                // Set the layout height once. Scaling needs no layout.
                props.push((Prop::HEIGHT, Value::F64(HIGH.into())));
             }
@@ -264,17 +276,59 @@ impl Player {
       }
    }
 
-   /// Ends `turn`. Returns what gives the bars their own look back, unless
-   /// another message plays by now.
-   fn stop(&mut self, turn: u64) -> Vec<Op> {
-      if self.playing.as_ref().is_some_and(|last| last.turn != turn) {
+   /// What to send once `drawn` was made of what was known at `start`, when
+   /// `row` showed `turn`. Nothing drawn ends the turn, for good if it
+   /// `failed`.
+   fn answer(
+      &mut self,
+      turn: u64,
+      row: Option<i32>,
+      start: Instant,
+      drawn: &[[f32; 2]],
+      failed: bool,
+   ) -> Vec<Op> {
+      // Another message, a seek or a newer report may have overtaken the read.
+      if self.turn != turn || self.playing.as_ref().is_some_and(|last| last.at > start) {
          return Vec::new();
       }
-      self.running = false;
+      if drawn.is_empty() || self.playing.is_none() || !wanted() {
+         self.refused = failed;
+         return self.stop();
+      }
+      // So may have a recycled row.
+      if self.row() != row {
+         return Vec::new();
+      }
+      self.draw(drawn)
+   }
+
+   /// Ends what plays. Returns what gives the bars their own look back.
+   fn stop(&mut self) -> Vec<Op> {
       if !self.refused {
          self.playing = None;
       }
       self.rows.values_mut().flat_map(Row::give_back).collect()
+   }
+
+   /// Hears whether the last batch `arrived`. Returns whether the thread is
+   /// done: nothing plays and all bars have their own look, or nothing arrives.
+   fn settle(&mut self, arrived: bool) -> bool {
+      if !arrived {
+         // Some of it may have, so the next one says everything again.
+         self.missed += 1;
+         for row in self.rows.values_mut() {
+            row.ours = true;
+            row.laid_out = false;
+         }
+      }
+      let lost = self.missed >= TRIES;
+      let plays = self.playing.is_some() && !self.refused;
+      if !lost && (plays || self.rows.values().any(|row| row.ours)) {
+         return false;
+      }
+      self.refused |= lost;
+      self.running = false;
+      true
    }
 }
 
@@ -338,19 +392,22 @@ impl Patches {
       })
    }
 
-   /// Whether the button beside `bars` pauses.
+   /// Whether the button beside `bars` pauses, in a row that nothing took out
+   /// of the tree.
    fn pauses(mirror: &Mirror, bars: i32) -> bool {
-      Self::player_of(mirror, bars)
-         .and_then(|player| {
-            mirror.search(player, 3, &|node| {
-               match mirror.uri(node)? {
-                  "res://ic_mana_pause" => Some(true),
-                  "res://ic_mana_play" => Some(false),
-                  _ => None,
-               }
-            })
-         })
-         .unwrap_or(false)
+      Self::player_of(mirror, bars).is_some_and(|player| {
+         let pauses = mirror.search(player, 3, &|node| {
+            match mirror.uri(node)? {
+               "res://ic_mana_pause" => Some(true),
+               "res://ic_mana_play" => Some(false),
+               _ => None,
+            }
+         });
+         // Bounded, should reused ids ever close a circle.
+         let up = iter::successors(Some(player), |&id| mirror.parent(id)).take(256);
+         let mut held = up.clone().zip(up.skip(1));
+         pauses == Some(true) && held.all(|(kid, parent)| mirror.kids(parent).contains(&kid))
+      })
    }
 
    /// Keeps the heights `ops` give the bars of voice messages. Returns what
@@ -364,82 +421,78 @@ impl Patches {
       let rows = &mut self.player.rows;
       let mut out = Vec::new();
       let mirror = &self.mirror;
+      // What gives bars back is sent after the whole batch, so the last height
+      // in it counts.
+      let mut heights = HashMap::new();
+      for op in ops {
+         if let Op::Create { id, props, .. } | Op::Update { id, props } = op
+            && let Some(height) = get_prop(props, Prop::HEIGHT)
+         {
+            heights.insert(*id, height);
+         }
+      }
       rows.retain(|&id, row| {
          let count = row.bars.len();
          row.bars
             .retain(|bar| !deleted.contains(&bar.id) && !created.contains_key(&bar.id));
-         if row.bars.len() != count
-            || created.contains_key(&id)
-            || Self::player_of(mirror, id).is_none()
-         {
-            out.extend(row.give_back());
-            return false;
+         let whole = row.bars.len() == count
+            && !created.contains_key(&id)
+            && Self::player_of(mirror, id).is_some();
+         let mut other = !whole;
+         for bar in &mut row.bars {
+            if let Some(&height) = heights.get(&bar.id) {
+               bar.height = height.clone();
+               other = true;
+            }
          }
-         true
+         if other {
+            out.extend(row.give_back());
+         }
+         whole
       });
-      let mut changed = Vec::new();
       for op in ops {
-         match op {
-            Op::Children { id, .. } | Op::ChildEdits { id, .. } => {
-               let mut old = rows.remove(id);
-               if let Some(row) = &mut old {
-                  out.extend(row.give_back());
-               }
-               let kids = mirror.kids(*id);
-               if !(5..=SPAN / 3).contains(&kids.len()) || Self::player_of(mirror, *id).is_none() {
-                  continue;
-               }
-               // Nothing else is as narrow and as tall.
-               let bars = kids.iter().map(|&id| {
-                  let Some((kind, props)) = created.get(&id) else {
-                     let old = &mut old.as_mut()?.bars;
-                     let at = old.iter().position(|bar| bar.id == id)?;
-                     return Some(old.swap_remove(at));
-                  };
-                  let height = get_prop(props, Prop::HEIGHT)?;
-                  if **kind != ViewKind::View
-                     || get_prop(props, prop!("width")).and_then(super::number) != Some(2.0)
-                     || !super::number(height).is_some_and(|h| (2.0..=26.0).contains(&h))
-                     || get_prop(props, prop!("scaleY")).is_some()
-                     || get_prop(props, prop!("translateY")).is_some()
-                  {
-                     return None;
-                  }
-                  Some(Bar {
-                     id,
-                     height: height.clone(),
-                  })
-               });
-               if let Some(bars) = bars.collect::<Option<Vec<_>>>() {
-                  let row = Row {
-                     bars,
-                     plays: false,
-                     ours: false,
-                  };
-                  rows.insert(*id, row);
-               }
-            },
-            Op::Update { id, props } => {
-               let Some(height) = get_prop(props, Prop::HEIGHT) else {
-                  continue;
-               };
-               let Some(parent) = mirror.parent(*id) else {
-                  continue;
-               };
-               let row = rows.get_mut(&parent);
-               if let Some(bar) = row.and_then(|row| row.bars.iter_mut().find(|bar| bar.id == *id))
-               {
-                  bar.height = height.clone();
-                  changed.push(parent);
-               }
-            },
-            _ => {},
+         let (Op::Children { id, .. } | Op::ChildEdits { id, .. }) = op else {
+            continue;
+         };
+         let mut old = rows.remove(id);
+         if let Some(row) = &mut old {
+            out.extend(row.give_back());
+         }
+         let kids = mirror.kids(*id);
+         if !(5..=SPAN / 3).contains(&kids.len()) || Self::player_of(mirror, *id).is_none() {
+            continue;
+         }
+         // Nothing else is as narrow and as tall.
+         let bars = kids.iter().map(|&id| {
+            let Some((kind, props)) = created.get(&id) else {
+               let old = &mut old.as_mut()?.bars;
+               let at = old.iter().position(|bar| bar.id == id)?;
+               return Some(old.swap_remove(at));
+            };
+            let height = *heights.get(&id)?;
+            if **kind != ViewKind::View
+               || get_prop(props, prop!("width")).and_then(super::number) != Some(2.0)
+               || !super::number(height).is_some_and(|h| (2.0..=26.0).contains(&h))
+               || get_prop(props, prop!("scaleY")).is_some()
+               || get_prop(props, prop!("translateY")).is_some()
+            {
+               return None;
+            }
+            Some(Bar {
+               id,
+               height: height.clone(),
+            })
+         });
+         if let Some(bars) = bars.collect::<Option<Vec<_>>>() {
+            let row = Row {
+               bars,
+               plays: false,
+               ours: false,
+               laid_out: false,
+            };
+            rows.insert(*id, row);
          }
       }
-      let changed = changed
-         .iter()
-         .filter_map(|id| rows.get_mut(id).map(Row::give_back));
-      out.extend(changed.flatten());
       for (&id, row) in rows {
          row.plays = Self::pauses(mirror, id);
       }
@@ -500,25 +553,9 @@ fn play() {
             failed = true;
          }
       }
-      let mut done = false;
-      bridge::apply_ops_with(|| {
-         let player = &mut patches().player;
-         // Another message, a seek or a recycled row may have overtaken the
-         // read.
-         if player.turn != turn {
-            return Vec::new();
-         }
-         if drawn.is_empty() || player.playing.is_none() || !wanted() {
-            done = true;
-            player.refused = failed;
-            return player.stop(turn);
-         }
-         if player.row() != row || player.playing.as_ref().is_some_and(|last| last.at > start) {
-            return Vec::new();
-         }
-         player.draw(&drawn)
-      });
-      if done {
+      let arrived =
+         bridge::apply_ops_with(|| patches().player.answer(turn, row, start, &drawn, failed));
+      if patches().player.settle(arrived) {
          break;
       }
       thread::sleep(FRAME.saturating_sub(start.elapsed()));
@@ -780,11 +817,12 @@ mod tests {
    #[test]
    fn a_message_that_plays_is_drawn_until_it_stops() {
       const LENGTH: Duration = Duration::from_secs(2);
-      let hold = SPECTRUM.take();
       let folder = decoded("sunbird-voice-plays", 1);
       let sound = Sound::open(&folder, LENGTH).unwrap();
       let mut patches = Patches::default();
       assert!(patches.rewrite(message(10, false), false).is_none());
+      // Turned on with the message already there.
+      let hold = SPECTRUM.take();
 
       let mut levels = vec![0.0; BARS as usize];
       let mut drawn = |patches: &mut Patches| {
@@ -837,9 +875,8 @@ mod tests {
             ],
          }
       });
-      let turn = patches.player.turn;
-      assert_eq!(patches.player.stop(turn), own.collect::<Vec<_>>());
-      assert!(patches.player.stop(turn).is_empty());
+      assert_eq!(patches.player.stop(), own.collect::<Vec<_>>());
+      assert!(patches.player.stop().is_empty());
 
       says(&mut patches, "playing", 1600);
       assert!(drawn(&mut patches).is_some_and(|ops| all(&ops, &full)));
@@ -854,8 +891,7 @@ mod tests {
       app(&mut patches, "background");
       says(&mut patches, "playing", 1650);
       assert!(drawn(&mut patches).is_none());
-      let turn = patches.player.turn;
-      assert_eq!(scales(&patches.player.stop(turn)), [1.0; BARS as usize]);
+      assert_eq!(scales(&patches.player.stop()), [1.0; BARS as usize]);
       app(&mut patches, "active");
       says(&mut patches, "playing", 0);
       assert!(drawn(&mut patches).is_some());
@@ -941,6 +977,111 @@ mod tests {
       );
       assert_eq!(scales(&restored[1..]), [1.0; BARS as usize - 1]);
       assert!(patches.player.draw(&looks).is_empty());
+   }
+
+   #[test]
+   fn a_row_taken_out_of_its_list_is_not_drawn() {
+      let looks = [[20.0, 3.0]; BARS as usize];
+      let list = |ids| Op::Children { id: 1, ids };
+      let mut ops = message(10, true);
+      let player = vec![10 + BARS + 6];
+      ops.extend([
+         Op::Children {
+            id:  2,
+            ids: player,
+         },
+         list(vec![2]),
+      ]);
+      let mut patches = Patches::default();
+      patches.rewrite(ops, false);
+      let first = patches.player.draw(&looks);
+      assert_eq!(first.len(), BARS as usize);
+
+      patches.rewrite(vec![list(Vec::new())], false);
+      let left = patches.player.draw(&looks);
+      assert_eq!(scales(&left), [1.0; BARS as usize]);
+      patches.rewrite(vec![list(vec![2])], false);
+      assert_eq!(patches.player.draw(&looks), first);
+   }
+
+   #[test]
+   fn the_last_height_of_a_batch_is_given_back() {
+      let looks = [[20.0, 3.0]; BARS as usize];
+      let tall = |height| {
+         Op::Update {
+            id:    12,
+            props: vec![(Prop::HEIGHT, Value::F64(height))],
+         }
+      };
+      let same = Op::Children {
+         id:  10 + BARS + 3,
+         ids: (10..10 + BARS).collect(),
+      };
+      let last = |ops: &[Op]| {
+         let height = |op: &Op| {
+            match op {
+               Op::Update { id: 12, props } => get_prop(props, Prop::HEIGHT).cloned(),
+               _ => None,
+            }
+         };
+         ops.iter().rev().find_map(height)
+      };
+      for batch in [vec![same, tall(19.0)], vec![
+         Op::Delete { ids: vec![11] },
+         tall(5.0),
+         tall(19.0),
+      ]] {
+         let mut patches = Patches::default();
+         let mut ops = message(10, true);
+         ops.insert(BARS as usize, tall(7.0));
+         patches.rewrite(ops, false);
+         patches.player.draw(&looks);
+         assert_eq!(last(&patches.player.stop()), Some(Value::F64(7.0)));
+         patches.player.draw(&looks);
+         let sent = patches.rewrite(batch, false).unwrap();
+         assert!(
+            scales(&sent[sent.len() - 5..])
+               .iter()
+               .all(|&scale| scale == 1.0)
+         );
+         assert_eq!(last(&sent), Some(Value::F64(19.0)));
+      }
+   }
+
+   #[test]
+   fn what_did_not_arrive_is_sent_again() {
+      let looks = [[20.0, 3.0]; BARS as usize];
+      let mut patches = Patches::default();
+      patches.rewrite(message(10, true), false);
+      let player = &mut patches.player;
+      let first = player.draw(&looks);
+      assert!(!player.settle(false));
+      assert!(!player.settle(true), "nothing was sent");
+      assert_eq!(player.draw(&looks), first);
+      assert_ne!(player.draw(&looks), first, "laid out once");
+
+      let back = player.stop();
+      assert!(!player.settle(false));
+      assert_eq!(player.stop(), back);
+      assert!(player.settle(true));
+
+      let second = Duration::from_secs(1);
+      player.report("a", second, Duration::ZERO, Instant::now());
+      assert_eq!((1..).find(|_| player.settle(false)), Some(TRIES));
+      assert!(player.refused);
+   }
+
+   #[test]
+   fn a_newer_report_is_not_stopped() {
+      let mut player = Player::default();
+      let ms = Duration::from_millis;
+      let start = Instant::now();
+      // Discord had said nothing for so long that nothing was drawn.
+      player.report("a", ms(60_000), ms(0), start + ms(1));
+      player.answer(1, None, start, &[], false);
+      assert!(player.playing.is_some());
+      player.answer(1, None, start + ms(2), &[], false);
+      assert!(player.playing.is_none());
    }
 
    #[test]

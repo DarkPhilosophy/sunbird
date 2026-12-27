@@ -57,7 +57,7 @@ struct AudioSpectrum;
    description: "Show a live spectrum, waveform or both on playing voice messages",
    version: "0.2.0",
    platform: ["android-arm64", "windows-x86_64", "linux-x86_64"],
-   min_sunbird: "2026.12.27.0324",
+   min_sunbird: "2026.12.27.1133",
    enabled: false,
    author: "DarkPhilosophy",
 )]
