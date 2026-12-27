@@ -11,6 +11,7 @@
 
 #[cfg(target_os = "ios")] pub mod ios;
 #[cfg(target_os = "android")] pub mod jni;
+#[cfg(target_os = "android")] pub mod youtube;
 use std::{
    panic::{
       AssertUnwindSafe,
@@ -152,8 +153,7 @@ fn haptics_locks(change: impl FnOnce(&mut Vec<(u64, String)>)) {
    HAPTICS_DISABLED.store(!locks.is_empty(), Ordering::Release);
 }
 
-/// A guest-to-host call that is not a UI batch. `frame` reads the whole frame,
-/// which only Discord's requests and theme need.
+/// Read the full frame only for a host call we handle.
 fn host_call(head: &[u8], frame: impl FnOnce() -> Vec<u8>) -> Action {
    if phoenix_runtime::remote::enabled()
       && let Some((module, method)) = phoenix_wire::HostCall::target(head)
@@ -181,6 +181,10 @@ fn host_call(head: &[u8], frame: impl FnOnce() -> Vec<u8>) -> Action {
             Action::Replace(rewritten)
          },
       };
+   }
+   #[cfg(target_os = "android")]
+   if youtube::wants(head) {
+      return youtube::filter(&frame()).map_or(Action::Pass, Action::Replace);
    }
    if discord::wants(head) {
       discord::intercept_call(&frame())

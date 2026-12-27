@@ -16,6 +16,7 @@ mod favorite_media;
 #[cfg(target_os = "android")] mod gate;
 #[cfg(target_os = "ios")] mod foundation;
 mod history;
+#[cfg(target_os = "ios")] #[path = "../../keychain.rs"] mod secrets;
 #[cfg(target_os = "ios")] mod objc;
 mod host;
 mod icons;
@@ -26,6 +27,7 @@ mod js;
 #[cfg(any(target_os = "android", target_os = "ios"))] mod located;
 mod patches;
 mod picker;
+#[cfg(target_os = "android")] mod secrets;
 mod settings;
 mod socket;
 #[cfg(target_os = "android")] mod staff;
@@ -69,6 +71,7 @@ use phoenix_runtime::{
    PageSpec,
    Platform,
    Plugin,
+   SecretError,
    Started,
    ThemeInfo,
    Tweak,
@@ -119,12 +122,6 @@ pub fn start(home: PathBuf, bundled: Vec<Plugin>) -> Result<Started, Error> {
 
 /// Phoenix Unlock's green, for update banners.
 pub(crate) const ACCENT: i64 = 0xFF23_A55A;
-
-/// Whether the message box of `channel`, or else of the open channel, is on
-/// screen. A phone shows the open channel's alone.
-fn has_box(channel: Option<u64>) -> bool {
-   channel.is_none_or(|channel| patches::here().channel == Some(channel.to_string()))
-}
 
 impl Platform for Mobile {
    fn send(&self, request: &Request) -> Result<Response, FetchError> {
@@ -181,6 +178,19 @@ impl Platform for Mobile {
 
    fn authorize(&self, request: &Authorization) -> Result<String, DiscordError> {
       discord::authorize(request)
+   }
+
+   fn secret(&self, plugin: &str, name: &str) -> Result<Option<String>, SecretError> {
+      secrets::get(plugin, name).map_err(SecretError::Failed)
+   }
+
+   fn set_secret(
+      &self,
+      plugin: &str,
+      name: &str,
+      value: Option<&str>,
+   ) -> Result<(), SecretError> {
+      secrets::set(plugin, name, value).map_err(SecretError::Failed)
    }
 
    fn init(&self, ctx: &Ctx<'_>) -> rquickjs::Result<()> {
@@ -317,22 +327,28 @@ impl Platform for Mobile {
       control.on_mobile()
    }
 
-   fn insert_composer(&self, channel: Option<u64>, text: &str) -> Result<(), UiRefusal> {
-      if !has_box(channel) {
-         return Err(UiRefusal::Failed);
-      }
-      patches::commands::queue_insert_composer(text)
+   fn composer_input(&self) -> Option<i32> {
+      patches::commands::composer_input()
+   }
+
+   fn insert_composer(
+      &self,
+      target: Option<phoenix_runtime::ComposerTarget>,
+      text: &str,
+   ) -> Result<(), UiRefusal> {
+      patches::commands::queue_insert_composer(target, text)
    }
 
    fn fetched_message(&self, id: u64) -> Option<std::sync::Arc<str>> {
       history::message(id)
    }
 
-   fn composer_text(&self, channel: Option<u64>) -> Option<String> {
-      if !has_box(channel) {
-         return None;
-      }
-      patches::commands::composer_text()
+   fn composer_text(&self, target: Option<phoenix_runtime::ComposerTarget>) -> Option<String> {
+      patches::commands::composer_text(target)
+   }
+
+   fn composer_visible(&self, target: phoenix_runtime::ComposerTarget) -> bool {
+      patches::commands::composer_visible(target)
    }
 
    fn command_added(
@@ -350,6 +366,10 @@ impl Platform for Mobile {
       match MobileTweak::try_from(tweak)? {
          MobileTweak::StreamCodecs(options) => phoenix_runtime::codecs::take(options),
          MobileTweak::NoHaptics => Ok(Holding::Tweak(bridge::disable_haptics(plugin.to_owned()))),
+         #[cfg(target_os = "android")]
+         MobileTweak::YoutubeEmbedAds => Ok(Holding::Tweak(bridge::youtube::HOLDS.take())),
+         #[cfg(target_os = "ios")]
+         MobileTweak::YoutubeEmbedAds => Err(UiRefusal::NotOnThisPlatform),
          MobileTweak::OpenUnloadedUsers => Ok(Holding::Tweak(patches::mentions::HOLDS.take())),
          MobileTweak::NoDeleteConfirm => Ok(Holding::Tweak(patches::delete_confirm::HOLDS.take())),
          #[cfg(target_arch = "aarch64")]
@@ -370,6 +390,8 @@ impl Platform for Mobile {
          Holding::Tweak(id)
             if patches::mentions::HOLDS.release(id)
                || patches::delete_confirm::HOLDS.release(id) => {},
+         #[cfg(target_os = "android")]
+         Holding::Tweak(id) if bridge::youtube::HOLDS.release(id) => {},
          Holding::Tweak(id) => bridge::enable_haptics(id),
          Holding::StreamCodecs(id) => phoenix_runtime::codecs::release(id),
          Holding::Hidden(id) => patches::hidden::unhide(id),

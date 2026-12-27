@@ -426,8 +426,7 @@ scenario!(types_the_link_into_the_message_box_it_was_asked_in, |app| {
       return;
    }
    let channel = posting(app, LINK);
-   let thread = app.dm();
-   app.type_beside(thread, "");
+   let thread = app.dm().open_beside(channel);
    app.setting("after").pick("insert");
 
    for asked in [thread, channel] {

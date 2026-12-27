@@ -68,12 +68,21 @@ mod plugin_registry;
 pub mod presence;
 pub mod remote;
 pub mod repos;
+mod secrets;
 mod settings;
 pub mod store;
 pub mod timestamps;
 pub mod traffic;
 pub mod update;
 pub mod wasm;
+
+/// Document-start filter for `YouTube` embeds. Desktop also parses inline player data.
+#[cfg(any(target_os = "android", all(x86_desktop, any(windows, target_os = "linux"))))]
+pub const YOUTUBE_EMBED_ADS: &str = if cfg!(target_os = "android") {
+   concat!(include_str!("youtube.js"), "(false);")
+} else {
+   concat!(include_str!("youtube.js"), "(true);")
+};
 
 pub use platform::{
    Align,
@@ -84,6 +93,7 @@ pub use platform::{
    CommandOutcome,
    CommandRefusal,
    Completion,
+   ComposerTarget,
    Decoration,
    DecorationHit,
    DialogSize,
@@ -133,6 +143,7 @@ pub use platform::{
    RoleColorPlace,
    RowAlign,
    RowLook,
+   SecretError,
    SelectEntry,
    Share,
    ShareSource,
@@ -840,7 +851,7 @@ pub fn wasm_tab_opened(tab: u64, user: u64) {
 
 /// Sends a press to the wasm button or shortcut the platform holds as `id`.
 pub fn wasm_button_pressed(id: u64) {
-   wasm::imports::pressed(id);
+   wasm::imports::pressed(id, None);
 }
 
 /// The mount slots wasm plugin `plugin` has a button in.
