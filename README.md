@@ -117,7 +117,7 @@ The bundled plugins live in [`plugins/`](plugins/). CI packs the Rust plugins in
 | [`always-expand-roles`](plugins/always-expand-roles) | Always expands the role list in profile popouts (Desktop) |
 | [`audio-spectrum`](plugins/audio-spectrum) | Shows a live spectrum, waveform or both on playing voice messages (Windows and Linux x86-64) |
 | [`better-folders`](plugins/better-folders) | Shows open folders in a sidebar, opens or closes them as you switch servers, and offers plain or custom folder icons (Desktop) |
-| [`better-youtube-embeds`](plugins/better-youtube-embeds) | Blocks ads in YouTube embeds and plays videos YouTube keeps off other sites, like Vencord's BetterYouTubeEmbeds (Windows and Linux, off by default) |
+| [`better-youtube-embeds`](plugins/better-youtube-embeds) | Blocks ads in YouTube embeds on Android, Windows x64 and Linux x64. Also retries blocked embeds on those desktops. Off by default |
 | [`character-counter`](plugins/character-counter) | Always shows the message box's character count as used/limit (Desktop) |
 | [`client-theme`](plugins/client-theme) | Tints all of Discord with a color you pick (Desktop) |
 | [`collapse-channels`](plugins/collapse-channels) | Collapses the channel list to the server rail and brings it back, from a header button or a shortcut |
@@ -262,6 +262,7 @@ Both TypeScript manifests and Rust plugin attributes accept a single target (`pl
 | `phoenix.commands` | Slash commands in the message box. |
 | `phoenix.messages` | Local-only messages and interceptors for text you send. |
 | `phoenix.settings`, `phoenix.storage`, `phoenix.log` | Settings controls, per-plugin JSON storage, and log lines. |
+| `phoenix.secrets` | Small values in the system's own secret store. |
 | `phoenix.stores` | Read-only SQL over Phoenix's local cache. |
 | `phoenix.discord` | Discord API calls in your session, plus request and response interceptors. |
 | `phoenix.fetch` | HTTP requests to other hosts. |

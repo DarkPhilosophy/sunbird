@@ -12,11 +12,56 @@ scenario!(shows_what_the_message_box_holds, |app| {
    assert_eq!(app.toasts(), [""; 0]);
    let preview = app.added().expect("the preview is in the chat");
    assert_eq!(preview.content(), "**bold** and <@42>");
+   assert_eq!(app.draft_reads(), 1);
    app.type_message("second draft");
    app.button(MountSlot::ComposerActions).press();
    assert_eq!(app.added().unwrap().content(), "second draft");
    assert!(app.composed().is_empty());
    assert!(app.requests().is_empty());
+});
+
+scenario!(previews_the_draft_in_the_pressed_box, |app| {
+   let parent = app.dm().open();
+   app.type_message("parent draft");
+   let thread = app.dm().open_beside(parent);
+   app.type_message("thread draft");
+
+   let button = app.button(MountSlot::ComposerActions);
+   button.press_in(parent);
+   if app.host().desktop() {
+      let preview = app.added().unwrap();
+      assert_eq!(preview.channel_id(), Some(parent.id()));
+      assert_eq!(preview.content(), "parent draft");
+   } else {
+      assert!(app.added().is_none());
+      assert_eq!(app.toasts(), ["No message box to preview"]);
+   }
+   button.press_in(thread);
+   let preview = app.added().unwrap();
+   assert_eq!(preview.channel_id(), Some(thread.id()));
+   assert_eq!(preview.content(), "thread draft");
+});
+
+scenario!(a_cached_channel_does_not_prove_the_box_is_still_visible, |app| {
+   let _open = app.dm().open();
+   app.type_message("draft");
+   app.miss_composer_check();
+   app.button(MountSlot::ComposerActions).press();
+
+   assert!(app.added().is_none());
+   assert_eq!(app.draft_reads(), 1);
+   assert_eq!(app.toasts(), ["Could not confirm the message box is still open"]);
+});
+
+scenario!(a_saved_draft_is_not_a_visible_box, |app| {
+   let closed = app.dm().open();
+   app.type_message("saved draft");
+   let _open = app.dm().open();
+   app.button(MountSlot::ComposerActions).press_in(closed);
+
+   assert!(app.added().is_none());
+   assert_eq!(app.toasts(), ["No message box to preview"]);
+   assert_eq!(closed.open().draft().as_deref(), Some("saved draft"));
 });
 
 scenario!(adds_nothing_while_the_message_box_is_empty, |app| {
@@ -72,15 +117,16 @@ scenario!(previews_the_message_box_its_menu_is_in, |app| {
    if !matches!(app.host(), Host::Linux | Host::Windows) {
       return;
    }
-   let _channel = app.dm().open();
-   app.type_message("beside the thread");
-   let thread = app.dm();
-   app.type_beside(thread, "in the thread");
+   let parent = app.dm().open();
+   app.type_message("parent draft");
+   let thread = app.dm().open_beside(parent);
+   app.type_message("thread draft");
    app.setting("shown").pick("menu");
-   app.attach_actions()[0].press(thread);
-
+   for (channel, draft) in [(parent, "parent draft"), (thread, "thread draft")] {
+      app.attach_actions()[0].press(channel);
+      let preview = app.added().expect("the preview is beside its box");
+      assert_eq!(preview.content(), draft);
+      assert_eq!(preview.channel_id(), Some(channel.id()));
+   }
    assert_eq!(app.toasts(), [""; 0]);
-   let preview = app.added().expect("the preview is in the thread");
-   assert_eq!(preview.content(), "in the thread");
-   assert!(preview.is_in(thread));
 });

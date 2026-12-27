@@ -8,7 +8,8 @@ use sunbird::plugin::{
    host::current_user,
    messages::{
       LocalMessage,
-      composer_text_at,
+      composer_text_in,
+      composer_visible,
       sent_as,
       show_local,
    },
@@ -58,7 +59,7 @@ async fn preview(place: Place) {
    let press = PRESS.get().wrapping_add(1);
    PRESS.set(press);
    drop(PREVIEW.take());
-   let Some(text) = composer_text_at(place) else {
+   let Some(text) = place.channel.and_then(composer_text_in) else {
       toast("No message box to preview");
       return;
    };
@@ -66,10 +67,20 @@ async fn preview(place: Place) {
       toast("Nothing to preview yet");
       return;
    }
+   if current_user() != user {
+      return;
+   }
    let sent = sent_as(place, text).await;
-   // Slow hooks can finish after a newer press, an account switch, or once the
-   // message box is gone.
-   if PRESS.get() != press || current_user() != user || composer_text_at(place).is_none() {
+   // Slow hooks can finish after a newer press or a channel switch.
+   if PRESS.get() != press || current_user() != user {
+      return;
+   }
+   let visible = place.channel.is_some_and(composer_visible);
+   if current_user() != user {
+      return;
+   }
+   if !visible {
+      toast("Could not confirm the message box is still open");
       return;
    }
    let Some(sent) = sent else {
@@ -148,7 +159,7 @@ struct PreviewMessage;
    settings: Options,
    description: "Adds a button that shows how the message you are typing will look, as your other plugins would send it",
    version: "1.1.0",
-   min_sunbird: "2026.12.27.1020",
+   min_sunbird: "2026.12.27.1915",
    author: "DarkPhilosophy",
 )]
 impl Plugin for PreviewMessage {

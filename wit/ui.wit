@@ -553,8 +553,8 @@ interface ui {
    /// clients have it.
    add-status-action: func(tag: u32, action: menu-action) -> result<action, ui-error>;
    /// A row under Discord's own in the menu of the message box's `+` button. Its callbacks are
-   /// `menu-handler`'s, with `channel` and the open channel's id. Only the x86-64 Windows and Linux
-   /// clients have it.
+   /// `menu-handler`'s, with `channel` and the id of the channel the box is in. Only the x86-64
+   /// Windows and Linux clients have it.
    add-attach-action: func(tag: u32, action: menu-action) -> result<action, ui-error>;
    /// A row in the menu a right click on a GIF in the GIF picker opens. Its tag gets
    /// `gif-handler.on-gif-action`. Desktop only.
@@ -577,11 +577,13 @@ interface ui {
    /// `none` when dismissed.
    choose: async func(title: option<string>, message: option<string>, options: list<choice>) -> option<u32>;
 
-   /// The channel open on screen, which composer and header buttons act on.
+   /// The default open channel. A composer button's event identifies its own box, which may differ.
    current-place: func() -> place;
    /// Types `text` at the cursor in the open channel's message box on Desktop, and after its text
    /// on phones.
    insert-composer: func(text: string) -> result<_, ui-error>;
+   /// During a composer press, type into its box only while it remains visible.
+   insert-composer-in: func(channel: snowflake, text: string) -> result<_, ui-error>;
    /// Starts `gesture` on `message`, as a double tap that returns it does. It runs on the next input
    /// Discord's window handles, which after a shortcut is its key-up. Desktop only, and `failed`
    /// for a message Discord hasn't drawn.
