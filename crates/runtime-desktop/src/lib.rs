@@ -276,6 +276,9 @@ use crate::os::{
    Os,
 };
 
+#[cfg(target_os = "linux")]
+pub use safe_mode::begin as begin_safe_mode;
+
 struct Desktop;
 
 /// The slot each mounted wasm button is drawn in, by its id.
@@ -823,6 +826,7 @@ pub fn open_gate_only(home: &Path) -> Result<(), Error> {
 
 /// Starts phoenix inside Desktop Phoenix, on what [`prepare`] hooked.
 pub fn start(home: PathBuf, bundled: Vec<Plugin>) -> Result<Started, Error> {
+   #[cfg(not(target_os = "linux"))]
    safe_mode::begin(&home);
    mana_theme::load_persisted(&home);
    // `recovery` stages plugins for the loader it installs on every OS.
