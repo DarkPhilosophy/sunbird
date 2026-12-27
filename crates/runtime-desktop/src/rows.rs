@@ -30,7 +30,11 @@ fn needs_message() -> bool {
    if crate::role_colors::reads_rows() {
       return true;
    }
-   crate::double_click::active() || crate::accessories::active() || crate::members::HEADERS.active()
+   crate::context_menu::active(phoenix_runtime::MenuTarget::MessageToolbar) != 0
+      || crate::double_click::active()
+      || crate::accessories::active()
+      || crate::members::HEADERS.active()
+      || phoenix_runtime::wasm_decorates(phoenix_runtime::Decoration::MessageReactions)
 }
 
 /// Notes the message a row is about to render, serialized again only once it
@@ -61,14 +65,25 @@ pub unsafe fn rendering(message: *const u8, id: u64) {
    }
    // SAFETY: the caller's guarantee.
    let json: Option<Arc<str>> = unsafe { crate::message::json(message, id) }.map(Into::into);
-   let before = LIVE
-      .write()
-      .unwrap_or_else(PoisonError::into_inner)
-      .insert(id, (at, json.clone()));
+   let before = note(id, at, json.clone());
    crate::headers::rendered(id, json.as_deref());
    if before.is_some_and(|(_, before)| before != json) {
       crate::accessories::message_changed(id);
    }
+}
+
+/// Keeps the `json` that message `id`'s row shows, serialized from `at`, in
+/// place of what a menu opened on it before held, and gives what was kept.
+pub fn note(id: u64, at: (usize, u64), json: Option<Arc<str>>) -> Option<Seen> {
+   let known = json.is_some();
+   let before = LIVE
+      .write()
+      .unwrap_or_else(PoisonError::into_inner)
+      .insert(id, (at, json));
+   if known {
+      crate::context_menu::forget_message(id);
+   }
+   before
 }
 
 /// The channel of message `id`, whose row renders or did.

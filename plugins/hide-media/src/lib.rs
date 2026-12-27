@@ -11,11 +11,13 @@ use std::{
       HashSet,
       VecDeque,
    },
+   future::poll_fn,
    hash::{
       BuildHasher,
       BuildHasherDefault,
       DefaultHasher,
    },
+   task::Poll,
 };
 
 use exports::sunbird::plugin::rewrite_handler::Verdict;
@@ -84,8 +86,10 @@ use sunbird::plugin::{
       Mounted,
       Piece,
       Rendered,
+      UiError,
       add_media_action,
       add_message_action,
+      add_message_button,
       add_message_click,
       decorate,
    },
@@ -144,6 +148,13 @@ struct Options {
       default = true
    )]
    click:       bool,
+   #[setting(
+      key = "quickButton",
+      title = "Quick button",
+      description = "Hide or reveal media from the message toolbar (x86-64 desktop only)",
+      default = false
+   )]
+   quick:       bool,
 }
 
 const SHOW: u32 = 1;
@@ -204,6 +215,8 @@ thread_local! {
    static FULL_TOLD: Cell<bool> = const { Cell::new(false) };
    /// A settings change supersedes work started under the old settings.
    static CLEANSES: Cell<u64> = const { Cell::new(0) };
+   /// Set once the plugin is being turned off, after which nothing is hidden.
+   static STOPPED: Cell<bool> = const { Cell::new(false) };
    /// How many [`cleanse`]s run, so messages Discord sends meanwhile are noted.
    static CLEANSING: Cell<u32> = const { Cell::new(0) };
    /// Live deliveries and successful Hides supersede even a cache lookup
@@ -220,6 +233,8 @@ thread_local! {
    static HOOKS: RefCell<Vec<Subscription>> = const { RefCell::new(Vec::new()) };
    static RESPONSES: RefCell<Vec<Interceptor>> = const { RefCell::new(Vec::new()) };
    static ACTIONS: RefCell<Vec<Action>> = const { RefCell::new(Vec::new()) };
+   /// The same two in the bar over a message.
+   static QUICK: RefCell<Vec<Action>> = const { RefCell::new(Vec::new()) };
    static MEDIA_BUTTON: RefCell<Option<MediaAction>> = const { RefCell::new(None) };
    static CLICKS: RefCell<Option<Mounted>> = const { RefCell::new(None) };
    /// Clicked hidden messages, until `deferred` shows their media.
@@ -462,7 +477,7 @@ impl Records {
                }
                if let Some(stickers) = item.get(KEPT) {
                   let kept = vec![(Kind::Stickers.key(), stickers.to_text())];
-                  SAVED.with_borrow_mut(|saved| saved.keep(id, kept));
+                  SAVED.with_borrow_mut(|saved| saved.keep(id, 0, kept));
                }
             },
             None => broken += 1,
@@ -605,25 +620,35 @@ type Media = Vec<(&'static str, String)>;
 #[derive(Default)]
 struct Saved {
    order: VecDeque<u64>,
-   by_id: HashMap<u64, Media>,
+   by_id: HashMap<u64, Kept>,
+}
+
+#[derive(Clone)]
+struct Kept {
+   /// 0 for stickers kept over a restart, until the message is seen again.
+   channel: u64,
+   media:   Media,
 }
 
 impl Saved {
    /// Keeps `media` for `id`, over what was kept under the same keys.
-   fn keep(&mut self, id: u64, media: Media) {
+   fn keep(&mut self, id: u64, channel: u64, media: Media) {
       if media.is_empty() {
          return;
       }
       if let Some(kept) = self.by_id.get_mut(&id) {
+         if kept.channel == 0 {
+            kept.channel = channel;
+         }
          for (key, text) in media {
-            match kept.iter_mut().find(|(known, _)| *known == key) {
+            match kept.media.iter_mut().find(|(known, _)| *known == key) {
                Some(slot) => slot.1 = text,
-               None => kept.push((key, text)),
+               None => kept.media.push((key, text)),
             }
          }
          return;
       }
-      self.by_id.insert(id, media);
+      self.by_id.insert(id, Kept { channel, media });
       self.order.push_back(id);
       while self.order.len() > MAX_SAVED {
          if let Some(old) = self.order.pop_front() {
@@ -637,29 +662,33 @@ impl Saved {
       let Some(kept) = self.by_id.get_mut(&id) else {
          return;
       };
-      kept.retain(|(key, _)| !keys.contains(key));
-      if kept.is_empty() {
+      kept.media.retain(|(key, _)| !keys.contains(key));
+      if kept.media.is_empty() {
          self.take(id);
       }
    }
 
    fn get(&self, id: u64) -> Media {
-      self.by_id.get(&id).cloned().unwrap_or_default()
+      self
+         .by_id
+         .get(&id)
+         .map(|kept| kept.media.clone())
+         .unwrap_or_default()
    }
 
    fn text(&self, id: u64, kind: Kind) -> Option<&str> {
       let (_, text) = self
          .by_id
          .get(&id)?
+         .media
          .iter()
          .find(|(key, _)| *key == kind.key())?;
       Some(text)
    }
 
-   fn take(&mut self, id: u64) -> Option<Media> {
-      let media = self.by_id.remove(&id)?;
+   fn take(&mut self, id: u64) {
+      self.by_id.remove(&id);
       self.order.retain(|other| *other != id);
-      Some(media)
    }
 }
 
@@ -851,6 +880,9 @@ fn touched(id: u64) {
 /// Hides the media of a message as Discord sends it, as asked or as the
 /// settings say. True when what is known of it changed and wants saving.
 fn conceal(message: &Message, options: &Options) -> bool {
+   if STOPPED.get() {
+      return false;
+   }
    let Some(id) = message.id() else {
       return false;
    };
@@ -895,7 +927,7 @@ fn conceal(message: &Message, options: &Options) -> bool {
    }
    SAVED.with_borrow_mut(|saved| {
       saved.drop_keys(id, &stale);
-      saved.keep(id, kept);
+      saved.keep(id, message.channel().unwrap_or_default(), kept);
    });
    let changed = RECORDS.with_borrow_mut(|records| {
       records.update(id, |record| {
@@ -912,6 +944,7 @@ fn conceal(message: &Message, options: &Options) -> bool {
 /// A manual Hide or a cached message awaiting the same acknowledgement.
 struct Staged {
    operation: Operation,
+   channel:   u64,
    kept:      Media,
    here:      Kinds,
    forwarded: Kinds,
@@ -920,7 +953,7 @@ struct Staged {
 
 /// A message as Phoenix is to hold it, and whether its stickers change, which
 /// Phoenix only takes in place of the whole message it holds.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Update {
    json:  String,
    whole: bool,
@@ -942,6 +975,7 @@ impl Staged {
       if here | forwarded == 0 {
          return None;
       }
+      let channel = json.get("channel_id").and_then(|value| value.unsigned());
       let operation = Operation::begin(id, Choice::Hide)?;
       // Once a snapshot lost any media, only Discord has an intact copy.
       let new_forward = if record.forwarded != 0 { 0 } else { forwarded };
@@ -951,6 +985,7 @@ impl Staged {
       }
       Some(Self {
          operation,
+         channel: channel.unwrap_or_default(),
          kept,
          here,
          forwarded,
@@ -964,7 +999,7 @@ impl Staged {
       let updated = BUSY.with_borrow(|busy| busy.get(&id).map(|p| p.updated).unwrap_or_default());
       let newer = keys(updated.here, updated.forwarded);
       self.kept.retain(|(key, _)| !newer.contains(key));
-      SAVED.with_borrow_mut(|saved| saved.keep(id, self.kept));
+      SAVED.with_borrow_mut(|saved| saved.keep(id, self.channel, self.kept));
       RECORDS.with_borrow_mut(|records| {
          records.update(id, |record| {
             if manual {
@@ -986,14 +1021,20 @@ async fn give(updates: Vec<Update>) -> Vec<Result<(), String>> {
       .into_iter()
       .partition::<Vec<_>, _>(|update| update.whole);
    let texts = |updates: Vec<Update>| updates.into_iter().map(|update| update.json).collect();
-   let mut whole = replace(texts(whole)).await.into_iter();
-   let mut partial = apply(Event::MessageUpdate.name().to_owned(), texts(partial))
-      .await
-      .into_iter();
+   // With nothing to ask, no host call holds the rest up.
+   let mut replaced = Vec::new().into_iter();
+   if !whole.is_empty() {
+      replaced = replace(texts(whole)).await.into_iter();
+   }
+   let mut applied = Vec::new().into_iter();
+   if !partial.is_empty() {
+      let event = Event::MessageUpdate.name().to_owned();
+      applied = apply(event, texts(partial)).await.into_iter();
+   }
    order
       .into_iter()
       .map(|in_place| {
-         let answer = if in_place { whole.next() } else { partial.next() };
+         let answer = if in_place { replaced.next() } else { applied.next() };
          answer
             .ok_or_else(|| "Phoenix gave no answer".to_owned())?
             .map_err(|err: ApplyError| format!("{err:?}"))
@@ -1118,7 +1159,7 @@ async fn cleanse(after_flush: bool) {
 async fn stage_all(options: &Options, hidden: Kinds) -> Result<(), String> {
    let generation = CLEANSES.get();
    let user = current_user();
-   let superseded = || CLEANSES.get() != generation || current_user() != user;
+   let superseded = || STOPPED.get() || CLEANSES.get() != generation || current_user() != user;
    let keys = cached(hidden).await?;
    for chunk in keys.chunks(CLEANSE_BATCH) {
       if superseded() {
@@ -1170,7 +1211,7 @@ async fn stage_all(options: &Options, hidden: Kinds) -> Result<(), String> {
 
 /// Only remember a Hide once Phoenix has accepted it.
 async fn hide_all(mut batch: Vec<Staged>, manual: bool) {
-   if batch.is_empty() {
+   if batch.is_empty() || STOPPED.get() {
       return;
    }
    let mut answers = give(
@@ -1202,7 +1243,9 @@ async fn hide_all(mut batch: Vec<Staged>, manual: bool) {
          invalidate(Some(id));
       }
    }
-   if let Some((id, why)) = last {
+   if let Some((id, why)) = last
+      && !STOPPED.get()
+   {
       let what = if manual {
          id.to_string()
       } else {
@@ -1351,13 +1394,7 @@ async fn show(
       .detach()
       .map_err(|err| format!("copying it: {err:?}"))?;
    let json = copy.json();
-   for (key, text) in &media {
-      if *key == SNAPSHOTS {
-         restore_forwards(&json, text, missing.forwarded)?;
-      } else if !json.set(key, text) {
-         return Err(format!("{key} would not go back on"));
-      }
-   }
+   put_back(&json, &media, missing)?;
    give(vec![Update::new(&json, missing.here)])
       .await
       .pop()
@@ -1366,6 +1403,138 @@ async fn show(
       here:      missing.here & present_here(&json),
       forwarded: missing.forwarded & present_forwarded(&json),
    })
+}
+
+/// Puts `media` back on the message `json`, the `missing` kinds of it on what
+/// it forwards.
+fn put_back(json: &Value, media: &Media, missing: Missing) -> Result<(), String> {
+   for (key, text) in media {
+      if *key == SNAPSHOTS {
+         restore_forwards(json, text, missing.forwarded)?;
+      } else if !json.set(key, text) {
+         return Err(format!("{key} would not go back on"));
+      }
+   }
+   Ok(())
+}
+
+/// Restore only the cached media so intervening text edits survive. Stickers
+/// only come back on the whole message, as it was drawn last or as the cache
+/// holds it.
+async fn give_back() {
+   let saved = SAVED.with_borrow(|saved| {
+      saved
+         .order
+         .iter()
+         .rev()
+         .filter_map(|id| Some((*id, saved.by_id.get(id)?.clone())))
+         .collect::<Vec<_>>()
+   });
+   let holds = |kept: &Kept, key| kept.media.iter().any(|(known, _)| *known == key);
+   let stickers = Kind::Stickers.key();
+   let whole = saved
+      .iter()
+      .filter(|(_, kept)| holds(kept, stickers))
+      .map(|(id, _)| *id)
+      .collect::<Vec<_>>();
+   let mut cached = if whole.is_empty() {
+      HashMap::new()
+   } else {
+      cached_by_id(&whole).await.unwrap_or_else(|err| {
+         write(
+            Level::Warn,
+            &format!("hide-media: reading the messages with stickers: {err}"),
+         );
+         HashMap::new()
+      })
+   };
+   let mut pending = saved
+      .iter()
+      .filter_map(|(id, kept)| {
+         let here = Kind::matching(|kind| holds(kept, kind.key()));
+         let forwarded = holds(kept, SNAPSHOTS);
+         let message = holds(kept, stickers)
+            .then(|| drawn(*id).or_else(|| cached.remove(id)))
+            .flatten();
+         if let Some(json) = message {
+            let gone = Missing {
+               here,
+               forwarded: RECORDS.with_borrow(|records| records.get(*id)).forwarded,
+            };
+            if put_back(&json, &kept.media, gone).is_ok() {
+               return Some(Box::pin(restore(*id, Update::new(&json, here), here, forwarded)));
+            }
+         }
+         let media = kept
+            .media
+            .iter()
+            .filter(|(key, _)| *key != stickers)
+            .map(|(key, text)| format!(r#","{key}":{text}"#))
+            .collect::<String>();
+         let channel = kept.channel;
+         if channel == 0 || media.is_empty() {
+            return None;
+         }
+         let update = Update {
+            json:  format!(r#"{{"id":"{id}","channel_id":"{channel}"{media}}}"#),
+            whole: false,
+         };
+         let here = here & !(Kind::Stickers as Kinds);
+         Some(Box::pin(restore(*id, update, here, forwarded)))
+      })
+      .collect::<Vec<_>>();
+   // All cached messages share one shutdown deadline. Persist completed
+   // restores before waiting for the next acknowledgement.
+   poll_fn(|cx| {
+      let mut changed = false;
+      pending.retain_mut(|job| match job.as_mut().poll(cx) {
+         Poll::Pending => true,
+         Poll::Ready(saved) => {
+            changed |= saved;
+            false
+         },
+      });
+      if changed {
+         RECORDS.with_borrow(Records::save);
+      }
+      if pending.is_empty() { Poll::Ready(()) } else { Poll::Pending }
+   })
+   .await;
+}
+
+/// Gives Phoenix message `id` with its media `here` and, where `forwarded`, of
+/// what it forwards. True when that changed what is known of it.
+async fn restore(id: u64, update: Update, here: Kinds, forwarded: bool) -> bool {
+   if !matches!(give(vec![update]).await.as_slice(), [Ok(())]) {
+      return false;
+   }
+   RECORDS.with_borrow_mut(|records| {
+      records.update(id, |record| {
+         record.taken &= !here;
+         if forwarded {
+            record.forwarded = 0;
+         }
+      })
+   })
+}
+
+/// Phoenix's cached copies of the messages `ids`.
+async fn cached_by_id(ids: &[u64]) -> Result<HashMap<u64, Value>, String> {
+   let list = ids.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
+   let query = "SELECT CAST(v AS TEXT) FROM messages WHERE CAST(substr(k, 22) AS INTEGER) IN \
+                (SELECT value FROM json_each(?))";
+   Ok(sql(query.to_owned(), vec![format!("[{list}]")])
+      .await?
+      .rows
+      .iter()
+      .filter_map(|row| {
+         let stores::Cell::Text(text) = row.first()? else {
+            return None;
+         };
+         let json = Value::parse(text)?;
+         Some((json.get("id")?.unsigned()?, json))
+      })
+      .collect())
 }
 
 /// A snapshot also contains text and any kinds left visible. Keep those
@@ -1450,18 +1619,37 @@ async fn hide(message: &Message, from_media_button: bool) {
    }
 }
 
-fn action(label: &str, tag: u32) -> Result<Action, String> {
-   add_message_action(tag, &MessageAction {
+fn action(label: &str, icon: Option<&str>) -> MessageAction {
+   MessageAction {
       row:         Row {
          label:  label.to_owned(),
-         icon:   None,
+         icon:   icon.map(|name| Icon::Mana(name.to_owned())),
          danger: false,
       },
       priority:    0,
       conditional: true,
       children:    vec![],
-   })
-   .map_err(|err| err.name().to_owned())
+   }
+}
+
+fn sync_quick_button(options: &Options) {
+   if !options.quick {
+      QUICK.take();
+      return;
+   }
+   let buttons = [
+      (SHOW, "Show media", "Eye"),
+      (HIDE, "Hide media", "EyeSlash"),
+   ]
+   .into_iter()
+   .map(|(tag, label, icon)| add_message_button(tag, &action(label, Some(icon))))
+   .collect::<Result<Vec<_>, _>>();
+   QUICK.set(buttons.unwrap_or_else(|err| {
+      if !matches!(err, UiError::NotOnThisPlatform) {
+         write(Level::Warn, &format!("hide-media: no toolbar buttons: {}", err.name()));
+      }
+      Vec::new()
+   }));
 }
 
 /// Asks about clicks only while Click to show is on, since Discord waits on
@@ -1523,8 +1711,8 @@ struct HideMedia;
    // from, as Discord sent it.
    grants: [gateway, rewrite, discord_write, http],
    description: "Hides attachments, link previews and stickers until you show them",
-   version: "1.0.8",
-   min_sunbird: "2026.12.24.0200",
+   version: "1.0.11",
+   min_sunbird: "2026.12.27.0309",
    author: "DarkPhilosophy",
 )]
 impl Plugin for HideMedia {
@@ -1555,11 +1743,14 @@ impl Plugin for HideMedia {
       ]);
       DECORATOR.set(Some(decorate(0, Decoration::MessageContent.name(), 0)?));
       ACTIONS.set(vec![
-         action("Show media", SHOW)?,
-         action("Hide media", HIDE)?,
+         add_message_action(SHOW, &action("Show media", None))
+            .map_err(|err| err.name().to_owned())?,
+         add_message_action(HIDE, &action("Hide media", None))
+            .map_err(|err| err.name().to_owned())?,
       ]);
       let options = Options::load();
       sync_media_button(&options);
+      sync_quick_button(&options);
       sync_clicks(&options);
       defer(RECHECK, 0);
       cleanse(false).await;
@@ -1569,6 +1760,8 @@ impl Plugin for HideMedia {
    async fn setting_changed(key: OptionsKey, options: Options) {
       if matches!(key, OptionsKey::Click) {
          sync_clicks(&options);
+      } else if matches!(key, OptionsKey::Quick) {
+         sync_quick_button(&options);
       } else {
          if matches!(key, OptionsKey::Attachments | OptionsKey::Previews) {
             sync_media_button(&options);
@@ -1577,6 +1770,20 @@ impl Plugin for HideMedia {
          TOUCHED.with_borrow_mut(HashSet::clear);
          cleanse(false).await;
       }
+   }
+
+   async fn stopping() {
+      // Nothing is hidden from here on.
+      STOPPED.set(true);
+      HOOKS.take();
+      RESPONSES.take();
+      DECORATOR.take();
+      QUICK.take();
+      // A Hide Phoenix is running right now is given back too.
+      while BUSY.with_borrow(|busy| !busy.is_empty()) {
+         sleep(10).await;
+      }
+      give_back().await;
    }
 
    fn rewrite(_tag: u32, payload: &Payload) -> Verdict {

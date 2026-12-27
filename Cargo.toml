@@ -1,6 +1,7 @@
 [workspace]
 members  = [
   "crates/hook",
+  "crates/icon",
   "crates/inject",
   "crates/loader",
   "crates/patcher",
@@ -26,7 +27,7 @@ resolver = "3"
 [workspace.package]
 edition = "2024"
 license = "EUPL-1.2"
-version = "0.8.7"
+version = "0.8.8"
 
 [workspace.dependencies]
 android_logger          = { default-features = false, version = "0.15" }
@@ -48,6 +49,7 @@ misstep                 = { features = [ "panic-hook", "pretty" ], version = "0.
 object                  = { default-features = false, features = [ "elf", "macho", "pe", "read_core", "std" ], version = "0.41" }
 patcher                 = { path = "crates/patcher" }
 phoenix-hook            = { path = "crates/hook" }
+phoenix-icon            = { path = "crates/icon" }
 phoenix-runtime         = { path = "crates/runtime" }
 phoenix-runtime-desktop = { path = "crates/runtime-desktop" }
 phoenix-runtime-mobile  = { path = "crates/runtime-mobile" }
@@ -56,12 +58,13 @@ phoenix-themes          = { path = "crates/themes" }
 phoenix-ui-desktop      = { path = "crates/ui-desktop" }
 phoenix-ui-mobile       = { path = "crates/ui-mobile" }
 phoenix-wire            = { path = "crates/wire" }
+png                     = "0.18"
 pound                   = "0.6.2"
 proc-macro2             = "1"
 quote                   = "1"
 regress                 = "0.12"
 rquickjs                = { features = [ "parallel" ], version = "0.15" }
-rusqlite                = { default-features = false, features = [ "bundled" ], version = "0.43" }
+rusqlite                = { default-features = false, features = [ "bundled" ], version = "0.44" }
 serde                   = { features = [ "derive" ], version = "1" }
 serde_ignored           = "0.1"
 serde_json              = { features = [ "raw_value" ], version = "1" }

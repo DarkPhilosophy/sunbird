@@ -38,6 +38,7 @@ use phoenix_themes::{
    ParamKind,
    Picked,
    ThemeSpec,
+   archive,
    import::{
       self,
       MAX_THEME_BYTES,
@@ -179,6 +180,9 @@ fn delete(file: String) {
 /// Checks `bytes` imported as `name`, from `url` if they came from a link,
 /// and saves them into the themes folder.
 fn save(name: &str, bytes: &[u8], url: Option<&str>) -> Result<String, String> {
+   if archive::is_zip(name, bytes) {
+      return archive::install(&looks::themes_dir(), name, bytes);
+   }
    let theme = import::prepare(name, bytes).map_err(|err| format!("Not imported: {err}"))?;
    let replaced =
       theme_links::save(&looks::themes_dir(), &theme, url).map_err(|err| err.to_string())?;
@@ -206,15 +210,20 @@ pub(super) fn import_file() {
          .file_name()
          .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
       // One byte past the cap is enough to refuse it without reading it all.
+      let limit = if archive::is_zip(&name, &[]) {
+         archive::MAX_ZIP_BYTES
+      } else {
+         MAX_THEME_BYTES
+      };
       let mut bytes = Vec::new();
       let read = std::fs::File::open(&path).and_then(|file| {
          file
-            .take(MAX_THEME_BYTES as u64 + 1)
+            .take(limit as u64 + 1)
             .read_to_end(&mut bytes)
       });
       let result = match read {
-         Ok(_) if bytes.len() > MAX_THEME_BYTES => {
-            Err(format!("{name} is larger than {MAX_THEME_BYTES} bytes"))
+         Ok(_) if bytes.len() > limit => {
+            Err(format!("{name} is larger than {limit} bytes"))
          },
          Ok(_) => import_local(&name, &bytes, path.parent()),
          Err(err) => Err(format!("Reading {name}: {err}")),
@@ -303,11 +312,10 @@ pub(super) fn confirm_delete(file: &str) {
 }
 
 /// The theme watcher applies what the editor saves to the theme in effect.
-pub(super) fn edit(file: String) {
-   if !phoenix_themes::valid_theme_file(&file) {
+pub(super) fn edit(file: &str) {
+   let Some(path) = phoenix_themes::theme_path(&looks::themes_dir(), file) else {
       return;
-   }
-   let path = looks::themes_dir().join(file);
+   };
    std::thread::spawn(move || gpui_theme::edit_file(&path));
 }
 
@@ -870,7 +878,7 @@ pub(super) fn render_tab(b: &Builder, root: RawDiv) -> RawDiv {
          b,
          "Themes",
          cards,
-         "Import a .theme.css file or link, or put one in the themes folder.",
+         "Import a theme file, ZIP or link, or copy a theme folder into Themes.",
          None,
       ),
    );
@@ -915,7 +923,7 @@ fn toolbar(b: &Builder, supported: bool) -> RawDiv {
       (
          "sunbird-theme-import-file",
          "FileUp",
-         "Install from File",
+         "Install from File or ZIP",
          Action::ImportThemeFile,
       ),
       (

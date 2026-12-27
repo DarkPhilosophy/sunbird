@@ -912,7 +912,11 @@ impl Guest {
 type Submitted = Result<(u64, oneshot::Receiver<Applied>), rewrite::ApplyError>;
 
 /// What became of each of `queued`, all queued at `admitted`.
-async fn answers(queued: Vec<Submitted>, admitted: Instant) -> Vec<Result<(), rewrite::ApplyError>> {
+async fn answers<T: Send>(
+   accessor: &Accessor<T, HasSelf<Guest>>,
+   queued: Vec<Submitted>,
+   admitted: Instant,
+) -> Vec<Result<(), rewrite::ApplyError>> {
    // An entry expires only when an event drains the queue, so a quiet
    // gateway ends the wait here, a minute after the payloads were queued
    // as `apply` promises.
@@ -937,6 +941,9 @@ async fn answers(queued: Vec<Submitted>, admitted: Instant) -> Vec<Result<(), re
             },
             None => applied.await.ok(),
          };
+         accessor.with(|mut access| {
+            access.get().applying.retain(|&other| other != entry);
+         });
          match applied {
             Some(Applied::Ran) => Ok(()),
             Some(Applied::Rejected) => Err(rewrite::ApplyError::Rejected),
@@ -972,11 +979,13 @@ impl<T: Send> rewrite::HostWithStore<T> for HasSelf<Guest> {
             .into_iter()
             .map(|json| {
                let id = guest.queueable(&event, &json)?;
-               Ok(crate::gateway::apply(id, json))
+               let queued = crate::gateway::apply(id, json);
+               guest.applying.push(queued.0);
+               Ok(queued)
             })
             .collect()
       });
-      answers(queued, admitted).await
+      answers(accessor, queued, admitted).await
    }
 
    async fn replace(
@@ -991,11 +1000,14 @@ impl<T: Send> rewrite::HostWithStore<T> for HasSelf<Guest> {
             .map(|json| {
                guest.queueable("MESSAGE_UPDATE", &json)?;
                serde_json::from_str::<Whole>(&json).map_err(|_| rewrite::ApplyError::BadJson)?;
-               crate::gateway::replace(json).ok_or(rewrite::ApplyError::NotInThisBuild)
+               let queued =
+                  crate::gateway::replace(json).ok_or(rewrite::ApplyError::NotInThisBuild)?;
+               guest.applying.push(queued.0);
+               Ok(queued)
             })
             .collect()
       });
-      answers(queued, admitted).await
+      answers(accessor, queued, admitted).await
    }
 }
 
@@ -1725,6 +1737,10 @@ impl discord::Host for Guest {
       route: discord::Route,
    ) -> wasmtime::Result<Resource<Interceptor>> {
       self.watch(tag, route, false, false)
+   }
+
+   fn cursor_screen(&mut self) -> Option<String> {
+      crate::platform()?.cursor_screen()
    }
 
    fn last_share(&mut self) -> Option<discord::Share> {
@@ -2692,7 +2708,7 @@ impl Guest {
          Err(
             crate::fetch::FetchError::NotHttp { .. } | crate::fetch::FetchError::Redirected { .. },
          ) => Err(http::FetchError::BadUrl),
-         Err(err) => Err(http::FetchError::Network(err.to_string())),
+         Err(err) => Err(http::FetchError::Network(err.reason())),
       }
    }
 }
@@ -2715,6 +2731,14 @@ impl<T: Send> native::HostWithStore<T> for HasSelf<Guest> {
       sha256: String,
    ) -> Result<u32, String> {
       let plugin = owner(accessor);
+      let active = accessor.with(|mut access| {
+         access.get().session.upgrade()
+            .and_then(|session| session.plugin.upgrade())
+            .is_some_and(|owner| owner.requested())
+      });
+      if !active {
+         return Err("plugin is stopping".to_owned());
+      }
       if !crate::native::allowed(&plugin.name) {
          return Err("waiting for the user to allow native code".to_owned());
       }
