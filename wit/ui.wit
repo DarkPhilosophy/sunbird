@@ -583,6 +583,9 @@ interface ui {
    /// Types `text` at the cursor in the open channel's message box on Desktop, and after its text
    /// on phones.
    insert-composer: func(text: string) -> result<_, ui-error>;
+   /// `insert-composer` into the message box at `place`, as a thread's can be on screen beside its
+   /// channel's. `failed` where none is, and without a channel.
+   insert-composer-at: func(place: place, text: string) -> result<_, ui-error>;
    /// Starts `gesture` on `message`, as a double tap that returns it does. It runs on the next input
    /// Discord's window handles, which after a shortcut is its key-up. Desktop only, and `failed`
    /// for a message Discord hasn't drawn.

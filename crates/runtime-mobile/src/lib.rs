@@ -120,6 +120,12 @@ pub fn start(home: PathBuf, bundled: Vec<Plugin>) -> Result<Started, Error> {
 /// Phoenix Unlock's green, for update banners.
 pub(crate) const ACCENT: i64 = 0xFF23_A55A;
 
+/// Whether the message box of `channel`, or else of the open channel, is on
+/// screen. A phone shows the open channel's alone.
+fn has_box(channel: Option<u64>) -> bool {
+   channel.is_none_or(|channel| patches::here().channel == Some(channel.to_string()))
+}
+
 impl Platform for Mobile {
    fn send(&self, request: &Request) -> Result<Response, FetchError> {
       #[cfg(target_os = "android")]
@@ -311,7 +317,10 @@ impl Platform for Mobile {
       control.on_mobile()
    }
 
-   fn insert_composer(&self, text: &str) -> Result<(), UiRefusal> {
+   fn insert_composer(&self, channel: Option<u64>, text: &str) -> Result<(), UiRefusal> {
+      if !has_box(channel) {
+         return Err(UiRefusal::Failed);
+      }
       patches::commands::queue_insert_composer(text)
    }
 
@@ -319,7 +328,10 @@ impl Platform for Mobile {
       history::message(id)
    }
 
-   fn composer_text(&self) -> Option<String> {
+   fn composer_text(&self, channel: Option<u64>) -> Option<String> {
+      if !has_box(channel) {
+         return None;
+      }
       patches::commands::composer_text()
    }
 

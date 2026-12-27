@@ -862,6 +862,8 @@ pub struct Received {
    #[serde(default)]
    id:                serde_json::Value,
    #[serde(default)]
+   channel_id:        String,
+   #[serde(default)]
    content:           String,
    #[serde(default)]
    mentions:          Vec<Mentioned>,
@@ -1040,6 +1042,11 @@ impl Received {
    #[must_use]
    pub fn content(&self) -> &str {
       &self.content
+   }
+
+   #[must_use]
+   pub fn is_in(&self, channel: Channel) -> bool {
+      self.channel_id.parse() == Ok(channel.0)
    }
 }
 
@@ -2334,7 +2341,18 @@ impl App {
    /// What the plugin typed into the message box, oldest first.
    #[must_use]
    pub fn composed(&self) -> Vec<String> {
-      RECORDER.composed()
+      let texts = RECORDER.composed().into_iter();
+      texts.map(|(_, text)| text).collect()
+   }
+
+   /// What the plugin typed into the message box of `channel`, oldest first.
+   #[must_use]
+   pub fn composed_in(&self, channel: Channel) -> Vec<String> {
+      let texts = RECORDER.composed().into_iter();
+      texts
+         .filter(|(at, _)| *at == Some(channel.0))
+         .map(|(_, text)| text)
+         .collect()
    }
 
    /// What `text` would be posted as in the open channel, as a plugin asking
@@ -2352,6 +2370,12 @@ impl App {
    /// nothing. A plugin reads it while a channel is open.
    pub fn type_message(&self, text: &str) {
       RECORDER.type_message(text);
+   }
+
+   /// Types `text` into the message box of `channel`, on screen beside the open
+   /// channel's as a thread's is.
+   pub fn type_beside(&self, channel: Channel, text: &str) {
+      RECORDER.type_beside(channel.0, text);
    }
 
    /// The plugin's setting `key`, as its settings page changes it.
