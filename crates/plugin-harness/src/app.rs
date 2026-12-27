@@ -2306,7 +2306,18 @@ impl App {
    /// What the plugin typed into the message box, oldest first.
    #[must_use]
    pub fn composed(&self) -> Vec<String> {
-      RECORDER.composed()
+      let texts = RECORDER.composed().into_iter();
+      texts.map(|(_, text)| text).collect()
+   }
+
+   /// What the plugin typed into the message box of `channel`, oldest first.
+   #[must_use]
+   pub fn composed_in(&self, channel: Channel) -> Vec<String> {
+      let texts = RECORDER.composed().into_iter();
+      texts
+         .filter(|(at, _)| *at == Some(channel.0))
+         .map(|(_, text)| text)
+         .collect()
    }
 
    /// What `text` would be posted as in the open channel, as a plugin asking

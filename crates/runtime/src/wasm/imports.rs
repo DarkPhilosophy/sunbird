@@ -4156,7 +4156,15 @@ impl ui::Host for Guest {
    fn insert_composer(&mut self, text: String) -> Result<(), ui::UiError> {
       crate::platform()
          .ok_or(ui::UiError::NotOnThisPlatform)?
-         .insert_composer(&text)
+         .insert_composer(None, &text)
+         .map_err(refusal)
+   }
+
+   fn insert_composer_at(&mut self, place: Place, text: String) -> Result<(), ui::UiError> {
+      let channel = place.channel.ok_or(ui::UiError::Failed)?;
+      crate::platform()
+         .ok_or(ui::UiError::NotOnThisPlatform)?
+         .insert_composer(Some(channel), &text)
          .map_err(refusal)
    }
 

@@ -421,6 +421,42 @@ scenario!(types_no_link_into_the_message_of_another_account, |app| {
    assert_eq!(app.copied(), [LINK]);
 });
 
+scenario!(types_the_link_into_the_message_box_it_was_asked_in, |app| {
+   if !matches!(app.host(), Host::Linux | Host::Windows) {
+      return;
+   }
+   let channel = posting(app, LINK);
+   let thread = app.dm();
+   app.type_beside(thread, "");
+   app.setting("after").pick("insert");
+
+   for asked in [thread, channel] {
+      taking(app, LINK);
+      app.pick_file("photo.png", b"0123456789");
+      app.attach_actions()[0].press(asked);
+      assert_eq!(app.composed_in(asked), [LINK]);
+   }
+   assert_eq!(app.toasts(), [""; 0]);
+});
+
+scenario!(copies_the_link_when_its_message_box_is_gone, |app| {
+   posting(app, LINK);
+   if matches!(app.host(), Host::Macos) {
+      return;
+   }
+   taking(app, LINK);
+   app.setting("after").pick("insert");
+   app.pick_file("photo.png", b"0123456789");
+
+   app.attach_actions()[0].press(app.dm());
+
+   assert_eq!(app.composed(), [""; 0]);
+   assert_eq!(app.toasts(), [
+      "There is no message box to put it in, so the link is in your clipboard"
+   ]);
+   assert_eq!(app.copied(), [LINK]);
+});
+
 scenario!(shows_where_the_setting_says, |app| {
    let channel = posting(app, LINK);
    if matches!(app.host(), Host::Macos) {

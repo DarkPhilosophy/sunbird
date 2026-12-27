@@ -1715,7 +1715,9 @@ pub trait Platform: Sync {
       Here::default()
    }
 
-   fn insert_composer(&self, _text: &str) -> Result<(), UiRefusal> {
+   /// Types `text` into the message box of `channel`, or else of the open
+   /// channel.
+   fn insert_composer(&self, _channel: Option<u64>, _text: &str) -> Result<(), UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
    }
 

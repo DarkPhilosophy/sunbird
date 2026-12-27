@@ -181,8 +181,8 @@ unsafe extern "C" fn field_detour(
    out
 }
 
-pub fn insert(desktop: &Desktop, text: &str) -> Result<(), UiRefusal> {
-   request(desktop, None, |done| {
+pub fn insert(desktop: &Desktop, channel: Option<u64>, text: &str) -> Result<(), UiRefusal> {
+   request(desktop, channel, |done| {
       Action::Insert {
          text: text.to_owned(),
          focus: false,

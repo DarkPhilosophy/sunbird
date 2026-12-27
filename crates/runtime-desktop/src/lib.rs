@@ -1623,8 +1623,8 @@ impl Platform for Desktop {
    }
 
    #[cfg(any(x86_desktop, arm64_desktop))]
-   fn insert_composer(&self, text: &str) -> Result<(), UiRefusal> {
-      composer::input::insert(self, text)
+   fn insert_composer(&self, channel: Option<u64>, text: &str) -> Result<(), UiRefusal> {
+      composer::input::insert(self, channel, text)
    }
 
    #[cfg(any(x86_desktop, arm64_desktop))]

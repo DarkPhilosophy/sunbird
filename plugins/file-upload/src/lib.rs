@@ -70,7 +70,7 @@ use sunbird::plugin::{
       clicked_on,
       copy,
       current_place,
-      insert_composer,
+      insert_composer_at,
       mount,
       toast,
    },
@@ -468,10 +468,10 @@ async fn post(text: &str, after: After, job: &Job) -> Result<(), String> {
          Err(format!("Discord didn't take it ({why})"))
       },
       After::Insert if switched() => Err("You switched accounts".to_owned()),
-      After::Insert if current_place().channel == Some(job.channel) => {
-         insert_composer(text).map_err(|_| "There is no message box to put it in".to_owned())
+      After::Insert => {
+         insert_composer_at(job.place, text)
+            .map_err(|_| "There is no message box to put it in".to_owned())
       },
-      After::Insert => Err("You left the channel".to_owned()),
    }
 }
 
@@ -532,7 +532,7 @@ struct FileUpload;
    description: "Uploads a file with /upload or a button to poo.wang, which keeps it itself or on \
                  Litterbox, and sends its link, which anyone who has it can open (Desktop and Android)",
    version: "1.0.0",
-   min_sunbird: "2026.12.27.0902",
+   min_sunbird: "2026.12.27.1052",
    author: "DarkPhilosophy",
 )]
 impl Plugin for FileUpload {
@@ -586,11 +586,13 @@ impl Plugin for FileUpload {
    }
 
    async fn menu_action(_tag: Task, _child: Option<u32>, _target: MenuTarget, channel: u64) {
-      let place = current_place();
-      // The menu was opened in a channel the user has left since.
-      if place.channel == Some(channel) {
-         pick(place, None).await;
-      }
+      // Two message boxes on screen are a channel's and its thread's, in one
+      // server.
+      let place = Place {
+         channel: Some(channel),
+         ..current_place()
+      };
+      pick(place, None).await;
    }
 
    async fn ui_event(_tag: Task, event: Event, place: Place) {
