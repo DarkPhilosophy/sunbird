@@ -119,6 +119,7 @@ impl Place {
          | Decoration::MessageContentMarkup
          | Decoration::MessageHeader
          | Decoration::MessageMark
+         | Decoration::TimeoutTooltip
          | Decoration::MessageText
          | Decoration::ServerTooltip
          | Decoration::MessageEdits
@@ -126,7 +127,8 @@ impl Place {
          | Decoration::MessageToolbar
          | Decoration::MessageMedia
          | Decoration::ProfileSection
-         | Decoration::ComposerCount => None,
+         | Decoration::ComposerCount
+         | Decoration::MessageReactions => None,
       }
    }
 
@@ -539,6 +541,17 @@ pub unsafe fn entry_arg(regs: &member_hook::Regs, slot: usize) -> u64 {
    })
 }
 
+/// Integer argument `slot` of the call an observer sees, out of the eight in
+/// registers.
+///
+/// # Safety
+///
+/// `regs` are the observer's own, and the observed function takes `slot`.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub unsafe fn entry_arg(regs: &member_hook::Regs, slot: usize) -> u64 {
+   regs.x.get(slot).copied().unwrap_or(0)
+}
+
 /// The callee of the call at `site`, before it is hooked: `call rel32`, or
 /// through a pointer slot in ELF builds.
 pub fn callee_at(image: &Image<'_>, site: usize) -> Option<usize> {
@@ -806,7 +819,9 @@ unsafe extern "C" fn node_add_detour(
       return row;
    }
    match std::panic::catch_unwind(|| MEMBERS.lookup(user_id)) {
-      Ok(Some(drawn)) => crate::headers::append_to_node(row, drawn, ICON_SIZE),
+      Ok(Some(drawn)) => {
+         crate::headers::append_to_node(row, drawn, ICON_SIZE, crate::headers::NameRow::Member)
+      },
       _ => row,
    }
 }
@@ -828,7 +843,9 @@ unsafe extern "C" fn add_name_detour<const SITE: usize>(
       return row;
    }
    match std::panic::catch_unwind(|| MEMBERS.lookup(user_id)) {
-      Ok(Some(drawn)) => crate::headers::append_to_node(row, drawn, ICON_SIZE),
+      Ok(Some(drawn)) => {
+         crate::headers::append_to_node(row, drawn, ICON_SIZE, crate::headers::NameRow::Member)
+      },
       _ => row,
    }
 }

@@ -101,6 +101,23 @@ pub(crate) struct Live {
    pub(crate) instance: Arc<Exports>,
 }
 
+impl Guest {
+   fn cancel_pending(&mut self) {
+      for entry in self.applying.drain(..) {
+         crate::gateway::give_up(entry);
+      }
+      if let (Some(id), Some(platform)) = (self.recording.take(), crate::platform()) {
+         platform.cancel_shortcut_recording(id);
+      }
+   }
+}
+
+impl Drop for Guest {
+   fn drop(&mut self) {
+      self.cancel_pending();
+   }
+}
+
 pub struct Session {
    pub(crate) shared: Arc<Shared>,
    pub(crate) plugin: Weak<Plugin>,
@@ -134,13 +151,48 @@ impl Session {
 
    /// Drops the store, which drops every resource and so every registration.
    pub(crate) fn close(&self) {
-      lock(&self.jobs).clear();
       let dead = lock(&self.live).take();
+      lock(&self.jobs).clear();
       drop(dead);
-      // A recording the plugin started still takes the next key otherwise.
-      if let Some(platform) = crate::platform() {
-         platform.cancel_shortcut_recording(&self.shared.name);
+      crate::wasm::imports::release_held(self);
+   }
+
+   /// Lets a plugin with a `stopping-handler` put things back, then closes.
+   /// What it queued before and Discord did not take yet is dropped.
+   pub(crate) fn finish(self: &Arc<Self>) {
+      let Some(host) = host() else {
+         return self.close();
+      };
+      let told = lock(&self.live)
+         .as_ref()
+         .is_some_and(|live| live.instance.stopping.is_some());
+      let Some(exec) = exec().filter(|_| told) else {
+         return host.left(self);
+      };
+      lock(&self.jobs).clear();
+      if let Some(live) = lock(&self.live).as_mut() {
+         live.store.data_mut().cancel_pending();
       }
+      // On the executor between steps, since a step holds the store this drops.
+      let close = move |session: Weak<Self>, wait| {
+         exec.after(wait, Box::new(move || {
+            if let Some(session) = session.upgrade() {
+               host.left(&session);
+            }
+         }));
+      };
+      let session = Arc::downgrade(self);
+      close(session.clone(), crate::gateway::QUEUE_TTL);
+      self.run(Box::new(move |accessor, instance| {
+         Box::pin(async move {
+            let ended = match instance.stopping.as_ref() {
+               Some(handler) => handler.call_stopping(accessor).await,
+               None => Ok(()),
+            };
+            close(session, Duration::ZERO);
+            ended
+         })
+      }));
    }
 
    /// Queues async work, run by the executor.
@@ -177,9 +229,10 @@ impl Session {
    /// when the store is gone, busy past [`LOCK_WAIT`], or trapped.
    pub(crate) fn blocking<R>(
       self: &Arc<Self>,
+      hook: &str,
       call: impl AsyncFnOnce(&Accessor<Guest>, &Exports) -> wasmtime::Result<R>,
    ) -> Option<R> {
-      self.blocking_or_busy(true, call).ok().flatten()
+      self.blocking_or_busy(true, hook, call).ok().flatten()
    }
 
    /// Like [`Self::blocking`], telling a store another step still holds apart
@@ -188,6 +241,7 @@ impl Session {
    pub(crate) fn blocking_or_busy<R>(
       self: &Arc<Self>,
       wait: bool,
+      hook: impl std::fmt::Display,
       call: impl AsyncFnOnce(&Accessor<Guest>, &Exports) -> wasmtime::Result<R>,
    ) -> Result<Option<R>, Busy> {
       let live = if wait {
@@ -196,12 +250,13 @@ impl Session {
          self.try_hold()
       }
       .ok_or(Busy)?;
-      Ok(self.run_held(live, call))
+      Ok(self.run_held(live, hook, call))
    }
 
    fn run_held<R>(
       self: &Arc<Self>,
       mut live: Held<'_>,
+      hook: impl std::fmt::Display,
       call: impl AsyncFnOnce(&Accessor<Guest>, &Exports) -> wasmtime::Result<R>,
    ) -> Option<R> {
       let host = host()?;
@@ -211,14 +266,21 @@ impl Session {
       arm(store, BLOCKING_BUDGET);
       host.clock.enter();
       let started = Instant::now();
-      let (outcome, woken) = Caller::block_on(
+      let (outcome, woken, parked) = Caller::block_on(
          self,
          store.run_concurrent(async |accessor| call(accessor, &instance).await),
       );
       host.clock.leave();
       let took = started.elapsed();
       if took > BLOCKING_SLOW {
-         log::warn!("[{}] a blocking hook took {took:?}", self.shared.name);
+         let cpu = thread_cpu().map_or_else(
+            || "unavailable".to_owned(),
+            |now| format!("{:?}", now.saturating_sub(store.data().cpu_at)),
+         );
+         log::warn!(
+            "[{}] blocking {hook} took {took:?} (thread CPU {cpu}, parked {parked:?})",
+            self.shared.name
+         );
       }
       store.data_mut().blocking = false;
       let (value, failed) = match outcome {
@@ -488,9 +550,8 @@ struct Caller {
 }
 
 impl Caller {
-   /// Polls `future` on this thread, and whether a wake came in its last poll
-   /// or after it.
-   fn block_on<T>(session: &Arc<Session>, future: impl Future<Output = T>) -> (T, bool) {
+   /// Returns the output, whether a wake came in, and time waiting for wakes.
+   fn block_on<T>(session: &Arc<Session>, future: impl Future<Output = T>) -> (T, bool, Duration) {
       let caller = Arc::new(Self {
          session: Arc::downgrade(session),
          thread:  thread::current(),
@@ -501,16 +562,23 @@ impl Caller {
       // `run_concurrent` polls the call before the other tasks, so a wake from
       // an earlier poll may be for a task the last poll never reached.
       let mut woken = false;
+      let mut parked = Duration::ZERO;
       let output = loop {
          woken |= caller.state.swap(POLLING, Ordering::AcqRel) == WOKEN;
          if let Poll::Ready(output) = future.as_mut().poll(&mut Context::from_waker(&waker)) {
             break output;
          }
          while caller.state.load(Ordering::Acquire) == POLLING {
+            let at = Instant::now();
             thread::park();
+            parked += at.elapsed();
          }
       };
-      (output, caller.state.swap(DONE, Ordering::AcqRel) == WOKEN || woken)
+      (
+         output,
+         caller.state.swap(DONE, Ordering::AcqRel) == WOKEN || woken,
+         parked,
+      )
    }
 }
 

@@ -6,9 +6,16 @@ use std::{
    sync::OnceLock,
 };
 
-use phoenix_hook::{
-   image::Image,
-   x86::Regs,
+#[cfg(target_arch = "aarch64")]
+use phoenix_hook::arm64::{
+   self as entry_hook,
+   Regs,
+};
+use phoenix_hook::image::Image;
+#[cfg(x86_desktop)]
+use phoenix_hook::x86::{
+   self as entry_hook,
+   Regs,
 };
 use phoenix_runtime::RoleColorPlace;
 use phoenix_sigs::locate::role_colors::{
@@ -43,7 +50,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    };
    // SAFETY: the locator found the header's entry, whose call the observer
    // leaves as it is.
-   let header = match unsafe { phoenix_hook::x86::observe(image, group.header, entered, 0) } {
+   let header = match unsafe { entry_hook::observe(image, group.header, entered, 0) } {
       Ok(header) => header,
       Err(err) => {
          log::warn!("role colors: role header hook failed: {err}");
@@ -52,7 +59,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    };
    // SAFETY: runs before Discord's threads; the detour has the setter's ABI.
    let color = unsafe {
-      crate::hook_call::<TextColor>(
+      super::hook_call::<TextColor>(
          image,
          group.color,
          color_detour as *const () as usize,
@@ -92,12 +99,12 @@ extern "C" fn entered(_: usize, regs: &Regs) {
             (id, arg(GROUP_GUILD + 1))
          };
          let role = std::str::from_utf8(id).ok()?.parse().ok()?;
-         super::Label::Role(guild, role).color()
+         super::Label::Role(guild, role).color().map(|color| super::text(color, None))
       });
    ROLE.set(color);
 }
 
 unsafe extern "C" fn color_detour(node: *mut c_void, own: u32) -> *mut c_void {
    // SAFETY: the setter's own arguments.
-   unsafe { (HOOK.wait().color)(node, ROLE.take().map_or(own, super::opaque)) }
+   unsafe { (HOOK.wait().color)(node, ROLE.take().unwrap_or(own)) }
 }

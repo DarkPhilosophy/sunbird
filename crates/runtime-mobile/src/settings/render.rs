@@ -295,6 +295,12 @@ impl Settings {
             ops
          },
          Job::Log => self.log_ops(),
+         #[cfg(target_os = "android")]
+         Job::Press(Press::ToggleDeveloperMode) => {
+            self.rerender_all(Some(Press::ToggleDeveloperMode))
+         },
+         #[cfg(target_os = "android")]
+         Job::Press(Press::InstallDiscord(_) | Press::Submit(Field::DiscordVersion)) => Vec::new(),
          Job::ThemeChanged => self.theme_changed(),
          Job::Press(Press::Submit(Field::Eval)) => {
             let mut ops = self.log_ops();
@@ -305,10 +311,13 @@ impl Settings {
          | Job::Press(
             Press::Submit(Field::Search(_) | Field::Code(_))
             | Press::PickFile
+            | Press::OpenSelect(..)
             | Press::ExportList
             | Press::ImportList
             | Press::PickTheme
             | Press::PickIcon
+            | Press::PickAppIcon
+            | Press::RestoreAppIcon
             | Press::OpenSite
             | Press::Measure
             | Press::CheckUpdates
@@ -329,7 +338,8 @@ impl Settings {
          )
          | Job::Picked(_)
          | Job::PickedTheme(_)
-         | Job::PickedIcon(_) => self.rerender_all(None),
+         | Job::PickedIcon(_)
+         | Job::Chosen(..) => self.rerender_all(None),
          Job::Press(Press::Submit(field @ (Field::Install | Field::ThemeUrl | Field::IconUrl))) => {
             let mut ops = self.clear_ops(field);
             ops.extend(self.rerender_all(None));
@@ -361,6 +371,7 @@ impl Settings {
             press @ (Press::Toggle(_)
             | Press::Setting(..)
             | Press::Choose(..)
+            | Press::ToggleExpandComposer
             | Press::ToggleStaff
             | Press::ToggleRemoteShell
             | Press::ToggleChannel

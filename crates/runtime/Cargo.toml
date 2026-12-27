@@ -10,12 +10,13 @@ base64       = { workspace = true }
 crc32fast    = { workspace = true }
 flub         = { workspace = true }
 futures      = { workspace = true }
+getrandom    = "0.4"
 log          = { workspace = true }
 phoenix-hook = { workspace = true }
 phoenix-sigs = { workspace = true }
 regress      = { workspace = true }
 rquickjs     = { workspace = true }
-rusqlite     = { optional = true, workspace = true }
+rusqlite     = { features = [ "hooks", "limits" ], workspace = true }
 semver       = { features = [ "serde" ], version = "1" }
 serde        = { workspace = true }
 serde_json   = { workspace = true }
@@ -31,7 +32,8 @@ rquickjs = { features = [ "bindgen" ], workspace = true }
 libc = { workspace = true }
 
 [features]
-sqlite = [ "dep:rusqlite" ]
+# Use bundled SQLite for the read-only Phoenix cache as well. Android uses JNI there.
+sqlite = []
 
 [lints]
 workspace = true

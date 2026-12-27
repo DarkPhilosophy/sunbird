@@ -8,6 +8,9 @@
 //! The window's ID stack is as valid while painting as during layout, so a
 //! selector is matched against the names on it.
 
+#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+pub mod voice_message;
+
 use std::cell::{
    Cell,
    LazyCell,
@@ -59,6 +62,9 @@ const ENDINGS: [Target; 4] = [Target::Text, Target::Image, Target::Icon, Target:
 pub static HOOKS: [Hook; 4] = [
    hook!("paint glyph", painted::<GLYPH>),
    hook!("paint image", painted::<IMAGE>),
+   #[cfg(all(windows, target_arch = "x86_64"))]
+   hook!("paint svg", painted_svg, ninth),
+   #[cfg(not(all(windows, target_arch = "x86_64")))]
    hook!("paint svg", painted::<SVG>),
    hook!("paint quad", painted::<QUAD>),
 ];
@@ -87,13 +93,41 @@ struct Memo {
 
 /// # Safety
 /// `call` is Discord's, of the paint function `KIND`.
-unsafe fn painted<const KIND: usize>(mut call: Call) -> usize {
+unsafe fn painted<const KIND: usize>(call: Call) -> usize {
+   // SAFETY: the caller's call of this painter.
+   unsafe { paint_with::<KIND>(call, |call| HOOKS[KIND].pass(call)) }
+}
+
+/// # Safety
+/// `call` is the SVG painter's call. Only the shared scene layout puts a
+/// ninth argument at the address supplied by `win64::enter`.
+#[cfg(all(windows, target_arch = "x86_64"))]
+unsafe fn painted_svg(call: Call, ninth: *const usize) -> usize {
+   if !FOUND.get().is_some_and(|found| found.paints.svg_ninth) {
+      // SAFETY: the ordinary eight-place SVG layout.
+      return unsafe { painted::<SVG>(call) };
+   }
+   // SAFETY: the locator verified nine places. The caller's stack slot
+   // remains live until this synchronous call returns.
+   unsafe {
+      paint_with::<SVG>(call, |call| {
+         super::win64::forward(HOOKS[SVG].original(), call, ninth)
+      })
+   }
+}
+
+/// # Safety
+/// `call` belongs to the painter of `KIND`, and `pass` forwards the call to it.
+unsafe fn paint_with<const KIND: usize>(
+   mut call: Call,
+   pass: impl FnOnce(&Call) -> usize,
+) -> usize {
    #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
    {
       let mut done = false;
       // SAFETY: the caller's call, of `KIND`.
-      guard("painting a lens", || {
-         done = unsafe { super::lens::paint(KIND, &call) }
+      guard("painting a lens or a voice message", || unsafe {
+         done = super::lens::paint(KIND, &call) || (KIND == QUAD && voice_message::hold(call));
       });
       if done {
          return 0;
@@ -104,12 +138,29 @@ unsafe fn painted<const KIND: usize>(mut call: Call) -> usize {
       if KIND == QUAD {
          // SAFETY: `paint_quad`'s own arguments, decoded by `paints`.
          clip = unsafe { turn_marker(&mut call.x) };
+         // SAFETY: as above.
+         unsafe { measure_quad(&call.x) };
+      }
+      if KIND == GLYPH && let Some(found) = FOUND.get() {
+         let slot = found.paints.subject[GLYPH];
+         if call.x[slot] != 0 && super::gradient::registered() {
+            // SAFETY: paint_glyph reads a four-float HSLA from this argument.
+            let color = unsafe { (call.x[slot] as *const Floats).read_unaligned() };
+            // SAFETY: the live window of this glyph.
+            if let Some(tint) = unsafe {
+               super::gradient::glyph(call.x[0], call.float(0, 1), call.float(1, 1), color)
+            } {
+               call.x[slot] = FLOATS.with(|cell| {
+                  cell.set(tint);
+                  cell.as_ptr() as usize
+               });
+            }
+         }
       }
       // SAFETY: `Window`'s paint function's own arguments, decoded by `paints`.
       unsafe { repaint(KIND, &mut call.x) };
    });
-   // SAFETY: the caller's call, its subject at most swapped for a copy.
-   let out = unsafe { HOOKS[KIND].pass(&call) };
+   let out = pass(&call);
    if let Some((at, clip)) = clip {
       // SAFETY: the window's own clip, which painting a quad neither moves nor
       // drops.
@@ -280,6 +331,35 @@ fn px(len: Len) -> Option<f32> {
 fn set(sides: &mut Floats, side: u8, value: Option<f32>) {
    if let Some(value) = value {
       sides[usize::from(side)] = value;
+   }
+}
+
+/// The fills of header icons and the message box identify their painted bounds.
+///
+/// # Safety
+/// `x` are the arguments of `paint_quad`.
+unsafe fn measure_quad(x: &[usize; 8]) {
+   let icons = crate::double_click::wasm_clicks() || crate::context_menu::toolbar_secondary();
+   let composer = crate::composer::room::active();
+   if !icons && !composer {
+      return;
+   }
+   let Some(found) = FOUND.get() else {
+      return;
+   };
+   let quad = x[found.paints.subject[QUAD]] as *const u8;
+   if quad.is_null() {
+      return;
+   }
+   let shape = &found.paints.shape;
+   // SAFETY: `paint_quad`'s `&PaintQuad`, of the shape `paints` read.
+   let [color, bounds] = [shape.solid(), shape.bounds]
+      .map(|at| unsafe { quad.add(at).cast::<Floats>().read_unaligned() });
+   if icons {
+      crate::double_click::quad_painted(color, bounds);
+   }
+   if composer {
+      crate::composer::room::quad_painted(color, bounds);
    }
 }
 

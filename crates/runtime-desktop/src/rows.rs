@@ -25,11 +25,15 @@ static LIVE: LazyLock<RwLock<BoundedCache<Seen>>> =
 
 // TapTap needs the author even when no plugin decorates messages.
 fn needs_message() -> bool {
-   #[cfg(x86_desktop)]
+   #[cfg(any(x86_desktop, all(target_os = "macos", target_arch = "aarch64")))]
    if crate::role_colors::reads_rows() {
       return true;
    }
-   crate::double_click::active() || crate::accessories::active() || crate::members::HEADERS.active()
+   crate::context_menu::active(phoenix_runtime::MenuTarget::MessageToolbar) != 0
+      || crate::double_click::active()
+      || crate::accessories::active()
+      || crate::members::HEADERS.active()
+      || phoenix_runtime::wasm_decorates(phoenix_runtime::Decoration::MessageReactions)
 }
 
 /// Notes the message a row is about to render. It is serialized once per
@@ -40,6 +44,11 @@ fn needs_message() -> bool {
 ///
 /// `message` points to the live `Message` the row renders, for the call.
 pub unsafe fn rendering(message: *const u8, id: u64) {
+   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+   // SAFETY: the caller's guarantee.
+   if let Some(channel) = unsafe { crate::context_menu::channel_of(message) } {
+      crate::double_click::pane::note_channel(id, channel);
+   }
    if !needs_message() {
       return;
    }
@@ -52,10 +61,21 @@ pub unsafe fn rendering(message: *const u8, id: u64) {
    }
    // SAFETY: the caller's guarantee.
    let json: Option<Arc<str>> = unsafe { crate::message::json(message, id) }.map(Into::into);
-   LIVE.write()
-      .unwrap_or_else(PoisonError::into_inner)
-      .insert(id, (at, json.clone()));
+   note(id, at, json.clone());
    crate::headers::rendered(id, json.as_deref());
+}
+
+/// Keeps the `json` of the allocation `at` that message `id`'s row shows, in
+/// place of what a menu opened on it before held.
+pub fn note(id: u64, at: usize, json: Option<Arc<str>>) {
+   let known = json.is_some();
+   LIVE
+      .write()
+      .unwrap_or_else(PoisonError::into_inner)
+      .insert(id, (at, json));
+   if known {
+      crate::context_menu::forget_message(id);
+   }
 }
 
 /// The channel of message `id`, whose row renders or did.

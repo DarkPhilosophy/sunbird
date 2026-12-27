@@ -59,10 +59,13 @@ macro_rules! hook {
 /// [`win64::enter`].
 #[cfg(all(windows, target_arch = "x86_64"))]
 macro_rules! hook {
-   ($what:literal, $run:expr) => {{
-      unsafe extern "C-unwind" fn run(call: &$crate::elements::Call) -> usize {
+   ($what:literal, $run:expr $(, $tail:ident)?) => {{
+      unsafe extern "C-unwind" fn run(
+         call: &$crate::elements::Call,
+         $($tail: *const usize,)?
+      ) -> usize {
          // SAFETY: Discord's own call of the hooked function.
-         unsafe { $run(*call) }
+         unsafe { $run(*call $(, $tail)?) }
       }
       #[unsafe(naked)]
       unsafe extern "C" fn detour() {
@@ -82,6 +85,7 @@ macro_rules! hook {
    }};
 }
 
+pub mod gradient;
 mod layout;
 #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
 pub mod lens;
@@ -89,6 +93,7 @@ pub mod lens;
 mod gray;
 mod paint;
 mod path;
+mod region;
 #[cfg(all(windows, x86_desktop))]
 pub mod sharp;
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -157,6 +162,8 @@ use phoenix_themes::{
    },
 };
 
+#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+pub use self::paint::voice_message;
 use crate::{
    gpui_font::Handed,
    mana_theme::color_to_hsla,
@@ -191,6 +198,8 @@ impl Found {
 static FOUND: OnceLock<Found> = OnceLock::new();
 /// Why element rules are off for this run.
 static OFF: Mutex<Option<String>> = Mutex::new(None);
+static VOICE_LINES: Mutex<BTreeMap<u64, String>> = Mutex::new(BTreeMap::new());
+static VOICE_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// Whether the debug shell is recording the IDs of the containers Discord
 /// lays out.
 static RECORDING: AtomicBool = AtomicBool::new(false);
@@ -208,6 +217,7 @@ static LIT_CHANGED: AtomicBool = AtomicBool::new(false);
 /// Whether the row's layout and paint hooks are installed.
 static PADS: AtomicBool = AtomicBool::new(false);
 static PUBLISHED: Mutex<Published> = Mutex::new(Published {
+   folder:   String::new(),
    read:     None,
    elements: None,
    fonts:    Vec::new(),
@@ -216,6 +226,8 @@ static PUBLISHED: Mutex<Published> = Mutex::new(Published {
 
 /// The newest rules `apply` was given, and the font files they bring.
 struct Published {
+   /// Identical rules in different folders can reference different fonts.
+   folder:   String,
    /// As read, problems and all, though it holds no rule.
    read:     Option<Arc<Elements>>,
    elements: Option<Arc<Elements>>,
@@ -301,6 +313,43 @@ pub fn recorded() -> Recorded {
    }
 }
 
+/// The same layout hook that draws theme pseudo-elements adds voice lines.
+pub fn supports_voice_status() -> bool {
+   supported()
+      && crate::modal::hooked()
+      && crate::mana_theme::is_supported()
+      && crate::gpui::supports_accessories()
+}
+
+pub fn voice_status(id: u64, text: Option<&str>) {
+   let mut lines = VOICE_LINES.lock().unwrap_or_else(PoisonError::into_inner);
+   match text.filter(|text| !text.is_empty()) {
+      Some(line) => {
+         if lines.get(&id).is_some_and(|old| old == line) {
+            return;
+         }
+         lines.insert(id, line.to_owned());
+      },
+      None => {
+         if lines.remove(&id).is_none() {
+            return;
+         }
+      },
+   }
+   let active = !lines.is_empty();
+   let changed = VOICE_ACTIVE.swap(active, Ordering::AcqRel) != active;
+   drop(lines);
+   if changed {
+      crate::mana_theme::request_apply();
+   } else {
+      crate::accessories::invalidate_discord_windows();
+   }
+}
+
+fn debugging() -> bool {
+   RECORDING.load(Ordering::Acquire) || LIGHTING.load(Ordering::Acquire)
+}
+
 #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
 fn lensing() -> bool {
    lens::wanted() && supported()
@@ -311,10 +360,19 @@ const fn lensing() -> bool {
    false
 }
 
-/// Whether the debug shell records or paints containers, which needs the
-/// layout hook.
+#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+fn voicing() -> bool {
+   voice_message::wanted() && supported()
+}
+
+#[cfg(not(all(x86_desktop, any(windows, target_os = "linux"))))]
+const fn voicing() -> bool {
+   false
+}
+
+/// Whether the debug shell or voice panel needs the layout hook.
 fn inspecting() -> bool {
-   (RECORDING.load(Ordering::Acquire) || LIGHTING.load(Ordering::Acquire))
+   (debugging() || VOICE_ACTIVE.load(Ordering::Acquire))
       && OFF.lock().unwrap_or_else(PoisonError::into_inner).is_none()
 }
 
@@ -416,6 +474,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
          {
             lens::install(image, ix);
+            voice_message::install(image, ix);
             #[cfg(windows)]
             sharp::install(image, ix);
          }
@@ -443,6 +502,18 @@ impl Found {
    }
 }
 
+pub fn header_clicks() -> bool {
+   crate::double_click::wasm_clicks() && supported()
+}
+
+fn measure_icons() -> bool {
+   (crate::double_click::wasm_clicks() || crate::context_menu::toolbar_secondary()) && supported()
+}
+
+fn measure_composer() -> bool {
+   crate::composer::room::active() && supported()
+}
+
 /// Every hook, in the order of [`Found::targets`], and whether `sheet` needs
 /// it.
 fn hooks(sheet: Option<&Sheet>) -> [(&'static Hook, bool); 7] {
@@ -462,11 +533,15 @@ fn hooks(sheet: Option<&Sheet>) -> [(&'static Hook, bool); 7] {
             || sheet.is_some_and(|sheet| paints_px(sheet) || (row && lays_out(sheet))),
       ),
       (&layout::SVG, ending(Target::Svg)),
-      (glyph, ending(Target::Text)),
+      (glyph, ending(Target::Text) || gradient::wanted()),
       (picture, ending(Target::Image) || graying() || lens),
       (svg, ending(Target::Icon)),
       // The server row turns its markers there.
-      (quad, ending(Target::Box) || lens || row),
+      // Header icons and the message box measure their bounds here.
+      (
+         quad,
+         ending(Target::Box) || lens || row || measure_icons() || measure_composer() || voicing(),
+      ),
    ]
 }
 
@@ -542,16 +617,19 @@ fn guard(what: &str, work: impl FnOnce()) {
 /// theme's lock, and published when they are.
 pub fn apply(elements: Option<&Arc<Elements>>, file: &str, home: Option<&Path>) {
    let mut published = PUBLISHED.lock().unwrap_or_else(PoisonError::into_inner);
-   if published.read.as_ref() == elements {
+   let folder = file.split_once('/').map_or("", |(folder, _)| folder);
+   let same_folder = folder == published.folder;
+   if same_folder && published.read.as_ref() == elements {
       return;
    }
+   folder.clone_into(&mut published.folder);
    published.read = elements.cloned();
    for problem in elements.iter().flat_map(|elements| &elements.problems) {
       let from = if problem.text == 0 { file } else { "quick CSS" };
       log::warn!("element rules: {from}: {problem}");
    }
    let elements = elements.filter(|elements| !elements.is_empty());
-   if published.elements.as_ref() == elements {
+   if same_folder && published.elements.as_ref() == elements {
       return;
    }
    published.elements = elements.cloned();
@@ -600,11 +678,16 @@ pub fn apply(elements: Option<&Arc<Elements>>, file: &str, home: Option<&Path>) 
 /// taken back: Discord keeps the fonts it looked up, and may look for their
 /// family again.
 fn fonts(faces: &[Face], file: &str, home: Option<&Path>) -> Fonts {
-   let themes = home.map(|home| home.join("themes"));
+   let themes = home.and_then(|home| home.join("themes").canonicalize().ok());
    let contained = |url: &str| {
       let themes = themes.as_deref()?;
-      let path = fs::canonicalize(themes.join(url)).ok()?;
-      path.starts_with(fs::canonicalize(themes).ok()?).then_some(path)
+      let folder = file.split_once('/').map_or("", |(folder, _)| folder);
+      let base = themes.join(folder);
+      if !base.starts_with(themes) || Path::new(url).is_absolute() {
+         return None;
+      }
+      let path = fs::canonicalize(base.join(url)).ok()?;
+      path.starts_with(&base).then_some(path)
    };
    let families = |url: &str| {
       let path = contained(url).ok_or_else(|| format!("no font file {url} in the themes folder"))?;
@@ -640,8 +723,8 @@ struct Flushed {
    generation: u64,
    /// Whether the hooks went in for the debug shell.
    recording:  bool,
-   /// Whether the image hook is needed for grayscale or the lens.
-   images:     (bool, bool),
+   /// Extra paints needed outside a theme.
+   paints:     (bool, bool, bool, bool, bool, bool),
    /// Whether they went in for the body's padding.
    padding:    bool,
 }
@@ -696,17 +779,24 @@ impl Flushed {
          _ => false,
       };
       let recording = inspecting() || crate::edits::clicking();
-      let images = (graying(), lensing());
-      let images_changed = std::mem::replace(&mut self.images, images) != images;
+      let paints = (
+         graying(),
+         lensing(),
+         gradient::wanted(),
+         measure_icons(),
+         measure_composer(),
+         voicing(),
+      );
+      let paints_changed = std::mem::replace(&mut self.paints, paints) != paints;
       let padding = padding();
       let padded = std::mem::replace(&mut self.padding, padding) != padding;
       let lit = LIT_CHANGED.swap(false, Ordering::AcqRel) || padded;
       if same {
-         if recording != self.recording || images_changed || padded {
+         if recording != self.recording || paints_changed || padded {
             self.recording = recording;
             sync(sheet(|_| true).as_deref().map(Deref::deref));
          }
-         return fonts || lit || images_changed;
+         return fonts || lit || paints_changed;
       }
       self.recording = recording;
       self.generation += 1;
@@ -850,7 +940,7 @@ impl Call {
    unsafe fn invoke(&self, target: PassFn) -> usize {
       #[cfg(all(windows, target_arch = "x86_64"))]
       // SAFETY: forwarded from the caller.
-      return unsafe { win64::forward(target, self) };
+      return unsafe { win64::forward(target, self, std::ptr::null()) };
       #[cfg(not(all(windows, target_arch = "x86_64")))]
       {
          let Self {
@@ -876,18 +966,22 @@ struct Hook {
 }
 
 impl Hook {
+   /// # Safety
+   /// The hook went in, so its original entry is live.
+   unsafe fn original(&self) -> PassFn {
+      let original = self.original.load(Ordering::Acquire);
+      // SAFETY: the entry was published before the detour could run.
+      unsafe { std::mem::transmute::<*mut c_void, PassFn>(original) }
+   }
+
    /// Runs the original function.
    ///
    /// # Safety
    /// `call` is Discord's own call of it, or has the arguments it takes, and
    /// the hook went in.
    unsafe fn pass(&self, call: &Call) -> usize {
-      let original = self.original.load(Ordering::Acquire);
-      // SAFETY: an entry of the hooked function, which went in before its
-      // detour could run.
-      let original = unsafe { std::mem::transmute::<*mut c_void, PassFn>(original) };
       // SAFETY: forwarded from the caller.
-      unsafe { call.invoke(original) }
+      unsafe { call.invoke(self.original()) }
    }
 
    /// Puts the hook on `target` in or takes it out: whether that changed it.
@@ -1032,6 +1126,7 @@ mod tests {
    fn reset() {
       *OFF.lock().unwrap_or_else(PoisonError::into_inner) = None;
       *PUBLISHED.lock().unwrap_or_else(PoisonError::into_inner) = Published {
+         folder:   String::new(),
          read:     None,
          elements: None,
          fonts:    Vec::new(),
@@ -1135,6 +1230,15 @@ mod tests {
       let css = "@font-face { font-family: \"gg sans\"; src: url(\"fonts/g.ttf\"); }";
       let elements = Arc::new(ThemeSpec::parse_css(css).elements());
       apply(Some(&elements), "t", Some(&home));
+      flush(ThemeMode::Dark);
+      assert_eq!(crate::gpui_font::theme().0, "Geneva");
+      apply(Some(&elements), "other/theme.css", Some(&home));
+      flush(ThemeMode::Dark);
+      assert_eq!(crate::gpui_font::theme().0, "");
+      std::fs::create_dir_all(home.join("themes/pack/fonts")).expect("theme folder");
+      std::fs::copy("/System/Library/Fonts/Geneva.ttf", home.join("themes/pack/fonts/g.ttf"))
+         .expect("a font in the theme folder");
+      apply(Some(&elements), "pack/theme.css", Some(&home));
       flush(ThemeMode::Dark);
       assert_eq!(crate::gpui_font::theme().0, "Geneva");
       reset();

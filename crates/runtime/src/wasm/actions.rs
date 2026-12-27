@@ -22,6 +22,7 @@ use wasmtime::component::{
 
 use crate::{
    ChoiceSpec,
+   DecorationHit,
    DmListLayoutSpec,
    DmSectionEvent,
    DmSectionOrder,
@@ -321,9 +322,10 @@ impl<T: Send> global_shortcuts::HostWithStore<T> for HasSelf<Guest> {
       // Armed before the first await, while the executor holds the plugin's
       // store, so `Session::close` (which takes the store first) either comes
       // after and cancels it, or came before and left no store to run this.
-      let wait = platform
+      let (id, wait) = platform
          .record_shortcut(&plugin.name, WAIT)
          .map_err(refusal)?;
+      accessor.with(|mut access| access.get().recording = Some(id));
       let recorded = off_thread(&plugin, wait).await.ok_or(ui::UiError::Failed)?;
       Ok(recorded.map(|shortcut| {
          ui::Shortcut {
@@ -429,6 +431,36 @@ pub(crate) fn remove_tap(id: u64) {
 
 #[must_use]
 pub fn double_tapped(message: &str, modifiers: Option<TapModifiers>) -> Option<Gesture> {
+   double_tapped_with_shift(message, modifiers).map(|tap| tap.gesture)
+}
+
+pub struct TapDecision {
+   pub gesture:       Gesture,
+   pub consume_shift: bool,
+}
+
+impl TapDecision {
+   const fn new(action: ui::Gesture, required: Option<ui::TapModifier>) -> Self {
+      let gesture = match action {
+         ui::Gesture::Reply => Gesture::Reply,
+         ui::Gesture::Edit => Gesture::Edit,
+      };
+      Self {
+         gesture,
+         consume_shift: matches!(
+            (gesture, required),
+            (Gesture::Reply, Some(ui::TapModifier::Shift))
+         ),
+      }
+   }
+}
+
+/// Only a reply whose own registration required Shift consumes that key.
+#[must_use]
+pub fn double_tapped_with_shift(
+   message: &str,
+   modifiers: Option<TapModifiers>,
+) -> Option<TapDecision> {
    let taps = lock(&TAPS).clone();
    let lease = lease_of(message);
    let gesture = taps.into_iter().find_map(|tap| {
@@ -438,7 +470,7 @@ pub fn double_tapped(message: &str, modifiers: Option<TapModifiers>) -> Option<G
       let session = tap.session.upgrade()?;
       let root = lease.root();
       session
-         .blocking(async |accessor, exports| {
+         .blocking("double tap", async |accessor, exports| {
             let Some(handler) = exports.ui.as_ref() else {
                return Ok(None);
             };
@@ -451,14 +483,10 @@ pub fn double_tapped(message: &str, modifiers: Option<TapModifiers>) -> Option<G
             gesture
          })
          .flatten()
+         .map(|gesture| TapDecision::new(gesture, tap.modifier))
    });
    lease.end();
-   gesture.map(|gesture| {
-      match gesture {
-         ui::Gesture::Reply => Gesture::Reply,
-         ui::Gesture::Edit => Gesture::Edit,
-      }
-   })
+   gesture
 }
 
 const fn accepts_modifier(required: Option<ui::TapModifier>, held: Option<TapModifiers>) -> bool {
@@ -467,6 +495,24 @@ const fn accepts_modifier(required: Option<ui::TapModifier>, held: Option<TapMod
       (Some(ui::TapModifier::Shift), Some(held)) => held.shift,
       _ => true,
    }
+}
+
+#[test]
+fn only_shift_bound_replies_consume_shift() {
+   use ui::{
+      Gesture::{
+         Edit,
+         Reply,
+      },
+      TapModifier::{
+         Ctrl,
+         Shift,
+      },
+   };
+   assert!(TapDecision::new(Reply, Some(Shift)).consume_shift);
+   assert!(!TapDecision::new(Edit, Some(Shift)).consume_shift);
+   assert!(!TapDecision::new(Reply, Some(Ctrl)).consume_shift);
+   assert!(!TapDecision::new(Reply, None).consume_shift);
 }
 
 #[derive(Clone)]
@@ -513,7 +559,7 @@ pub fn voice_join(channel: u64) -> bool {
          continue;
       };
       let allowed = session
-         .blocking(async |accessor, exports| {
+         .blocking("voice join", async |accessor, exports| {
             let Some(handler) = exports.voice.as_ref() else {
                return Ok(true);
             };
@@ -537,9 +583,9 @@ static CLICKS: Mutex<Vec<(u64, Weak<Session>, u32)>> = Mutex::new(Vec::new());
 pub(crate) fn add_click(id: u64, session: Weak<Session>, tag: u32) -> Result<(), ui::UiError> {
    let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
    let mut clicks = lock(&CLICKS);
-   if clicks.is_empty() {
-      platform.message_clicks(true).map_err(refusal)?;
-   }
+   // Phones refresh decorations when their owner starts or stops listening,
+   // even if another plugin still takes row clicks.
+   platform.message_clicks(true).map_err(refusal)?;
    clicks.push((id, session, tag));
    drop(clicks);
    Ok(())
@@ -548,11 +594,17 @@ pub(crate) fn add_click(id: u64, session: Weak<Session>, tag: u32) -> Result<(),
 pub(crate) fn remove_click(id: u64) {
    let mut clicks = lock(&CLICKS);
    clicks.retain(|(click, ..)| *click != id);
-   if clicks.is_empty()
-      && let Some(platform) = crate::platform()
-   {
-      let _ = platform.message_clicks(false);
+   if let Some(platform) = crate::platform() {
+      let _ = platform.message_clicks(!clicks.is_empty());
    }
+}
+
+/// Whether this decoration's own plugin takes message clicks.
+#[must_use]
+pub fn wasm_decorator_clicks(id: u64) -> bool {
+   crate::wasm::decorations::owner(id).is_some_and(|(owner, _)| {
+      lock(&CLICKS).iter().any(|(_, session, _)| owner.ptr_eq(session))
+   })
 }
 
 static EDITED: Mutex<Vec<(u64, Weak<Session>, u32)>> = Mutex::new(Vec::new());
@@ -597,26 +649,57 @@ pub fn edited_clicked(message: u64) {
    }
 }
 
-/// Asks every plugin, so one that only watches still hears a click another
-/// takes.
+/// A stale decoration must never turn into a click on the message beneath it.
 #[must_use]
-pub fn clicked(message: &str) -> bool {
+pub fn clicked(message: &str, hit: Option<DecorationHit>) -> bool {
+   let (owner, piece) = if let Some(hit) = hit {
+      let Some((owner, decorator)) = crate::wasm::decorations::owner(hit.decorator) else {
+         return false;
+      };
+      (
+         Some(owner),
+         Some(ui::ClickedPiece {
+            decorator,
+            piece: hit.piece,
+         }),
+      )
+   } else {
+      (None, None)
+   };
    let clicks = lock(&CLICKS).clone();
    let lease = lease_of(message);
    let mut taken = false;
    for (_, session, tag) in clicks {
+      if owner.as_ref().is_some_and(|owner| !owner.ptr_eq(&session)) {
+         continue;
+      }
       let Some(session) = session.upgrade() else {
          continue;
       };
       let root = lease.root();
-      let took = session.blocking(async |accessor, exports| {
+      let took = session.blocking("message click", async |accessor, exports| {
          let Some(handler) = exports.click.as_ref() else {
             return Ok(false);
          };
-         let message = accessor.with(|mut access| access.get().table.push(root))?;
+         let message = accessor.with(|mut access| {
+            let guest = access.get();
+            guest.table.push(root).inspect(|_| {
+               guest.clicked_piece = piece;
+               guest.clicked = if piece.is_some() {
+                  ui::ClickSpot::Decoration
+               } else {
+                  ui::ClickSpot::Message
+               };
+            })
+         })?;
          let borrowed = Resource::new_borrow(message.rep());
          let took = handler.call_message_clicked(accessor, tag, borrowed).await;
-         accessor.with(|mut access| access.get().table.delete(message))?;
+         accessor.with(|mut access| {
+            let guest = access.get();
+            guest.clicked = ui::ClickSpot::Message;
+            guest.clicked_piece = None;
+            guest.table.delete(message)
+         })?;
          took
       });
       taken |= took == Some(true);
@@ -687,7 +770,7 @@ pub fn asked(id: u64, message: &str) -> Option<bool> {
    let (session, tag) = registered(id)?;
    let lease = lease_of(message);
    let root = lease.root();
-   let shown = session.blocking(async |accessor, exports| {
+   let shown = session.blocking("message action visibility", async |accessor, exports| {
       let Some(handler) = exports.ui.as_ref() else {
          return Ok(false);
       };
@@ -726,7 +809,7 @@ const fn to_wit(target: MenuTarget) -> Option<ui::MenuTarget> {
 pub fn menu_asked(id: u64, target: MenuTarget, on: u64) -> Option<bool> {
    let (session, tag) = registered(id)?;
    let target = to_wit(target)?;
-   session.blocking(async |accessor, exports| {
+   session.blocking("menu action visibility", async |accessor, exports| {
       let Some(handler) = exports.menu.as_ref() else {
          return Ok(false);
       };
@@ -740,7 +823,7 @@ pub fn menu_asked(id: u64, target: MenuTarget, on: u64) -> Option<bool> {
 pub fn menu_children(id: u64, target: MenuTarget, on: u64) -> Option<Vec<ChoiceSpec>> {
    let (session, tag) = registered(id)?;
    let target = to_wit(target)?;
-   let rows = session.blocking(async |accessor, exports| {
+   let rows = session.blocking("menu children", async |accessor, exports| {
       let Some(handler) = exports.menu.as_ref() else {
          return Ok(Vec::new());
       };

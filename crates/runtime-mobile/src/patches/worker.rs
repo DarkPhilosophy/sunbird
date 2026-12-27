@@ -80,8 +80,10 @@ pub enum Job {
    ConfirmDelete(i32, Place),
    Evaluate(ContributionId, Place),
    Evaluated(ContributionId, Place, Outcome),
-   Press(ContributionId, Place),
+   Press(ContributionId, Place, Option<u32>),
    Suggest,
+   /// Fits the message box to what is typed in it.
+   ArrangeComposer,
    Pick {
       input: i32,
       name:  String,
@@ -299,7 +301,7 @@ pub fn try_queue(job: Job) -> bool {
 /// The engine and the patch state are never held together.
 pub fn run(job: Job) -> Vec<Op> {
    match job {
-      Job::Refresh(target) => patches().redraw(target),
+      Job::Refresh(target) => patches().refreshed(target),
       Job::ConfirmDelete(id, on) => delete_confirm::answer(id, on),
       Job::Select {
          pager,
@@ -340,7 +342,7 @@ pub fn run(job: Job) -> Vec<Op> {
       },
       Job::ClosePage(id) => pages::close(id),
       Job::PagePress { page, index } => callback(|engine| page_press(engine, page, index)),
-      Job::RefreshHidden => patches().reconcile_hidden(),
+      Job::RefreshHidden => patches().refresh_hidden(),
       Job::Block {
          contribution,
          place,
@@ -352,8 +354,9 @@ pub fn run(job: Job) -> Vec<Op> {
       Job::Evaluated(contribution, place, outcome) => {
          patches().evaluated(contribution, place, outcome)
       },
-      Job::Press(contribution, place) => press(contribution, &place),
+      Job::Press(contribution, place, piece) => press(contribution, &place, piece),
       Job::Suggest => patches().suggested(),
+      Job::ArrangeComposer => patches().arrange_composer(),
       Job::Pick { input, name } => patches().pick(input, &name),
       Job::Submit { input, text, frame } => commands::submit(input, &text, &frame),
       Job::InsertComposer { text, answer } => commands::insert_composer(&text, &answer),
@@ -413,9 +416,9 @@ fn callback(call: impl FnOnce(&Engine)) -> Vec<Op> {
 }
 
 /// Runs `contribution`'s press in the engine that owns it.
-fn press(contribution: ContributionId, place: &Place) -> Vec<Op> {
+fn press(contribution: ContributionId, place: &Place, piece: Option<u32>) -> Vec<Op> {
    let context = press_context(place);
-   if wasm::press(contribution, subject(place, &context)) {
+   if wasm::press(contribution, piece, subject(place, &context)) {
       return Vec::new();
    }
    callback(|engine| {
@@ -465,12 +468,18 @@ fn evaluate(contribution: ContributionId, place: Place) -> Vec<Op> {
    let context = if action {
       press_context(&place)
    } else {
+      let message_id = match &place {
+         Place::Message(id) => Some(id.clone()),
+         // A message without text whose row names it nowhere.
+         Place::MessageNear { .. } => press_context(&place).message_id,
+         _ => None,
+      };
+      // Read apart: a guard held in the literal below would lock out
+      // `press_context`, which takes it too.
+      let channel_id = patches().channel.clone();
       UiContext {
-         channel_id:      patches().channel.clone(),
-         message_id:      match &place {
-            Place::Message(id) => Some(id.clone()),
-            _ => None,
-         },
+         channel_id,
+         message_id,
          user_id:         match &place {
             Place::User(id) => id.clone(),
             _ => None,
@@ -483,6 +492,12 @@ fn evaluate(contribution: ContributionId, place: Place) -> Vec<Op> {
       _ if action => wasm::visible(contribution, subject(&place, &context)),
       _ if target == Some(Target::Status) => wasm::visible(contribution, None),
       Place::Message(id) | Place::User(Some(id)) => wasm::render(contribution, id),
+      Place::MessageNear { .. } => {
+         let Some(id) = &context.message_id else {
+            return patches().evaluated(contribution, place, Outcome::Text(None));
+         };
+         wasm::render(contribution, id)
+      },
       _ => None,
    };
    let outcome = owned.or_else(|| {
@@ -692,6 +707,11 @@ pub fn open_guild() -> Option<String> {
 /// `ctx` for a press: the open channel, and the message when there is one.
 /// It reads Phoenix's cache, so it runs on the worker.
 pub fn press_context(place: &Place) -> UiContext {
+   #[derive(serde::Deserialize)]
+   struct Fetched {
+      channel_id: String,
+   }
+
    let database =
       phoenix_runtime::state().and_then(|state| store::database(&state.files_dir()).ok());
    let rows = |sql: &str, args: &[String]| {
@@ -707,7 +727,18 @@ pub fn press_context(place: &Place) -> UiContext {
       let text = |column| found.as_ref()?.first(column)?.text();
       let channel =
          text("k").and_then(|key| Some(key.split(':').next()?.trim_start_matches('0').to_owned()));
-      (channel, text("v").map(str::to_owned))
+      let stored = (channel, text("v").map(str::to_owned));
+      if stored.1.is_some() {
+         return stored;
+      }
+      // One the user scrolled up to, which the cache does not store.
+      let Some(fetched) = id.parse().ok().and_then(crate::history::message) else {
+         return stored;
+      };
+      let channel = serde_json::from_str::<Fetched>(&fetched)
+         .ok()
+         .map(|message| message.channel_id);
+      (channel, Some(fetched.to_string()))
    };
 
    // The list keeps no id on some rows; keys sort like ids, all padded to 20.

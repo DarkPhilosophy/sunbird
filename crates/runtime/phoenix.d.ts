@@ -1103,6 +1103,9 @@ declare namespace Phoenix {
     /// redirectHosts limits redirects to these exact HTTPS hosts on port 443. [] refuses all.
     /// Supplying this option on iOS rejects the request before sending.
     fetch(url: string, init?: FetchInit & { redirectHosts?: string[] }): Promise<FetchResponse>;
+    /// `length` bytes from the system's secure random source, at most 65536 a call. QuickJS has no
+    /// `crypto`, and `Math.random` is not fit for keys.
+    randomBytes(length: number): Uint8Array;
     /// Resolves after `ms` milliseconds, at most an hour. QuickJS has no `setTimeout`.
     sleep(ms: number): Promise<void>;
     /// Discord's API through the app's own HTTP client, with the app's session headers. Paths are
@@ -1111,6 +1114,8 @@ declare namespace Phoenix {
     readonly discord: Discord;
     /// Raw access to Phoenix's Android host modules (`GuestHost.invoke`). Present with `hooks`.
     readonly bridge: Bridge;
+    /// New files on the user's disk. Present with `files`.
+    readonly files?: Files;
     /// The plugin's own native library. Present with `native` once the user accepted it.
     readonly native?: Native;
     /// `.theme.css` and `.theme.json` themes, on Desktop Phoenix and on phones.
@@ -1243,13 +1248,15 @@ declare namespace Phoenix {
   /// - `discord` any `phoenix.discord` request or interceptor, made as the user.
   /// - `discord-read` and `discord-write` the GET half and the changing half of `discord`.
   /// - `http` `fetch` to any host, and images and links Discord draws from any host.
+  /// - `files` `phoenix.files`, which writes new files where the user says.
   /// - `messages` `phoenix.messages`, which reads and rewrites message and composer text.
   /// - `gateway-send` `gateway.onSend`, which changes or drops the frames the client sends.
   /// - `global-shortcuts` `ui.addGlobalShortcut` and `ui.recordShortcut`, keys pressed in any app.
-  /// - `hooks` `bridge` and the raw view tree, plus everything above except `global-shortcuts`.
+  /// - `hooks` `bridge` and the raw view tree, plus everything above except `files` and
+  ///   `global-shortcuts`.
   /// - `native` `phoenix.native`, which loads the plugin's own native library. Not implied by
   ///   `hooks`: the user accepts it in a warning dialog first, and until then `native` is missing.
-  type Permission = "gateway" | "discord" | "discord-read" | "discord-write" | "http" | "messages"
+  type Permission = "gateway" | "discord" | "discord-read" | "discord-write" | "http" | "files" | "messages"
     | "gateway-send" | "global-shortcuts" | "hooks" | "native";
 
   type Platform = "android" | "ios" | "windows" | "linux" | "macos";
@@ -1296,6 +1303,14 @@ declare namespace Phoenix {
     scopes?: string[];
     /// `"code"` by default.
     responseType?: string;
+  }
+
+  /// What happens to a message or request whose hook fails.
+  interface FailureOptions {
+    /// Cancels it when the hook throws, rejects or runs out of time, for a hook that must not be
+    /// skipped, such as one that encrypts. Off by default, so it goes on unchanged. `onSend` does
+    /// not wait for a promise, so there one counts as a failure.
+    cancelOnError?: boolean;
   }
 
   interface RequestFilter {
@@ -1355,14 +1370,15 @@ declare namespace Phoenix {
     /// segment or escaped slash, and never leads to `/auth/` or `/oauth2/`; a path that breaks
     /// these is logged and ignored. Later hooks see the new path, though which hooks run was
     /// decided by the old one, and `onResponse` hooks see the old one.
-    /// On desktop the result may be a Promise: the request waits for it (without holding a
-    /// thread) up to 60s and is dropped after that, and the client's later messages queue behind
-    /// it. Mobile sends the request on unchanged while a Promise is pending. No hook sees
+    /// The result may be a Promise: the request waits for it up to 60s and is dropped after that.
+    /// On desktop the client's later messages queue behind it, and mobile holds up to 64 requests
+    /// at once and sends any more on unchanged unless `cancelOnError` is set. No hook sees
     /// requests that carry passwords, MFA codes or login tokens, like `/auth/*`, `/mfa/*` and a
     /// password change.
     onRequest(
       filter: RequestFilter,
-      handler: (req: InterceptedRequest) => RequestHookResult | Promise<RequestHookResult>
+      handler: (req: InterceptedRequest) => RequestHookResult | Promise<RequestHookResult>,
+      options?: FailureOptions
     ): Remover;
     /// Intercepts incoming Discord API responses matching `filter` (evaluated in Rust so
     /// non-matching replies never enter JS). May return `{ body }` or `{ status, body }` to
@@ -1416,7 +1432,10 @@ declare namespace Phoenix {
     deleteLocal(channelId: string, id: string): boolean;
     /// Runs before a message from the message box is sent, after any slash command. Return a
     /// string to send that instead, `false` to cancel, or nothing to leave it.
-    onSend(interceptor: (text: string, ctx: UiContext) => string | false | void): Remover;
+    onSend(
+      interceptor: (text: string, ctx: UiContext) => string | false | void,
+      options?: FailureOptions
+    ): Remover;
     /// Runs when a custom emoji is pressed in the emoji picker under the message box (not the
     /// reaction picker), with its id. Return text to add to the end of the message box instead of
     /// what Phoenix would do (insert it, or show a Nitro ad for a locked one), or nothing to leave
@@ -1900,6 +1919,16 @@ declare namespace Phoenix {
     /// source, drawn in the bar's icon color, or in `tint` while it is set; a `res://` icon shows
     /// `label` instead.
     addComposerButton(options: ButtonOptions): ButtonRemover;
+    /// Windows x64 with the composer and shortcut hooks. Only a physical left
+    /// press asks Discord to open the picker, using its default shortcut.
+    /// A right press only calls onPress. Plugins never receive the chosen file.
+    addComposerPickerButton?(options: {
+      label: string;
+      icon: Icon;
+      tint?: number;
+      picker: "upload" | "emoji" | "gif";
+      onPress(ctx: UiContext, button: "left" | "right"): void;
+    }): ButtonRemover;
     /// In the account row at the foot of the channel list, left of Mute, drawn like its buttons:
     /// `icon` as SVG source in the row's icon color, or in `tint` while it is set, with `label` as
     /// its tooltip. A `res://` icon shows `label` instead. Only Desktop Phoenix draws it;
@@ -1954,6 +1983,18 @@ declare namespace Phoenix {
     /// from before it, and a no-op where the server list could not be hooked. `update` changes the
     /// label (only `label` is read).
     addServerListButton?(options: { label: string; onPress(): void }): ButtonRemover;
+    /// Draws the `http` or `https` picture at `url` in place of a server folder's grid of server
+    /// icons while the folder is collapsed, until the returned function is called. `folderId` is
+    /// the folder's id from the user's `guild_folders` settings. The latest picture set for a
+    /// folder shows, and until it loads the folder keeps what it drew last. Throws when the plugin
+    /// may not load pictures from the URL's host. Desktop only, absent on runtimes from before it,
+    /// and a no-op where the folder grid could not be hooked.
+    setFolderIcon?(folderId: string, url: string): Remover;
+    /// Shows a collapsed server folder with no picture as the folder glyph an open one shows, in
+    /// the folder's colour, in place of its servers' icons, until the returned function runs. A
+    /// folder with a picture from `setFolderIcon` keeps it. Desktop only, absent on runtimes from
+    /// before it, and a no-op where the folder tile could not be hooked.
+    plainFolderIcons?(): Remover;
     /// A row in the message long-press menu, above Delete. The menu closes on press.
     addMessageAction(options: {
       label: string;
@@ -2374,11 +2415,19 @@ declare namespace Phoenix {
     sql<Row = Record<string, unknown>>(query: string, ...args: unknown[]): Promise<Row[]>;
   }
 
+  interface Files {
+    /// Shows Save As with `suggested` as the name and writes `data` to a new file there. Resolves
+    /// to the name it got, or null when the user cancelled. Never replaces a file, and rejects
+    /// when one is there already. Throws while another Save As is open. Desktop only, rejects
+    /// elsewhere.
+    saveAs(suggested: string, data: string | Uint8Array): Promise<string | null>;
+  }
+
   interface FetchInit {
     method?: string;
     headers?: Record<string, string>;
-    /// Anything but a string is sent as JSON.
-    body?: string | object;
+    /// A string or a `Uint8Array` is sent as it is, anything else as JSON.
+    body?: string | Uint8Array | object;
   }
 
   interface FetchResponse {
@@ -2386,6 +2435,8 @@ declare namespace Phoenix {
     readonly ok: boolean;
     text(): string;
     json<T = unknown>(): T;
+    /// The body as it came. `text` replaces what is not UTF-8.
+    bytes(): Uint8Array;
   }
 }
 

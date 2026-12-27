@@ -18,6 +18,7 @@ use phoenix_runtime::{
    Chosen,
    CommandOutcome,
    Decoration,
+   DecorationHit,
    DmListLayoutSpec,
    DmSectionEvent,
    Gesture,
@@ -35,7 +36,10 @@ use phoenix_runtime::{
    ShortcutSpec,
    SoundSource,
    Tweak,
-   arguments::Input,
+   arguments::{
+      Argument,
+      Input,
+   },
    discord::{
       self,
    },
@@ -48,6 +52,7 @@ use serde::{
 };
 
 use crate::{
+   RawRequest,
    discord::{
       Device,
       Discord,
@@ -394,6 +399,8 @@ pub enum Change {
       channel: u64,
       flags:   u64,
    },
+   /// Someone reacts to `message`.
+   Reacted { message: u64 },
    /// `user` starts typing in `channel`.
    Typing { user: u64, channel: u64 },
    /// The account blocks `user`.
@@ -414,6 +421,11 @@ pub enum Change {
    DmUpdated { channel: u64, recipient: u64 },
    /// Channel `channel` is deleted or closed.
    ChannelDeleted { channel: u64 },
+}
+
+#[derive(Serialize)]
+struct NewReaction {
+   message_id: String,
 }
 
 #[derive(Serialize)]
@@ -612,6 +624,12 @@ impl Change {
             };
             ("CHANNEL_CREATE", serde_json::to_string(&channel))
          },
+         Self::Reacted { message } => {
+            let reaction = NewReaction {
+               message_id: message.to_string(),
+            };
+            ("MESSAGE_REACTION_ADD", serde_json::to_string(&reaction))
+         },
          Self::DmCreated { channel, recipient } => {
             ("CHANNEL_CREATE", dm_channel_json(channel, recipient))
          },
@@ -710,9 +728,16 @@ pub struct Panel {
 pub enum Event {
    Ready,
    ReadySupplemental,
+   ChannelCreate,
+   VoiceStateUpdateBatch,
+   StreamCreate,
+   StreamDelete,
    MessageCreate,
+   MessageAck,
    MessageUpdate,
    MessageDelete,
+   GuildMemberUpdate,
+   VoiceStateUpdate,
 }
 
 impl Event {
@@ -720,9 +745,16 @@ impl Event {
       match self {
          Self::Ready => "READY",
          Self::ReadySupplemental => "READY_SUPPLEMENTAL",
+         Self::ChannelCreate => "CHANNEL_CREATE",
+         Self::VoiceStateUpdateBatch => "VOICE_STATE_UPDATE_BATCH",
+         Self::StreamCreate => "STREAM_CREATE",
+         Self::StreamDelete => "STREAM_DELETE",
          Self::MessageCreate => "MESSAGE_CREATE",
+         Self::MessageAck => "MESSAGE_ACK",
          Self::MessageUpdate => "MESSAGE_UPDATE",
          Self::MessageDelete => "MESSAGE_DELETE",
+         Self::GuildMemberUpdate => "GUILD_MEMBER_UPDATE",
+         Self::VoiceStateUpdate => "VOICE_STATE_UPDATE",
       }
    }
 }
@@ -1058,6 +1090,19 @@ struct Sticker {
    format_type: u8,
 }
 
+/// A reaction on a message, by `count` people.
+#[derive(Serialize)]
+struct Reaction {
+   count: u64,
+   emoji: Emoji,
+}
+
+#[derive(Serialize)]
+struct Emoji {
+   id:   Option<String>,
+   name: String,
+}
+
 /// A message forwarded in another, as Discord nests it.
 #[derive(Serialize)]
 struct Snapshot {
@@ -1103,6 +1148,8 @@ pub struct Message {
    stickers:   Vec<Sticker>,
    #[serde(rename = "message_snapshots", skip_serializing_if = "Vec::is_empty")]
    forwards:   Vec<Snapshot>,
+   #[serde(skip_serializing_if = "Vec::is_empty")]
+   reactions:  Vec<Reaction>,
 }
 
 impl Message {
@@ -1128,7 +1175,22 @@ impl Message {
          files:      Vec::new(),
          stickers:   Vec::new(),
          forwards:   Vec::new(),
+         reactions:  Vec::new(),
       }
+   }
+
+   /// With another reaction, `count` people's `name`, a custom emoji with an
+   /// `id`.
+   #[must_use]
+   pub fn reacted(mut self, name: &str, id: Option<u64>, count: u64) -> Self {
+      self.reactions.push(Reaction {
+         count,
+         emoji: Emoji {
+            id:   id.map(|id| id.to_string()),
+            name: name.to_owned(),
+         },
+      });
+      self
    }
 
    #[must_use]
@@ -1255,6 +1317,14 @@ impl Message {
       self
    }
 
+   fn cache_entry(&self) -> (String, Vec<u8>) {
+      let key = crate::cache::key_in(
+         self.channel_id.parse().expect("channel id"),
+         self.id.parse().expect("message id"),
+      );
+      (key, self.json().into_bytes())
+   }
+
    fn json(&self) -> String {
       serde_json::to_string(self).expect("a message's fields are strings and a bool")
    }
@@ -1351,6 +1421,23 @@ impl App {
          id,
          label,
       }
+   }
+
+   /// The buttons the plugin has in the toolbar over a hovered message, oldest
+   /// first, none on a phone.
+   #[must_use]
+   pub fn message_buttons(&self) -> Vec<Action<'_>> {
+      RECORDER
+         .actions(MenuTarget::MessageToolbar)
+         .into_iter()
+         .map(|(id, label)| {
+            Action {
+               app: self,
+               id,
+               label,
+            }
+         })
+         .collect()
    }
 
    /// The one row labeled `label` among those the plugin added to the
@@ -1821,9 +1908,31 @@ impl App {
    /// When the plugin has no such command.
    #[must_use]
    pub fn command(&self, name: &str, typed: &str) -> CommandOutcome {
+      self.run_command(name, Input::Typed(typed))
+   }
+
+   /// [`App::command`] with the options `picked` in Discord's command UI,
+   /// files as the picker hands them over.
+   #[must_use]
+   pub fn command_with(&self, name: &str, picked: Vec<Argument>) -> CommandOutcome {
+      self.run_command(name, Input::Picked(picked))
+   }
+
+   /// Runs [`App::command_with`] during the next web request, before its
+   /// answer reaches the plugin.
+   pub fn command_on_fetch(&self, name: &str, picked: Vec<Argument>) {
+      let name = name.to_owned();
+      RECORDER.on_fetch(Box::new(move || {
+         let open = RECORDER.discord(|discord| discord.open());
+         commands::run(&name, Input::Picked(picked), open)
+            .unwrap_or_else(|| panic!("the plugin has no /{name}"));
+      }));
+   }
+
+   fn run_command(&self, name: &str, input: Input<'_>) -> CommandOutcome {
       let open = RECORDER.discord(|discord| discord.open());
-      let outcome = commands::run(name, Input::Typed(typed), open)
-         .unwrap_or_else(|| panic!("the plugin has no /{name}"));
+      let outcome =
+         commands::run(name, input, open).unwrap_or_else(|| panic!("the plugin has no /{name}"));
       self.settle();
       outcome
    }
@@ -1918,9 +2027,35 @@ impl App {
 
    /// Clicks `message` holding `held`, and whether a plugin took the click
    /// from Discord, once what the plugin started from it has settled.
+   #[must_use]
    pub fn click(&self, message: &Message, held: HeldKeys) -> bool {
+      self.click_on(message, held, None)
+   }
+
+   /// Press a particular decoration, including a stale one, or the row itself.
+   #[must_use]
+   pub fn click_on(&self, message: &Message, held: HeldKeys, decorator: Option<u64>) -> bool {
+      self.click_piece(
+         message,
+         held,
+         decorator.map(|decorator| {
+            DecorationHit {
+               decorator,
+               piece: 0,
+            }
+         }),
+      )
+   }
+
+   /// Press a particular piece, or the message itself.
+   pub fn click_piece(
+      &self,
+      message: &Message,
+      held: HeldKeys,
+      hit: Option<DecorationHit>,
+   ) -> bool {
       RECORDER.hold(held);
-      let taken = phoenix_runtime::wasm_message_click(&message.json());
+      let taken = phoenix_runtime::wasm_message_click(&message.json(), hit);
       RECORDER.hold(HeldKeys::default());
       self.session.wait().expect("the plugin settles");
       taken
@@ -1996,6 +2131,11 @@ impl App {
       RECORDER.discord(|discord| discord.go_live().add_screen(name))
    }
 
+   /// Moves the cursor to a display, or makes its position unavailable.
+   pub fn cursor_screen(&self, id: Option<&str>) {
+      RECORDER.discord(|discord| discord.go_live().cursor = id.map(str::to_owned));
+   }
+
    /// Removes a display, keeping the remaining source IDs stable.
    pub fn unplug_screen(&self, id: &str) {
       RECORDER.discord(|discord| {
@@ -2044,6 +2184,23 @@ impl App {
       self.tell_voice();
    }
 
+   /// Starts or changes a share from Discord, including windows and cameras.
+   pub fn share_source(&self, id: &str, sound: bool) {
+      RECORDER.discord(|discord| discord.go_live().share(id, sound));
+      self.tell_voice();
+   }
+
+   /// How many times the plugin asked Go Live to start or change a share.
+   #[must_use]
+   pub fn share_requests(&self) -> usize {
+      self
+         .session
+         .trace()
+         .iter()
+         .filter(|line| line.starts_with("share_screen "))
+         .count()
+   }
+
    /// Simulates a missing share-start hook.
    pub fn miss_share_start(&self) {
       RECORDER.discord(|discord| discord.go_live().missed = true);
@@ -2059,6 +2216,12 @@ impl App {
    /// Leaves the plugin's own settings page, which a setting's press opens.
    pub fn leave_settings(&self) {
       RECORDER.show_settings(false);
+   }
+
+   /// The channels the plugin opened the voice message recorder in.
+   #[must_use]
+   pub fn recorders(&self) -> Vec<u64> {
+      RECORDER.recorders()
    }
 
    /// The links the plugin opened in the browser.
@@ -2134,11 +2297,18 @@ impl App {
    ///
    /// When either id is not a snowflake.
    pub fn cache_message(&self, message: &Message) {
-      let key = crate::cache::key_in(
-         message.channel_id.parse().expect("channel id"),
-         message.id.parse().expect("message id"),
-      );
-      RECORDER.discord(|discord| discord.cached.insert(key, message.json().into_bytes()));
+      let (key, value) = message.cache_entry();
+      RECORDER.discord(|discord| discord.cached.insert(key, value));
+   }
+
+   /// Simulates Discord saving a message just after the next message query.
+   ///
+   /// # Panics
+   ///
+   /// When either id is not a snowflake.
+   pub fn cache_message_late(&self, message: &Message) {
+      let entry = message.cache_entry();
+      RECORDER.discord(|discord| discord.late_message = Some(entry));
    }
 
    /// How often the plugin queried the messages table.
@@ -2292,6 +2462,12 @@ impl App {
       phoenix_runtime::wasm_voice_join(channel.0)
    }
 
+   /// The line the plugin adds to the voice connection panel.
+   #[must_use]
+   pub fn voice_status(&self) -> Option<String> {
+      RECORDER.voice_status()
+   }
+
    /// The panel the plugin draws above the account's own, when it draws one.
    #[must_use]
    pub fn panel(&self) -> Option<Panel> {
@@ -2394,6 +2570,13 @@ impl App {
    #[must_use]
    pub fn requests(&self) -> Vec<Api> {
       RECORDER.requests()
+   }
+
+   /// Every request the plugin sent, to Discord's API and other sites, in
+   /// order, for tests of what one carries.
+   #[must_use]
+   pub fn raw_requests(&self) -> Vec<RawRequest> {
+      RECORDER.raw_requests()
    }
 
    /// The toasts the plugin showed, in order.
@@ -2883,6 +3066,19 @@ impl Action<'_> {
       self.app.settle();
    }
 
+   /// Right-clicks a toolbar button that registered a secondary action.
+   ///
+   /// # Panics
+   ///
+   /// When there is no secondary action or the plugin does not settle.
+   pub fn right_click(&self, message: &Message) {
+      RECORDER
+         .action_children(self.id)
+         .first()
+         .expect("a secondary action");
+      self.press_row(0, message);
+   }
+
    /// Presses row `row` of the row's submenu, counted from 0.
    ///
    /// # Panics
@@ -2951,11 +3147,17 @@ impl UserAction<'_> {
    /// Submenu row labels this action returns for `user`.
    #[must_use]
    pub fn children(&self, user: User) -> Vec<String> {
-      phoenix_runtime::wasm_menu_children(self.id, MenuTarget::User, user.0)
+      let registered = RECORDER.action_children(self.id);
+      let dynamic = phoenix_runtime::wasm_menu_children(self.id, MenuTarget::User, user.0)
          .expect("the plugin answers its submenu rows")
          .into_iter()
          .map(|choice| choice.label)
-         .collect()
+         .collect::<Vec<_>>();
+      if !dynamic.is_empty() && (registered.is_empty() || dynamic.len() == registered.len()) {
+         dynamic
+      } else {
+         registered
+      }
    }
 
    /// Presses submenu `row` in this action's menu on `user` and waits.
@@ -3021,11 +3223,17 @@ impl ChannelAction<'_> {
    /// Submenu row labels this action returns for `channel`.
    #[must_use]
    pub fn children(&self, channel: Channel) -> Vec<String> {
-      phoenix_runtime::wasm_menu_children(self.id, MenuTarget::Channel, channel.0)
+      let registered = RECORDER.action_children(self.id);
+      let dynamic = phoenix_runtime::wasm_menu_children(self.id, MenuTarget::Channel, channel.0)
          .expect("the plugin answers its submenu rows")
          .into_iter()
          .map(|choice| choice.label)
-         .collect()
+         .collect::<Vec<_>>();
+      if !dynamic.is_empty() && (registered.is_empty() || dynamic.len() == registered.len()) {
+         dynamic
+      } else {
+         registered
+      }
    }
 
    /// Presses submenu `row` in this action's menu on `channel` and waits.
@@ -3058,6 +3266,20 @@ pub fn run(test: &str, body: impl FnOnce(&App)) {
 ///
 /// For the same reasons as [`run`].
 pub fn run_with_storage(test: &str, storage: Option<&str>, body: impl FnOnce(&App)) {
+   run_with_settings(test, storage, &[], body);
+}
+
+/// Like [`run_with_storage`], with the user's choices in place before migration.
+///
+/// # Panics
+///
+/// For the same reasons as [`run`].
+pub fn run_with_settings(
+   test: &str,
+   storage: Option<&str>,
+   settings: &[(&str, Chosen)],
+   body: impl FnOnce(&App),
+) {
    // Without the test binary's own crate name, as the test harness spells it.
    let test = test.split_once("::").map_or(test, |(_, rest)| rest);
    let plugin = test
@@ -3068,7 +3290,7 @@ pub fn run_with_storage(test: &str, storage: Option<&str>, body: impl FnOnce(&Ap
 
    if let Some(host) = env::var(AS).ok().and_then(|host| host.parse::<Host>().ok()) {
       let paths = Paths::from_env(host).unwrap_or_else(|err| panic!("{err}"));
-      let session = Session::start_with_storage(&paths, host, &plugin, storage)
+      let session = Session::start_with_storage(&paths, host, &plugin, storage, settings)
          .unwrap_or_else(|err| panic!("{err}"));
       match session.state().unwrap_or_else(|err| panic!("{err}")) {
          PluginState::Unsupported { .. } => {},

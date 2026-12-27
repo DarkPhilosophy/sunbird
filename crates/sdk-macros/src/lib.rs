@@ -50,6 +50,7 @@ enum Grant {
    DiscordRead,
    DiscordWrite,
    Http,
+   Database,
    Files,
    Messages,
    Native,
@@ -65,6 +66,7 @@ impl Grant {
          "discord_read" => Ok(Self::DiscordRead),
          "discord_write" => Ok(Self::DiscordWrite),
          "http" => Ok(Self::Http),
+         "database" => Ok(Self::Database),
          "files" => Ok(Self::Files),
          "messages" => Ok(Self::Messages),
          "native" => Ok(Self::Native),
@@ -73,7 +75,7 @@ impl Grant {
          _ => {
             Err(syn::Error::new(
                ident.span(),
-               "not a grant: gateway, rewrite, discord_read, discord_write, http, files, \
+               "not a grant: gateway, rewrite, discord_read, discord_write, http, database, files, \
                 messages, native, gateway_send, global_shortcuts",
             ))
          },
@@ -87,6 +89,7 @@ impl Grant {
          Self::DiscordRead => "with-discord-read",
          Self::DiscordWrite => "with-discord-write",
          Self::Http => "with-http",
+         Self::Database => "with-database",
          Self::Files => "with-files",
          Self::Messages => "with-messages",
          Self::Native => "with-native",
@@ -619,6 +622,24 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
             impl #handlers::account_handler::Guest for SunbirdExports {
                async fn switched(user: u64) {
                   <#ty as Plugin>::account_switched(user).await;
+               }
+            }
+         },
+      },
+      Handler {
+         export:  "stopping-handler",
+         grant:   None,
+         methods: &["stopping"],
+         items:   quote! {
+            /// The user turned the plugin off or removed it. What it
+            /// registered stays until it drops it or this returns, which it
+            /// has a minute for.
+            async fn stopping() {}
+         },
+         forward: quote! {
+            impl #handlers::stopping_handler::Guest for SunbirdExports {
+               async fn stopping() {
+                  <#ty as Plugin>::stopping().await;
                }
             }
          },
