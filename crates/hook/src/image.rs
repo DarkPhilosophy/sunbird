@@ -2814,6 +2814,10 @@ mod tests {
       assert_eq!(call(), 2);
    }
 
+   /// How long a test waits for what never comes.
+   #[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
+   const LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
    /// Has files run out while a call is replaced: whether threads still wait at
    /// it, `at`, once a replacement failed, and whether one did.
    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -2834,6 +2838,7 @@ mod tests {
          },
       };
 
+      let start = Instant::now();
       let refused = Arc::new(AtomicBool::new(false));
       let failed = Arc::clone(&refused);
       let watch = scope.spawn(move || {
@@ -2847,14 +2852,13 @@ mod tests {
          let set = |rlim_cur| unsafe {
             libc::setrlimit(libc::RLIMIT_NOFILE, &libc::rlimit { rlim_cur, ..limit })
          };
-         while !waits() {
+         while !waits() && start.elapsed() < LIMIT {
             std::hint::spin_loop();
          }
          set(0);
          // The replacement under way ends, however long that takes, and the
          // next one can't open its file. One that never ends runs out of time.
-         let start = Instant::now();
-         while !failed.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(30) {
+         while !failed.load(Ordering::Acquire) && start.elapsed() < LIMIT {
             thread::sleep(Duration::from_millis(1));
          }
          let stuck = waits();
@@ -2897,7 +2901,10 @@ mod tests {
    #[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
    #[test]
    fn a_call_is_replaced_while_threads_run_it() {
-      use std::sync::atomic::AtomicBool;
+      use std::{
+         sync::atomic::AtomicBool,
+         time::Instant,
+      };
 
       const LEN: usize = 0x1_1000;
       /// Two bytes before a cache line ends.
@@ -2953,23 +2960,36 @@ mod tests {
       // SAFETY: a call to the other target, which also takes nothing.
       let replace =
          |turn: usize| unsafe { image.write_running(page + CALL, &to(TARGETS[turn % 2])) };
-      let done = AtomicBool::new(false);
+      let (done, runs) = (AtomicBool::new(false), [const { AtomicUsize::new(0) }; 2]);
+      let ran = || runs.each_ref().map(|runs| runs.load(Ordering::Relaxed));
       std::thread::scope(|scope| {
-         for _ in 0..2 {
-            scope.spawn(|| {
+         for runs in &runs {
+            let (done, call) = (&done, &call);
+            scope.spawn(move || {
                while !done.load(Ordering::Relaxed) {
                   assert!(matches!(call(), 1 | 2));
                   // One of them may hold the heap's lock when it is suspended.
                   drop(std::hint::black_box(vec![0_u8; 64]));
+                  runs.fetch_add(1, Ordering::Relaxed);
                }
             });
          }
-         let replaced = (1..=200).all(|turn| replace(turn).is_ok()) && call() == 1;
+         // Goes on until each thread ran the call, twice since one run may
+         // have begun before.
+         let (start, before) = (Instant::now(), ran());
+         let progress = || ran().iter().zip(before).all(|(now, before)| *now >= before + 2);
+         let (mut turns, mut replaced) = (0, true);
+         while replaced && (turns < 200 || !progress()) && start.elapsed() < LIMIT {
+            turns += 2;
+            replaced = [turns - 1, turns].into_iter().all(|turn| replace(turn).is_ok());
+         }
+         let (progress, answer) = (progress(), call());
 
          #[cfg(target_os = "linux")]
          let (stuck, refused) = out_of_files(scope, page + CALL, &replace);
          done.store(true, Ordering::Relaxed);
-         assert!(replaced);
+         assert!(replaced && turns >= 200 && answer == 1, "{turns} turns");
+         assert!(progress, "a thread never ran the call");
          #[cfg(target_os = "linux")]
          {
             assert!(!stuck, "threads wait at the call");
