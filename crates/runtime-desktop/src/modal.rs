@@ -2688,11 +2688,24 @@ pub fn open_page(spec: PageModalSpec) -> u64 {
 
 type OnClose = Arc<dyn Fn() + Send + Sync>;
 
-/// What runs when the user closes the page with this id (its Close button or
-/// the scrim), but not when [`close_page`] closes it, whether it also runs when
-/// another page takes this one's place, and the plugin that opened it, empty
-/// for a page of our own.
-static ON_CLOSE: Mutex<Option<(u64, OnClose, bool, String)>> = Mutex::new(None);
+/// What the user closing a page does.
+struct Closing {
+   page:       u64,
+   /// Runs when the user closes the page (its Close button or the scrim), but
+   /// not when [`close_page`] closes it.
+   run:        OnClose,
+   /// Whether it also runs when another page takes this one's place.
+   on_replace: bool,
+   /// The plugin that opened the page, empty for one of our own.
+   #[cfg_attr(
+      not(any(x86_desktop, target_os = "macos")),
+      expect(dead_code, reason = "only a button that gives the focus back asks")
+   )]
+   plugin:     String,
+}
+
+/// The newest page's, if it has one.
+static ON_CLOSE: Mutex<Option<Closing>> = Mutex::new(None);
 
 /// [`open_page`], running `on_close` on a worker thread when the user closes
 /// it. Only the newest page keeps its `on_close`.
@@ -2714,7 +2727,7 @@ fn page_by(id: u64, plugin: &str) -> bool {
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
       .as_ref()
-      .is_some_and(|(page, .., opener)| *page == id && opener == plugin)
+      .is_some_and(|closing| closing.page == id && closing.plugin == plugin)
 }
 
 /// [`open_page_closing`] for a page of `plugin`, or [`open_page_freeing`] with
@@ -2733,13 +2746,25 @@ pub fn open_page_with(
    let id = NEXT_PAGE_ID.fetch_add(1, Ordering::Relaxed);
    let replaced = std::mem::replace(
       &mut *ON_CLOSE.lock().unwrap_or_else(PoisonError::into_inner),
-      on_close.map(|run| (id, run, on_replace, plugin.to_owned())),
+      on_close.map(|run| {
+         Closing {
+            page: id,
+            run,
+            on_replace,
+            plugin: plugin.to_owned(),
+         }
+      }),
    );
    set_active(ActiveModal::Page { id, spec });
    drop(opening);
    // Off this thread, like a close, since the caller can be a plugin holding
    // the engine the cleanup takes.
-   if let Some((_, run, true, _)) = replaced {
+   if let Some(Closing {
+      run,
+      on_replace: true,
+      ..
+   }) = replaced
+   {
       page_work(move || run());
    }
    id
@@ -2748,8 +2773,8 @@ pub fn open_page_with(
 /// Takes page `id`'s `on_close`, if it still has one.
 fn take_on_close(id: u64) -> Option<OnClose> {
    let mut slot = ON_CLOSE.lock().unwrap_or_else(PoisonError::into_inner);
-   if slot.as_ref().is_some_and(|(page, ..)| *page == id) {
-      slot.take().map(|(_, run, ..)| run)
+   if slot.as_ref().is_some_and(|closing| closing.page == id) {
+      slot.take().map(|closing| closing.run)
    } else {
       None
    }
@@ -4036,9 +4061,11 @@ fn settings_drawn_recently() -> bool {
 fn push_modal(sret: *mut RawVecAny, window: *mut c_void, cx: *mut c_void) {
    #[cfg(any(x86_desktop, target_os = "macos"))]
    {
-      let page = |modal: &ActiveModal| match modal {
-         ActiveModal::Page { id, .. } => *id,
-         _ => 0,
+      let page = |modal: &ActiveModal| {
+         match modal {
+            ActiveModal::Page { id, .. } => *id,
+            _ => 0,
+         }
       };
       // One that fades out is closed.
       let open = MODAL_OPEN
@@ -7149,7 +7176,8 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
 
 #[cfg(test)]
 mod tests {
-   /// Held by the tests that use the modal actions, which opening a page clears.
+   /// Held by the tests that use the modal actions, which opening a page
+   /// clears.
    static TEST_LOCK: super::Mutex<()> = super::Mutex::new(());
 
    #[test]

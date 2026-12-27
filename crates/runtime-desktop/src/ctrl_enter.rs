@@ -290,7 +290,9 @@ pub unsafe fn dialog_drawn(
       let behind = BEHIND.with_borrow_mut(|behind| behind.take_if(|(at, _)| *at == window.addr()));
       // A message box that has the focus by now is in a channel opened from
       // the dialog.
-      behind.filter(|_| now.and_then(suggests).is_none()).map(|(_, left)| left)
+      behind
+         .filter(|_| now.and_then(suggests).is_none())
+         .map(|(_, left)| left)
    };
    let Some((next, slot)) = next.zip(slot(window)) else {
       return false;
@@ -396,7 +398,11 @@ mod tests {
       key_pressed();
       assert_eq!(dialog(true), TEXT, "a dialog opened later in another way");
       assert_eq!(dialog(false), TEXT);
-      assert_eq!(dialog_of(PLUGIN, true), BUTTON, "the button's, which took a while");
+      assert_eq!(
+         dialog_of(PLUGIN, true),
+         BUTTON,
+         "the button's, which took a while"
+      );
       assert_eq!(dialog(false), TEXT);
 
       press(TEXT);
@@ -405,12 +411,20 @@ mod tests {
       assert_eq!(dialog(true), TEXT, "which gets the focus once");
       assert_eq!(dialog_of(PLUGIN, true), BUTTON, "then the button's own");
       assert_eq!(dialog(false), TEXT);
-      assert_eq!(dialog_of(PLUGIN, true), TEXT, "for which the press is used up");
+      assert_eq!(
+         dialog_of(PLUGIN, true),
+         TEXT,
+         "for which the press is used up"
+      );
 
       press(TEXT);
       press([0, 0]);
       focus(TEXT);
-      assert_eq!(dialog_of(PLUGIN, true), TEXT, "the next press took its place");
+      assert_eq!(
+         dialog_of(PLUGIN, true),
+         TEXT,
+         "the next press took its place"
+      );
    }
 
    #[test]

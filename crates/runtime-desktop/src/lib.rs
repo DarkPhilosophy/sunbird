@@ -268,8 +268,15 @@ use crate::os::{
 
 struct Desktop;
 
-/// The slot each mounted wasm button is drawn in and its plugin, by its id.
-static MOUNTED: LazyLock<Mutex<HashMap<u64, (MountSlot, String)>>> = LazyLock::new(Mutex::default);
+/// A wasm button on screen: the slot it is drawn in, and its plugin.
+#[derive(Clone)]
+struct Mounted {
+   slot:   MountSlot,
+   plugin: String,
+}
+
+/// The mounted wasm buttons, by id.
+static MOUNTED: LazyLock<Mutex<HashMap<u64, Mounted>>> = LazyLock::new(Mutex::default);
 
 /// The modal each open wasm page is drawn in, by the page's id.
 static PAGES: LazyLock<Mutex<HashMap<u64, u64>>> = LazyLock::new(Mutex::default);
@@ -1146,7 +1153,10 @@ impl Platform for Desktop {
       MOUNTED
          .lock()
          .unwrap_or_else(PoisonError::into_inner)
-         .insert(id, (slot, plugin.to_owned()));
+         .insert(id, Mounted {
+            slot,
+            plugin: plugin.to_owned(),
+         });
       self.update_button(id, button);
       Ok(())
    }
@@ -1163,6 +1173,7 @@ impl Platform for Desktop {
          .unwrap_or_else(PoisonError::into_inner)
          .get(&id)
          .cloned()
+         .map(|mounted| (mounted.slot, mounted.plugin))
          .unzip();
       let plugin = plugin.unwrap_or_default();
       let label = button.label.clone();
@@ -1234,7 +1245,7 @@ impl Platform for Desktop {
          .lock()
          .unwrap_or_else(PoisonError::into_inner)
          .remove(&id)
-         .map(|(slot, _)| slot);
+         .map(|mounted| mounted.slot);
       match slot {
          Some(MountSlot::ComposerActions | MountSlot::AccountActions) => buttons::remove(&[id]),
          Some(MountSlot::HeaderActions) => toolbar::remove(id),
@@ -1418,12 +1429,8 @@ impl Platform for Desktop {
          phoenix_runtime::wasm_page_event(id, PageEvent::Dismissed);
       });
       let plugin = phoenix_runtime::wasm_page_plugin(id).unwrap_or_default();
-      let shown = modal::open_page_with(
-         page_modal(id, page, true),
-         Some(dismissed),
-         false,
-         &plugin,
-      );
+      let shown =
+         modal::open_page_with(page_modal(id, page, true), Some(dismissed), false, &plugin);
       PAGES
          .lock()
          .unwrap_or_else(PoisonError::into_inner)
