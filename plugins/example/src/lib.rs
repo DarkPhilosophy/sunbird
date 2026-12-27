@@ -79,6 +79,7 @@ use sunbird::plugin::{
       add_profile_section,
       decorate,
       insert_composer,
+      insert_composer_in,
       mount,
       open_dialog,
       toast,
@@ -469,7 +470,8 @@ struct Example;
    settings: Options,
    grants: [rewrite, messages],
    description: "Demo plugin covering settings, UI, gateway rewrites and slash commands",
-   version: "0.3.0",
+   version: "0.3.1",
+   min_sunbird: "2026.12.27.1610",
    author: "amaanq",
    enabled: false,
    unlisted: true,
@@ -616,7 +618,11 @@ impl Plugin for Example {
             }
          },
          Hook::Shrug => {
-            let _ = insert_composer(r"¯\_(ツ)_/¯");
+            if let Some(channel) = place.channel {
+               let _ = insert_composer_in(channel, r"¯\_(ツ)_/¯");
+            } else {
+               let _ = insert_composer(r"¯\_(ツ)_/¯");
+            }
          },
          _ => {},
       }

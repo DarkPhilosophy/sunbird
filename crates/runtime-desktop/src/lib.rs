@@ -1616,13 +1616,22 @@ impl Platform for Desktop {
    }
 
    #[cfg(any(x86_desktop, arm64_desktop))]
-   fn insert_composer(&self, text: &str) -> Result<(), UiRefusal> {
-      composer::input::insert(self, text)
+   fn insert_composer(
+      &self,
+      target: Option<phoenix_runtime::ComposerTarget>,
+      text: &str,
+   ) -> Result<(), UiRefusal> {
+      composer::input::insert(self, target.map(|t| t.channel), text)
    }
 
    #[cfg(any(x86_desktop, arm64_desktop))]
-   fn composer_text(&self) -> Option<String> {
-      composer::input::text(self)
+   fn composer_text(&self, target: Option<phoenix_runtime::ComposerTarget>) -> Option<String> {
+      composer::input::text(self, target.map(|t| t.channel))
+   }
+
+   #[cfg(any(x86_desktop, arm64_desktop))]
+   fn composer_visible(&self, target: phoenix_runtime::ComposerTarget) -> bool {
+      composer::input::visible(self, target.channel)
    }
 
    #[cfg(any(x86_desktop, target_os = "macos"))]

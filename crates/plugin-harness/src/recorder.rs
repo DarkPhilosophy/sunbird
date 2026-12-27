@@ -130,8 +130,8 @@ struct State {
    copied:   Vec<String>,
    /// Text the plugins typed into the message box, oldest first.
    composed: Vec<String>,
-   /// What the user typed into the open channel's message box and has not sent.
-   draft:    String,
+   /// Unsent drafts survive closing their message boxes.
+   drafts:   BTreeMap<u64, String>,
    /// The banners the plugins showed, as title and body.
    banners:  Vec<(String, String)>,
    /// The themes and fonts the plugins have on.
@@ -211,7 +211,9 @@ impl Host {
       Self::Windows,
    ];
 
-   const fn desktop(self) -> bool {
+   /// Whether this client can show two composers side by side.
+   #[must_use]
+   pub const fn desktop(self) -> bool {
       match self {
          Self::Linux | Self::Macos | Self::Windows => true,
          Self::Android | Self::Ios => false,
@@ -314,7 +316,7 @@ impl Recorder {
             voice:    Vec::new(),
             copied:   Vec::new(),
             composed: Vec::new(),
-            draft:    String::new(),
+            drafts:   BTreeMap::new(),
             banners:  Vec::new(),
             looks:    Vec::new(),
             sounds:   Vec::new(),
@@ -552,8 +554,22 @@ impl Recorder {
       self.with(|state| state.composed.clone())
    }
 
+   pub fn draft(&self, channel: Option<u64>) -> Option<String> {
+      self.with(|state| {
+         let channel = channel.or_else(|| state.discord.open())?;
+         state
+            .discord
+            .shows_composer(channel, state.host.desktop())
+            .then(|| state.drafts.get(&channel).cloned().unwrap_or_default())
+      })
+   }
+
    pub fn type_message(&self, text: &str) {
-      self.with(|state| text.clone_into(&mut state.draft));
+      self.with(|state| {
+         if let Some(channel) = state.discord.open() {
+            state.drafts.insert(channel, text.to_owned());
+         }
+      });
    }
 
    /// Whether a picker or a recording has an answer waiting.
@@ -1229,15 +1245,38 @@ impl Platform for Recorder {
       Ok(())
    }
 
-   fn insert_composer(&self, text: &str) -> Result<(), UiRefusal> {
+   fn insert_composer(
+      &self,
+      target: Option<phoenix_runtime::ComposerTarget>,
+      text: &str,
+   ) -> Result<(), UiRefusal> {
       record(format!("insert_composer {text:?}"));
-      self.with(|state| state.composed.push(text.to_owned()));
-      Ok(())
+      self.with(|state| {
+         let id = target
+            .map(|t| t.channel)
+            .or_else(|| state.discord.open())
+            .ok_or(UiRefusal::Failed)?;
+         if !state.discord.shows_composer(id, state.host.desktop()) {
+            return Err(UiRefusal::Failed);
+         }
+         state.drafts.entry(id).or_default().push_str(text);
+         state.composed.push(text.to_owned());
+         Ok(())
+      })
    }
 
-   fn composer_text(&self) -> Option<String> {
+   fn composer_visible(&self, target: phoenix_runtime::ComposerTarget) -> bool {
+      self.with(|state| {
+         !std::mem::take(&mut state.discord.miss_composer_check)
+            && state
+               .discord
+               .shows_composer(target.channel, state.host.desktop())
+      })
+   }
+
+   fn composer_text(&self, target: Option<phoenix_runtime::ComposerTarget>) -> Option<String> {
       record("composer_text".to_owned());
-      self.with(|state| state.discord.open().map(|_| state.draft.clone()))
+      self.draft(target.map(|t| t.channel))
    }
 
    fn start_gesture(&self, message: u64, gesture: Gesture) -> Result<(), UiRefusal> {

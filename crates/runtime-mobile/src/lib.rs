@@ -292,16 +292,28 @@ impl Platform for Mobile {
       control.on_mobile()
    }
 
-   fn insert_composer(&self, text: &str) -> Result<(), UiRefusal> {
-      patches::commands::queue_insert_composer(text)
+   fn composer_input(&self) -> Option<i32> {
+      patches::commands::composer_input()
+   }
+
+   fn insert_composer(
+      &self,
+      target: Option<phoenix_runtime::ComposerTarget>,
+      text: &str,
+   ) -> Result<(), UiRefusal> {
+      patches::commands::queue_insert_composer(target, text)
    }
 
    fn fetched_message(&self, id: u64) -> Option<std::sync::Arc<str>> {
       history::message(id)
    }
 
-   fn composer_text(&self) -> Option<String> {
-      patches::commands::composer_text()
+   fn composer_text(&self, target: Option<phoenix_runtime::ComposerTarget>) -> Option<String> {
+      patches::commands::composer_text(target)
+   }
+
+   fn composer_visible(&self, target: phoenix_runtime::ComposerTarget) -> bool {
+      patches::commands::composer_visible(target)
    }
 
    fn command_added(

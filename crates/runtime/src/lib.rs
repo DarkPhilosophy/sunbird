@@ -84,6 +84,7 @@ pub use platform::{
    CommandOutcome,
    CommandRefusal,
    Completion,
+   ComposerTarget,
    Decoration,
    DecorationHit,
    DialogSize,
@@ -823,7 +824,7 @@ pub fn wasm_tab_opened(tab: u64, user: u64) {
 
 /// Sends a press to the wasm button or shortcut the platform holds as `id`.
 pub fn wasm_button_pressed(id: u64) {
-   wasm::imports::pressed(id);
+   wasm::imports::pressed(id, None);
 }
 
 /// The mount slots wasm plugin `plugin` has a button in.

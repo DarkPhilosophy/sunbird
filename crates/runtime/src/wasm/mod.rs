@@ -227,6 +227,8 @@ pub struct Guest {
    /// While `message-clicked` runs: where the click landed.
    clicked:       bindings::sunbird::plugin::ui::ClickSpot,
    clicked_piece: Option<bindings::sunbird::plugin::ui::ClickedPiece>,
+   /// One entry per in-flight composer press. Async handlers can overlap.
+   composers:     Vec<crate::ComposerTarget>,
 }
 
 /// A plugin's state that outlives its store across restarts.
@@ -931,6 +933,7 @@ impl Host {
          hold:     imports::HoldAsk::Closed,
          clicked:       bindings::sunbird::plugin::ui::ClickSpot::Message,
          clicked_piece: None,
+         composers:     Vec::new(),
       };
       let mut store = session::store(&self.engine, guest);
       session::arm(&mut store, INSTANTIATE_BUDGET);

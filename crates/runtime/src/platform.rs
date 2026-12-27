@@ -1260,6 +1260,14 @@ pub enum Holding {
    Hidden(u64),
 }
 
+/// The composer a button was pressed in. Mobile also checks the mirrored input
+/// because a new channel can replace the box before a plugin responds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ComposerTarget {
+   pub channel: u64,
+   pub input:   Option<i32>,
+}
+
 /// What the user has open.
 #[derive(Clone, Debug, Default)]
 pub struct Here {
@@ -1676,14 +1684,28 @@ pub trait Platform: Sync {
       Here::default()
    }
 
-   fn insert_composer(&self, _text: &str) -> Result<(), UiRefusal> {
+   /// Input identity on hosts that mirror a single composer.
+   fn composer_input(&self) -> Option<i32> {
+      None
+   }
+
+   fn insert_composer(
+      &self,
+      _target: Option<ComposerTarget>,
+      _text: &str,
+   ) -> Result<(), UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
    }
 
-   /// What the open channel's message box holds, or `None` without one to read
-   /// and when it may be another account's than the one in front.
-   fn composer_text(&self) -> Option<String> {
+   /// What the requested or open channel's message box holds, or `None` without
+   /// one to read and when it may be another account's than the one in
+   /// front.
+   fn composer_text(&self, _target: Option<ComposerTarget>) -> Option<String> {
       None
+   }
+
+   fn composer_visible(&self, _target: ComposerTarget) -> bool {
+      false
    }
 
    /// Starts `gesture` on `message` as a double tap that picked it would.
