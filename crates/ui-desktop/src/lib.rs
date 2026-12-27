@@ -211,9 +211,23 @@ pub struct Pointer {
    pub x:            f32,
    pub y:            f32,
    pub primary_down: bool,
-   /// X11 reported a position after a missed release, not a drop point.
+   /// X11 starts a new sequence on a new press or a missed release.
    #[cfg(target_os = "linux")]
-   pub missed_release: bool,
+   pub press: u64,
+}
+
+impl Pointer {
+   /// The pointer while dragging from this press, including its release.
+   /// A later press or a missed release ends the drag at its last held position.
+   #[must_use]
+   pub fn during_drag(self) -> Option<Self> {
+      let now = pointer()?;
+      #[cfg(target_os = "linux")]
+      if now.press != self.press {
+         return None;
+      }
+      Some(now)
+   }
 }
 
 /// The OS primitives a desktop backend provides. The defaults are what a

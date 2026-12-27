@@ -831,7 +831,7 @@ pub mod linux {
       struct State {
          over:          Option<Window>,
          down:          bool,
-         missed_up:     bool,
+         press:         u64,
          places:        Vec<(Window, [f32; 2])>,
          focus_seen:    bool,
          focus:         Option<Window>,
@@ -857,7 +857,7 @@ pub mod linux {
       static STATE: Mutex<State> = Mutex::new(State {
          over:          None,
          down:          false,
-         missed_up:     false,
+         press:         0,
          places:        Vec::new(),
          focus_seen:    false,
          focus:         None,
@@ -908,8 +908,8 @@ pub mod linux {
          Some(phoenix_ui_desktop::Pointer {
             x,
             y,
-            primary_down:   state.down,
-            missed_release: matches!(over, Window::X11(_)) && state.missed_up,
+            primary_down: state.down,
+            press:        state.press,
          })
       }
 
@@ -1124,8 +1124,10 @@ pub mod linux {
                state.over = Some(window);
                state.moved(window, at);
                if detail == LEFT {
+                  if ty == BUTTON_PRESS {
+                     state.press = state.press.wrapping_add(1);
+                  }
                   state.down = ty == BUTTON_PRESS;
-                  state.missed_up = false;
                }
             },
             MOTION | ENTER => {
@@ -1135,7 +1137,7 @@ pub mod linux {
                // hover, but never use it as the end of the previous drag.
                if state.down && !held {
                   state.down = false;
-                  state.missed_up = true;
+                  state.press = state.press.wrapping_add(1);
                }
             },
             // While a button is held the window still gets the motion and the
@@ -1143,6 +1145,9 @@ pub mod linux {
             // moving the window, takes them away and has its own mode.
             LEAVE if state.down && mode == NOTIFY_NORMAL => {},
             LEAVE if state.over == Some(window) => {
+               if state.down {
+                  state.press = state.press.wrapping_add(1);
+               }
                state.over = None;
                state.down = false;
             },
@@ -1209,30 +1214,35 @@ pub mod linux {
             }
          };
          assert_eq!(send(4, 10, NORMAL, false), Some((10.0, true)));
+         let drag = input::pointer_now().unwrap().press;
          assert_eq!(send(8, 300, NORMAL, true), Some((10.0, true)));
          assert_eq!(send(6, 500, NORMAL, true), Some((500.0, true)));
          assert_eq!(send(5, 500, NORMAL, true), Some((500.0, false)));
-         assert!(!input::pointer_now().unwrap().missed_release);
+         assert_eq!(input::pointer_now().unwrap().press, drag);
          // The X server sends this one after a release outside the window.
          assert_eq!(send(8, 500, UNGRAB, false), None);
 
          assert_eq!(send(4, 10, NORMAL, false), Some((10.0, true)));
+         let interrupted = input::pointer_now().unwrap().press;
          assert_eq!(send(8, 10, GRAB, true), None);
          assert_eq!(send(6, 20, NORMAL, false), Some((20.0, false)));
+         assert_ne!(input::pointer_now().unwrap().press, interrupted);
          assert_eq!(send(8, 300, NORMAL, false), None);
 
          // Hidden while the button is held outside it, the window never hears
          // of the release.
          for back in [6, 7] {
             assert_eq!(send(4, 10, NORMAL, false), Some((10.0, true)));
+            let old = input::pointer_now().unwrap().press;
             assert_eq!(send(8, 300, NORMAL, true), Some((10.0, true)));
             assert_eq!(send(back, 20, NORMAL, false), Some((20.0, false)));
-            assert!(input::pointer_now().unwrap().missed_release);
-            assert_eq!(send(6, 40, NORMAL, false), Some((40.0, false)));
-            assert!(input::pointer_now().unwrap().missed_release);
+            assert_ne!(input::pointer_now().unwrap().press, old);
+            // Even if a click arrives before the old drag's next frame.
             assert_eq!(send(4, 50, NORMAL, false), Some((50.0, true)));
-            assert!(!input::pointer_now().unwrap().missed_release);
+            let next = input::pointer_now().unwrap().press;
+            assert_ne!(next, old);
             assert_eq!(send(5, 60, NORMAL, true), Some((60.0, false)));
+            assert_eq!(input::pointer_now().unwrap().press, next);
          }
          assert_eq!(send(8, 300, NORMAL, false), None);
       }
