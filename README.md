@@ -118,6 +118,7 @@ The bundled plugins live in [`plugins/`](plugins/). CI packs the Rust plugins in
 | [`audio-spectrum`](plugins/audio-spectrum) | Shows a live spectrum, waveform or both on playing voice messages (Windows and Linux x86-64) |
 | [`better-folders`](plugins/better-folders) | Shows open folders in a sidebar, opens or closes them as you switch servers, and offers plain or custom folder icons (Desktop) |
 | [`better-youtube-embeds`](plugins/better-youtube-embeds) | Blocks ads in YouTube embeds on Android, Windows x64 and Linux x64. Also retries blocked embeds on those desktops. Off by default |
+| [`black-call-tiles`](plugins/black-call-tiles) | Puts black behind the people in a call, in place of the colours of their avatars (Desktop) |
 | [`character-counter`](plugins/character-counter) | Always shows the message box's character count as used/limit (Desktop) |
 | [`client-theme`](plugins/client-theme) | Tints all of Discord with a color you pick (Desktop) |
 | [`collapse-channels`](plugins/collapse-channels) | Collapses the channel list to the server rail and brings it back, from a header button or a shortcut |

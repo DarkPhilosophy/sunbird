@@ -10,6 +10,8 @@ pub mod badge;
 #[cfg(desktop_locators)]
 pub mod call_idle;
 #[cfg(desktop_locators)]
+pub mod call_tile;
+#[cfg(desktop_locators)]
 pub mod build_expiry;
 #[cfg(desktop_locators)]
 pub mod calls;
@@ -2146,6 +2148,12 @@ pub const LOCATORS: &[Locator] = &[
             names.last().unwrap_or(&"")
          ))
       },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "call tile background",
+      families: DESKTOP,
+      run:      |ix| hookable(ix, call_tile::background(ix)?),
    },
    #[cfg(desktop_locators)]
    Locator {

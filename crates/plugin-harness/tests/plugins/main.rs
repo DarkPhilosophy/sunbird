@@ -13,6 +13,7 @@ mod audio_spectrum;
 mod better_folders;
 mod better_youtube_embeds;
 mod bigger_stream_preview;
+mod black_call_tiles;
 mod block_keywords;
 mod blur_nsfw;
 mod call_timer;

@@ -15,6 +15,7 @@ mod builtins;
 mod cache;
 mod call_buttons;
 mod call_idle;
+mod call_tile;
 mod channel_gate;
 mod channels;
 #[cfg(x86_desktop)] mod char_count;
@@ -718,6 +719,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    #[cfg(all(x86_desktop, not(target_os = "macos")))]
    feature("reaction_pills", || reaction_pills::install(&image, &ix));
    feature("call_buttons", || call_buttons::install(&image, &ix));
+   feature("call_tile", || call_tile::install(&image, &ix));
    feature("call_idle_dm", || call_idle::install_dm(&image, &ix));
    feature("call_idle_afk", || call_idle::install_guild_afk(&image, &ix));
    feature("sound_volume", || sound_volume::install(&image, &ix));
@@ -1504,6 +1506,7 @@ impl Platform for Desktop {
          Tweak::FolderColumn => Hold::FolderColumn,
          Tweak::HorizontalServers(look) => Hold::HorizontalServers(look),
          Tweak::ExpandProfileRoles => Hold::ExpandRoles,
+         Tweak::BlackCallTiles => Hold::BlackCallTiles,
          Tweak::StayAfterForward => Hold::StayAfterForward,
          Tweak::NoDeleteConfirm => Hold::NoDeleteConfirm,
          Tweak::OpenUnloadedUsers => Hold::OpenUnloadedUsers,
