@@ -643,7 +643,7 @@ struct FileUpload;
    description: "Uploads a file with /upload or a button to poo.wang, which keeps it itself or on \
                  Litterbox, and sends its link, which anyone who has it can open (Desktop and Android)",
    version: "1.0.0",
-   min_sunbird: "2026.12.27.0902",
+   min_sunbird: "2026.12.27.0923",
    author: "DarkPhilosophy",
 )]
 impl Plugin for FileUpload {
