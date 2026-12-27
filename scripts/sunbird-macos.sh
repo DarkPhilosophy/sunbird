@@ -23,7 +23,7 @@
 #
 # Phoenix is signed with the hardened runtime, which ignores
 # DYLD_INSERT_LIBRARIES and refuses libraries Discord did not sign. The copy is
-# signed ad hoc without it. Its restricted entitlements (keychain and app
+# signed locally without it. Its restricted entitlements (keychain and app
 # groups) can't come along, so the copy may ask you to log in once.
 set -eu
 
@@ -86,7 +86,39 @@ if [ -z "$app" ]; then
    fi
 fi
 
+# --keychain alone doesn't let codesign find the key on Sonoma. Read the
+# list again on removal: another program may have added a keychain meanwhile.
+search_list() {
+   entries=$(/usr/bin/security list-keychains -d user) || return 1
+   set -- "$1"
+   listed=
+   while read -r entry; do
+      [ -n "$entry" ] || continue
+      case $entry in
+         \"*\") entry=${entry#\"}; entry=${entry%\"} ;;
+         *) return 1 ;;
+      esac
+      if [ "$entry" = "$keychain" ]; then listed=1; else set -- "$@" "$entry"; fi
+   done <<LIST
+$entries
+LIST
+   if [ "$1" = add ]; then
+      [ -z "$listed" ] || return 0
+      set -- "$@" "$keychain"
+   else
+      [ -n "$listed" ] || return 0
+   fi
+   shift
+   /usr/bin/security list-keychains -d user -s "$@"
+}
+
 if [ "${1:-}" = --uninstall ]; then
+   # A hard kill while signing may have left this keychain in the search list.
+   keychain="$home/signing.keychain-db"
+   search_list remove || { echo "Couldn't restore the keychain search list." >&2; exit 1; }
+   if [ -f "$keychain" ]; then
+      /usr/bin/security delete-keychain "$keychain" 2>/dev/null || :
+   fi
    # The login item Sunbird's settings add (`crates/ui-desktop/src/macos.rs`).
    agent="$HOME/Library/LaunchAgents/tools.sunbird.launcher.plist"
    [ ! -f "$agent" ] || /bin/launchctl bootout "gui/$(id -u)" "$agent" 2>/dev/null || true
@@ -290,8 +322,9 @@ case \$(/usr/bin/file -b "\$discord/Contents/MacOS/\$exe" 2>/dev/null) in
 esac
 [ "\$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] || arch=x86_64
 loader_fits() { /usr/bin/file -b "\$home/libphoenix.dylib" 2>/dev/null | grep -q "\$arch"; }
-# Bumped when the copy's branding changes, so existing copies are rebuilt.
-brand=4
+# Bumped when the copy's branding or signature changes, so existing copies are
+# rebuilt.
+brand=6
 fetch() { /usr/bin/curl -fsSL --connect-timeout 3 --proto $proto --proto-redir =https "\$@" 2>/dev/null; }
 # CRC-32 as version.json lists it: gzip's trailer holds it, little-endian.
 crc32() { gzip -c <"\$1" | tail -c8 | od -An -N4 -tu4 | tr -d ' \\n'; }
@@ -463,12 +496,49 @@ if [ "\$1" = --update ]; then
 fi
 [ -d "\$discord" ] || fail "Discord Phoenix is gone from \$discord. Run the Sunbird installer again."
 
-# Rebuilt when Discord's executable changed, or when the copy lost its ad hoc
-# signature, which Discord's updater would put back. An update the updater
-# installed into the copy is newer than Discord Phoenix, so it is kept.
+# A different signer needs a fresh permission, not a reset of the old one.
+# Give a replacement key a new id too, so it won't meet the old grant.
+keychain="\$home/signing.keychain-db"
+identity() {
+   [ -f "\$keychain" ] && /usr/bin/security unlock-keychain -p '' "\$keychain" >/dev/null 2>&1 || return 1
+   # A local certificate isn't trusted by macOS, so don't ask for valid identities only.
+   identities=\$(/usr/bin/security find-identity -p codesigning "\$keychain" 2>/dev/null) ||
+      fail "Couldn't read Sunbird's signing identity. Try opening Sunbird again."
+   leaf=\$(printf '%s\\n' "\$identities" | awk '/"Sunbird Local"/ && length(\$2) == 40 && \$2 ~ /^[0-9A-Fa-f]+\$/ { print \$2; exit }')
+   [ -n "\$leaf" ] || return 1
+   id=tools.sunbird.client.\$leaf
+   requirement="identifier \\"\$id\\" and certificate leaf = H\\"\$leaf\\""
+}
+
+# The uninstaller and launcher remove the same entry. macOS sh is Bash 3.2.
+$(typeset -f search_list)
+
+make_identity() (
+   umask 077
+   # Only the encrypted transfer file reaches disk. Import a non-exportable
+   # key with codesign as its only preauthorized application.
+   pass=\$(/usr/bin/openssl rand -hex 32) || exit 1
+   trap 'rm -f "\$lock/import.p12"' EXIT
+   printf '%s\\n' '[req]' 'distinguished_name=dn' 'x509_extensions=ext' '[dn]' '[ext]' \\
+      'basicConstraints=critical,CA:FALSE' 'keyUsage=critical,digitalSignature' \\
+      'extendedKeyUsage=critical,codeSigning' >"\$lock/cert.conf" || exit 1
+   /usr/bin/openssl req -new -x509 -nodes -newkey rsa:2048 -days 7300 -subj '/CN=Sunbird Local' \\
+      -config "\$lock/cert.conf" -keyout /dev/stdout 2>/dev/null |
+      /usr/bin/openssl pkcs12 -export -name 'Sunbird Local' -passout fd:3 3<<PASS -out "\$lock/import.p12" || exit 1
+\$pass
+PASS
+   if [ -e "\$keychain" ]; then
+      mv "\$keychain" "\$pending" || exit 1
+   fi
+   /usr/bin/security create-keychain -p '' "\$keychain" &&
+      /usr/bin/security unlock-keychain -p '' "\$keychain" &&
+      /usr/bin/security import "\$lock/import.p12" -f pkcs12 -P "\$pass" -x -T /usr/bin/codesign -k "\$keychain" >/dev/null
+)
+
 needs_rebuild() {
-   [ "\$stamp" != "\$(cat "\$home/stamp" 2>/dev/null)" ] ||
-      ! /usr/bin/codesign -dv "\$copy" 2>&1 | grep -q 'Signature=adhoc'
+   [ "\$stamp" != "\$(cat "\$home/stamp" 2>/dev/null)" ] || ! identity ||
+      ! /usr/bin/codesign -d -r- "\$copy" 2>&1 | grep -iqxF "designated => \$requirement" ||
+      ! /usr/bin/codesign --verify -R "=\$requirement" "\$copy" >/dev/null 2>&1
 }
 # Discord's updater may have put a build in the copy whose executable has
 # another name than Discord Phoenix's.
@@ -492,35 +562,60 @@ needs_icon() {
       ! /bin/ps -axo comm= | grep -qxF "\$copy/Contents/MacOS/\$(copy_exe)"
 }
 stamp="\$(/usr/bin/stat -f '%m %z' "\$discord/Contents/MacOS/\$exe") brand \$brand data \$data"
-if { needs_rebuild || needs_icon; } && ! copy_live; then
-   lock="\$home/rebuild.lock"
+lock="\$home/rebuild.lock"
+pending="\$home/signing.pending"
+# A rebuild that was killed leaves its lock, and maybe our keychain listed.
+if [ -d "\$lock" ] || { { needs_rebuild || needs_icon; } && ! copy_live; }; then
    locked=
+   tmp=
+   # An interrupted import must not overwrite the last usable keychain on retry.
+   restore_key() {
+      [ ! -f "\$pending" ] || mv -f "\$pending" "\$keychain"
+   }
+   cleanup() {
+      if [ -n "\$tmp" ]; then
+         if [ -d "\$tmp/old.app" ] && [ ! -e "\$copy" ]; then
+            mv "\$tmp/old.app" "\$copy" || echo "Previous copy kept in \$tmp/old.app" >&2
+         fi
+         [ -d "\$tmp/old.app" ] || rm -rf "\$tmp"
+      fi
+      # The lock stays if this fails, so the next start tries it again.
+      search_list remove && restore_key || return 1
+      rm -rf "\$lock"
+   }
+   # After a restart another program can have the owner's number, but not its start.
+   started() { LC_ALL=C TZ=UTC /bin/ps -o lstart= -p "\$1" 2>/dev/null; }
    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-      if mkdir "\$lock" 2>/dev/null; then
-         locked=1
-         tmp=
-         cleanup() {
-            if [ -n "\$tmp" ]; then
-               if [ -d "\$tmp/old.app" ] && [ ! -e "\$copy" ]; then
-                  mv "\$tmp/old.app" "\$copy" || echo "Previous copy kept in \$tmp/old.app" >&2
-               fi
-               [ -d "\$tmp/old.app" ] || rm -rf "\$tmp"
-            fi
-            rm -rf "\$lock"
-         }
+      if mkdir -m 700 "\$lock" 2>/dev/null; then
          trap cleanup EXIT
-         trap 'exit 130' INT TERM
+         trap 'exit 130' INT TERM HUP
+         echo "\$\$ \$(started \$\$)" >"\$lock/pid" || fail "Couldn't record the rebuild lock."
+         locked=1
          break
       fi
-      # A launcher killed mid-rebuild never removes its lock.
-      if [ -n "\$(/usr/bin/find "\$lock" -maxdepth 0 -mmin +5 2>/dev/null)" ]; then
+      [ -d "\$lock" ] || break
+      owner=\$(cat "\$lock/pid" 2>/dev/null)
+      case \$owner in
+         [1-9]*' '*) [ "\$owner" = "\${owner%% *} \$(started "\${owner%% *}")" ] && { sleep 0.5; continue; } ;;
+         *) [ -n "\$(/usr/bin/find "\$lock" -maxdepth 0 -mmin +5 2>/dev/null)" ] || { sleep 0.5; continue; } ;;
+      esac
+      # Only one waiter may reclaim a dead owner's lock, which takes it no time.
+      # One that was killed over it doesn't keep the others from it for good.
+      [ -z "\$(/usr/bin/find "\$lock/recover" -maxdepth 0 -mmin +1 2>/dev/null)" ] || rmdir "\$lock/recover" 2>/dev/null || :
+      if mkdir "\$lock/recover" 2>/dev/null && [ "\$owner" = "\$(cat "\$lock/pid" 2>/dev/null)" ]; then
          rm -rf "\$lock"
-         continue
       fi
-      sleep 0.5
    done
-   [ -n "\$locked" ] || fail "Another start is rebuilding Sunbird. Open it again in a moment."
-   if { needs_rebuild || needs_icon; } && ! copy_live; then
+   if [ -n "\$locked" ]; then
+      # A hard kill skips the exit trap, but leaves the lock behind.
+      search_list remove && restore_key || fail "Couldn't restore Sunbird's signing keychain."
+   elif { needs_rebuild || needs_icon; } && ! copy_live; then
+      [ -d "\$lock" ] && fail "Another start is rebuilding Sunbird. Open it again in a moment."
+      # Without write access an old icon is no reason to stay closed.
+      needs_rebuild && fail "Couldn't rebuild Sunbird. Check that its folder is writable and try again."
+   fi
+   if [ -n "\$locked" ] && { needs_rebuild || needs_icon; } && ! copy_live; then
+      identity || { make_identity && identity; } || fail "Couldn't create Sunbird's local signing identity."
       source=\$discord
       if newer_copy; then
          source=\$copy
@@ -534,10 +629,10 @@ if { needs_rebuild || needs_icon; } && ! copy_live; then
       fi
       /usr/bin/xattr -cr "\$new"
       # Named and drawn as Sunbird in the Dock, the app switcher and the menu
-      # bar. The bundle id stays Discord's, which its data and login go by. The
-      # asset catalog's icon outranks CFBundleIconFile, so its name goes.
+      # bar. The asset catalog's icon outranks CFBundleIconFile, so its name goes.
       plist="\$new/Contents/Info.plist"
-      /usr/bin/plutil -replace CFBundleName -string Sunbird "\$plist" &&
+      /usr/bin/plutil -replace CFBundleIdentifier -string "\$id" "\$plist" &&
+         /usr/bin/plutil -replace CFBundleName -string Sunbird "\$plist" &&
          /usr/bin/plutil -replace CFBundleDisplayName -string Sunbird "\$plist" &&
          { /usr/bin/plutil -extract LSEnvironment xml1 -o - "\$plist" >/dev/null 2>&1 ||
             /usr/bin/plutil -insert LSEnvironment -xml '<dict/>' "\$plist"; } &&
@@ -567,15 +662,23 @@ if { needs_rebuild || needs_icon; } && ! copy_live; then
          /usr/bin/plutil -remove CFBundleIconName "\$plist" 2>/dev/null || true
          /usr/bin/plutil -replace CFBundleIconFile -string "\$drawn" "\$plist"
       fi
-      # Ad hoc, without the hardened runtime or Discord's entitlements; the
-      # helpers and frameworks inside keep Discord's own signatures.
-      if ! /usr/bin/codesign --force --sign - "\$new" >/dev/null 2>&1; then
+      # Helpers keep Discord's own signatures. Pin both the copy's id and the
+      # local certificate, without trusting that certificate system-wide.
+      search_list add || fail "Couldn't make Sunbird's signing key available."
+      /usr/bin/codesign --force --keychain "\$keychain" --sign "\$leaf" --timestamp=none \\
+         --requirements "=designated => \$requirement" "\$new" >/dev/null 2>&1
+      signed=\$?
+      search_list remove || fail "Couldn't restore the keychain search list."
+      if [ "\$signed" != 0 ] || ! /usr/bin/codesign --verify --strict -R "=\$requirement" "\$new" 2>/dev/null; then
          fail "Couldn't sign the copy of Discord Phoenix."
+      fi
+      if [ -f "\$pending" ]; then
+         mv -f "\$pending" "\$home/signing.previous" || fail "Couldn't keep the previous signing keychain."
       fi
       # Signing can take long enough for a running copy to appear.
       if copy_live; then
-         cleanup
-         trap - EXIT INT TERM
+         cleanup || fail "Couldn't restore the keychain search list."
+         trap - EXIT INT TERM HUP
          exec /usr/bin/open -a "\$copy" --args "\$@"
       fi
       # The old copy steps aside and comes back if the new one can't take over.
@@ -589,8 +692,10 @@ if { needs_rebuild || needs_icon; } && ! copy_live; then
       # The Dock and Finder cache icons by path until told the bundle changed.
       /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "\$copy" 2>/dev/null || true
    fi
-   rm -rf "\$lock"
-   trap - EXIT INT TERM
+   if [ -n "\$locked" ]; then
+      cleanup || fail "Couldn't restore the keychain search list."
+      trap - EXIT INT TERM HUP
+   fi
 fi
 
 # This launcher is what Finder, Launchpad and Spotlight list, so it wears the
