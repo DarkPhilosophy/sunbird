@@ -306,7 +306,9 @@ pub fn fit_button(name: &[u8], s: &Style) {
       // goes by its width.
       s.float(s.at.flex_shrink, 0.0);
       for field in [s.at.margin[1], s.at.margin[3]] {
-         let own = s.read::<u64>(field).map_or(0.0, |own| margin(own, height()));
+         let own = s
+            .read::<u64>(field)
+            .map_or(0.0, |length| margin(length, height()));
          s.length(field, gpui_px(own + side));
       }
    }
