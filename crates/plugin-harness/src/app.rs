@@ -858,11 +858,12 @@ impl Draft {
 /// A message as Discord took it from the gateway, after the plugin saw it.
 #[derive(Deserialize)]
 pub struct Received {
-   /// Text from Discord, and a number from some plugins.
+   /// This and `channel_id` are text from Discord, and numbers from some
+   /// plugins.
    #[serde(default)]
    id:                serde_json::Value,
    #[serde(default)]
-   channel_id:        String,
+   channel_id:        serde_json::Value,
    #[serde(default)]
    content:           String,
    #[serde(default)]
@@ -1046,7 +1047,8 @@ impl Received {
 
    #[must_use]
    pub fn is_in(&self, channel: Channel) -> bool {
-      self.channel_id.parse() == Ok(channel.0)
+      let id = &self.channel_id;
+      id.as_u64().or_else(|| id.as_str()?.parse().ok()) == Some(channel.0)
    }
 }
 
