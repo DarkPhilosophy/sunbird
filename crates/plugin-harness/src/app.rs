@@ -401,6 +401,8 @@ pub enum Change {
       channel: u64,
       flags:   u64,
    },
+   /// Someone reacts to `message`.
+   Reacted { message: u64 },
    /// `user` starts typing in `channel`.
    Typing { user: u64, channel: u64 },
    /// The account blocks `user`.
@@ -421,6 +423,11 @@ pub enum Change {
    DmUpdated { channel: u64, recipient: u64 },
    /// Channel `channel` is deleted or closed.
    ChannelDeleted { channel: u64 },
+}
+
+#[derive(Serialize)]
+struct NewReaction {
+   message_id: String,
 }
 
 #[derive(Serialize)]
@@ -619,6 +626,12 @@ impl Change {
             };
             ("CHANNEL_CREATE", serde_json::to_string(&channel))
          },
+         Self::Reacted { message } => {
+            let reaction = NewReaction {
+               message_id: message.to_string(),
+            };
+            ("MESSAGE_REACTION_ADD", serde_json::to_string(&reaction))
+         },
          Self::DmCreated { channel, recipient } => {
             ("CHANNEL_CREATE", dm_channel_json(channel, recipient))
          },
@@ -722,6 +735,7 @@ pub enum Event {
    StreamCreate,
    StreamDelete,
    MessageCreate,
+   MessageAck,
    MessageUpdate,
    MessageDelete,
    GuildMemberUpdate,
@@ -738,6 +752,7 @@ impl Event {
          Self::StreamCreate => "STREAM_CREATE",
          Self::StreamDelete => "STREAM_DELETE",
          Self::MessageCreate => "MESSAGE_CREATE",
+         Self::MessageAck => "MESSAGE_ACK",
          Self::MessageUpdate => "MESSAGE_UPDATE",
          Self::MessageDelete => "MESSAGE_DELETE",
          Self::GuildMemberUpdate => "GUILD_MEMBER_UPDATE",
@@ -1085,6 +1100,19 @@ struct Sticker {
    format_type: u8,
 }
 
+/// A reaction on a message, by `count` people.
+#[derive(Serialize)]
+struct Reaction {
+   count: u64,
+   emoji: Emoji,
+}
+
+#[derive(Serialize)]
+struct Emoji {
+   id:   Option<String>,
+   name: String,
+}
+
 /// A message forwarded in another, as Discord nests it.
 #[derive(Serialize)]
 struct Snapshot {
@@ -1130,6 +1158,8 @@ pub struct Message {
    stickers:   Vec<Sticker>,
    #[serde(rename = "message_snapshots", skip_serializing_if = "Vec::is_empty")]
    forwards:   Vec<Snapshot>,
+   #[serde(skip_serializing_if = "Vec::is_empty")]
+   reactions:  Vec<Reaction>,
 }
 
 impl Message {
@@ -1155,7 +1185,22 @@ impl Message {
          files:      Vec::new(),
          stickers:   Vec::new(),
          forwards:   Vec::new(),
+         reactions:  Vec::new(),
       }
+   }
+
+   /// With another reaction, `count` people's `name`, a custom emoji with an
+   /// `id`.
+   #[must_use]
+   pub fn reacted(mut self, name: &str, id: Option<u64>, count: u64) -> Self {
+      self.reactions.push(Reaction {
+         count,
+         emoji: Emoji {
+            id:   id.map(|id| id.to_string()),
+            name: name.to_owned(),
+         },
+      });
+      self
    }
 
    #[must_use]

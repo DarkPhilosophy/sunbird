@@ -1301,7 +1301,7 @@ impl Platform for Recorder {
          .filter(|pressed| {
             &*pressed.key != "escape" || pressed.ctrl || pressed.shift || pressed.alt
          });
-      Ok(Box::new(move || pressed))
+      Ok((0, Box::new(move || pressed)))
    }
 
    fn user_panels(&self) -> Result<(), UiRefusal> {
