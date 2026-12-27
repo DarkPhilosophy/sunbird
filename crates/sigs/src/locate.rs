@@ -2382,6 +2382,16 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "media viewer lens source",
+      families: DESKTOP,
+      run:      |ix| {
+         on_profiles_target(ix, || {
+            media_viewer::lens_source(ix).map(|found| format!("{found:x?}"))
+         })
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "avatar viewer",
       families: DESKTOP,
       run:      |ix| {

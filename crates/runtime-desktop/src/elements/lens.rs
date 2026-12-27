@@ -38,6 +38,8 @@ use phoenix_runtime::{
    UiRefusal,
 };
 use phoenix_sigs::locate::{
+   CodePatch,
+   apply_all,
    mouse_input::MouseInput,
    paint::Picture,
 };
@@ -101,6 +103,9 @@ const ARROW: u8 = 0;
 
 /// `fn(viewer, scale, anchor, cx)`.
 type SetZoomFn = unsafe extern "C" fn(*mut c_void, f32, *const c_void, *mut c_void);
+/// `fn(out, item, width, height, previous) -> out`.
+type ChooseFn =
+   unsafe extern "C" fn(*mut c_void, *const c_void, f32, f32, *const c_void) -> *mut c_void;
 
 struct Found {
    picture: Picture,
@@ -110,6 +115,7 @@ struct Found {
 
 static LOCATED: OnceLock<Found> = OnceLock::new();
 static SET_ZOOM: OnceLock<SetZoomFn> = OnceLock::new();
+static SOURCE: OnceLock<(ChooseFn, CodePatch)> = OnceLock::new();
 static LENS: Mutex<Option<(u64, ImageLens)>> = Mutex::new(None);
 /// Whether `LENS` holds one, read without its lock as each `Div` is laid out.
 static WANTED: AtomicBool = AtomicBool::new(false);
@@ -186,6 +192,39 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       },
       Err(err) => log::warn!("image lens: {err}"),
    }
+   match crate::located::LENS_SOURCE.get(ix) {
+      Ok(source) => {
+         // SAFETY: runs before Discord's threads, and `sigs` found the call,
+         // whose target takes what `ChooseFn` spells.
+         let original = unsafe {
+            crate::hook_call::<ChooseFn>(
+               image,
+               source.choose,
+               choose as *const () as usize,
+               "viewer picture source",
+            )
+         };
+         if let Some(original) = original {
+            let _ = SOURCE.set((original, source.zoomed));
+         }
+      },
+      Err(err) => log::warn!("image lens: {err}, it magnifies the viewer's small copy"),
+   }
+}
+
+/// Asks for a source as big as the lens draws the picture while it is held,
+/// and for Discord's own otherwise.
+unsafe extern "C" fn choose(
+   out: *mut c_void,
+   item: *const c_void,
+   width: f32,
+   height: f32,
+   previous: *const c_void,
+) -> *mut c_void {
+   #[expect(clippy::cast_possible_truncation, reason = "a factor for pixels")]
+   let zoom = HOLD.with_borrow(|hold| hold.as_ref().map_or(1.0, |hold| hold.lens.zoom as f32));
+   // SAFETY: Discord's own arguments but for the size.
+   unsafe { SOURCE.wait().0(out, item, width * zoom, height * zoom, previous) }
 }
 
 /// Keeps the picture at its whole size while a plugin has a lens for it.
@@ -346,6 +385,21 @@ fn glass(hold: &Hold) -> Option<RawAnyElement> {
    gpui::div_any(lens)
 }
 
+/// Starts or ends a press, during which the viewer takes the path of its own
+/// zoom and so loads a bigger source. Not longer: drawn at the viewer's size
+/// that looks jagged, and most pictures are opened without the lens.
+fn hold(new: Option<Hold>) -> Option<Hold> {
+   if let (Some((_, zoomed)), Some(state)) = (SOURCE.get(), phoenix_runtime::state()) {
+      // SAFETY: one byte, how far a short jump goes, written on the thread that
+      // draws the viewer. Both ways are Discord's.
+      let written = unsafe { apply_all(&state.image, std::slice::from_ref(zoomed), new.is_some()) };
+      if let Err(err) = written {
+         log::warn!("image lens: {err}");
+      }
+   }
+   HOLD.replace(new)
+}
+
 /// `(self, &MouseDownEvent, phase, &Hitbox, &mut Window, &mut App)`.
 unsafe fn press(
    _data: *const u8,
@@ -366,7 +420,7 @@ unsafe fn press(
       }
       let lens = *LENS.lock().unwrap_or_else(PoisonError::into_inner);
       if let (Some((id, lens)), Some(at)) = (lens, press_position(event)) {
-         HOLD.set(Some(Hold {
+         hold(Some(Hold {
             id,
             lens,
             at,
@@ -396,7 +450,7 @@ pub unsafe fn input(event: *mut u8) -> Input {
    let shown = *LENS.lock().unwrap_or_else(PoisonError::into_inner);
    if shown.map(|(id, _)| id) != Some(held) {
       // Its plugin took it back while the button was down.
-      HOLD.take();
+      hold(None);
       redraw::invalidate_or_fallback(&[Target::Lens]);
       return Input::Pass;
    }
@@ -487,7 +541,7 @@ fn turn(lens: &mut ImageLens, delta: f64, shift: bool) {
 
 /// Takes the lens away. Whether there was one, whose release is no click.
 fn let_go() -> bool {
-   let Some(hold) = HOLD.take() else {
+   let Some(hold) = hold(None) else {
       return false;
    };
    redraw::invalidate_or_fallback(&[Target::Lens]);
