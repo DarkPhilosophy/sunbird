@@ -10,6 +10,11 @@ use std::{
       PoisonError,
    },
 };
+#[cfg(x86_desktop)]
+use std::{
+   thread,
+   time::Duration,
+};
 #[cfg(unix)]
 use std::{
    ffi::{
@@ -1307,6 +1312,73 @@ impl Image<'static> {
       prefix: &[u8],
       detour: usize,
    ) -> Result<usize, crate::Error> {
+      let (target, patch) = self.redirect(site, prefix, detour)?;
+      // SAFETY: forwarded from the caller.
+      unsafe { self.write_code(site, &patch) }?;
+      Ok(target)
+   }
+
+   /// [`Self::hook_call`] for a call that threads may be running.
+   ///
+   /// # Safety
+   ///
+   /// `detour` takes the target's arguments.
+   #[cfg(x86_desktop)]
+   pub unsafe fn hook_running_call(
+      &self,
+      site: usize,
+      detour: usize,
+   ) -> Result<usize, crate::Error> {
+      let (target, patch) = self.redirect(site, &[], detour)?;
+      // SAFETY: a whole call in place of another.
+      unsafe { self.write_running(site, &patch) }?;
+      Ok(target)
+   }
+
+   /// Writes the instruction `code` over the one at `at`, as long, which may
+   /// cross a word boundary. A thread that comes to it halfway waits in a jump
+   /// to itself, whose two bytes come and go in one atomic write.
+   ///
+   /// # Safety
+   ///
+   /// A whole instruction is at `at`, and a thread that ran the old one can go
+   /// on behind `code`.
+   #[cfg(x86_desktop)]
+   unsafe fn write_running(&self, at: usize, code: &[u8]) -> Result<(), crate::Error> {
+      const WAIT: [u8; 2] = [0xEB, 0xFE];
+      /// Far longer than a core holds on to bytes it fetched before a write.
+      const FETCHED: Duration = Duration::from_millis(1);
+
+      let old = self.read(at, code.len()).ok_or(crate::Error::Unmapped { addr: at })?;
+      if at % size_of::<usize>() == size_of::<usize>() - 1 {
+         return Err(crate::Error::Attach {
+            backend: "call",
+            target:  at,
+            message: "its first two bytes are in two words".to_owned(),
+         });
+      }
+      let waiting = |code: &[u8]| [&WAIT, &code[WAIT.len()..]].concat();
+      // SAFETY: forwarded from the caller. Only the first two bytes change.
+      unsafe { self.write_code(at, &waiting(old)) }?;
+      for step in [waiting(code), code.to_vec()] {
+         thread::sleep(FETCHED);
+         // Stopping here would leave a thread in the jump for good.
+         // SAFETY: first what no thread gets to, then the first two bytes.
+         while unsafe { self.write_code(at, &step) }.is_err() {
+            thread::sleep(FETCHED);
+         }
+      }
+      Ok(())
+   }
+
+   /// The original target of the call at `site`, and the call to put there.
+   #[cfg(x86_desktop)]
+   fn redirect(
+      &self,
+      site: usize,
+      prefix: &[u8],
+      detour: usize,
+   ) -> Result<(usize, Vec<u8>), crate::Error> {
       /// `call rel32`.
       const CALL: u8 = 0xE8;
       const CALL_LEN: usize = 5;
@@ -1370,9 +1442,7 @@ impl Image<'static> {
       let mut patch = vec![CALL];
       patch.extend(rel.to_le_bytes());
       patch.resize(len, NOP);
-      // SAFETY: forwarded from the caller.
-      unsafe { self.write_code(site, &patch) }?;
-      Ok(target)
+      Ok((target, patch))
    }
 
    /// Puts `code` behind this module's own, in the rest of its last page, which
@@ -1408,7 +1478,11 @@ impl Image<'static> {
          })
          .collect::<Vec<_>>();
       let after = at + words.len() * WORD;
-      if after > end.next_multiple_of(PAGE) {
+      // On macOS a library's constants can follow its code in the same page.
+      let taken = |segment: &Segment<'_>| {
+         segment.addr < after && at < segment.addr + segment.bytes.len()
+      };
+      if after > end.next_multiple_of(PAGE) || self.segments.iter().any(taken) {
          return None;
       }
       // SAFETY: aligned words in a page mapped for the module's code, past the
@@ -2475,6 +2549,23 @@ mod tests {
    }
 
    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+   fn image_of(segments: Vec<Segment<'static>>) -> Image<'static> {
+      Image {
+         path: String::new(),
+         format: Format::Elf,
+         build_id: None,
+         segments,
+         eh_frame_hdr: None,
+         arm_exidx: None,
+         pdata: None,
+         guard_dispatch: None,
+         pointer_width: 8,
+         function_starts: None,
+         data_hits: DataHits::default(),
+      }
+   }
+
+   #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
    #[test]
    fn hooks_a_call_where_no_memory_is_free_in_reach() {
       const REACH: usize = 1 << 31;
@@ -2511,31 +2602,90 @@ mod tests {
          std::ptr::copy_nonoverlapping(code.as_ptr(), page, code.len());
          slice::from_raw_parts(page, code.len())
       };
-      let image = Image {
-         path:            String::new(),
-         format:          Format::Elf,
-         build_id:        None,
-         segments:        vec![Segment {
-            addr:       page as usize,
-            bytes:      Cow::Borrowed(bytes),
-            executable: true,
-            writable:   false,
-         }],
-         eh_frame_hdr:    None,
-         arm_exidx:       None,
-         pdata:           None,
-         guard_dispatch:  None,
-         pointer_width:   8,
-         function_starts: None,
-         data_hits:       DataHits::default(),
+      let segment = |bytes: &'static [u8], executable| {
+         Segment {
+            addr: bytes.as_ptr() as usize,
+            bytes: Cow::Borrowed(bytes),
+            executable,
+            writable: false,
+         }
       };
       // SAFETY: the code just written, which returns what it calls returns.
       let call = unsafe { std::mem::transmute::<*mut u8, extern "C" fn() -> u32>(page) };
       assert_eq!(call(), 1);
+      // A macOS library has data in the page its code ends in.
+      // SAFETY: the rest of the page.
+      let data = unsafe { slice::from_raw_parts(page.add(code.len()), 64) };
+      let image = image_of(vec![segment(bytes, true), segment(data, false)]);
+      // SAFETY: as below.
+      let hooked = unsafe { image.hook_call(page as usize + 4, &[], two as *const () as usize) };
+      assert!(hooked.is_err() && call() == 1);
+      assert_eq!(data, [0; 64]);
+
+      let image = image_of(vec![segment(bytes, true)]);
       // SAFETY: `two` takes nothing either, and nothing else runs the call.
       let original = unsafe { image.hook_call(page as usize + 4, &[], two as *const () as usize) };
       assert_eq!(original.expect("hook_call"), page as usize + 16);
       assert_eq!(call(), 2);
+   }
+
+   #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+   #[test]
+   fn a_call_is_replaced_while_threads_run_it() {
+      use std::sync::atomic::AtomicBool;
+
+      const LEN: usize = 0x1_1000;
+      /// Two bytes before a cache line ends.
+      const CALL: usize = 62;
+      /// Their distances differ on both sides of that. A mix leads to an `int3`.
+      const TARGETS: [usize; 2] = [0x60, 0x1_0170];
+      let to = |target: usize| {
+         let rel = u32::try_from(target - CALL - 5).unwrap().to_le_bytes();
+         [0xE8, rel[0], rel[1], rel[2], rel[3]]
+      };
+      // SAFETY: a fresh mapping of `LEN` bytes, written before anything runs.
+      let (image, page) = unsafe {
+         let all = libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC;
+         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
+         let page = libc::mmap(std::ptr::null_mut(), LEN, all, flags, -1, 0);
+         assert_ne!(page, libc::MAP_FAILED);
+         let page = page.cast::<u8>();
+         page.write_bytes(0xCC, LEN);
+         let put = |at: usize, code: &[u8]| {
+            std::ptr::copy_nonoverlapping(code.as_ptr(), page.add(at), code.len());
+         };
+         put(CALL - 4, &[0x48, 0x83, 0xEC, 0x08]); // sub rsp, 8
+         put(CALL, &to(TARGETS[0]));
+         put(CALL + 5, &[0x48, 0x83, 0xC4, 0x08, 0xC3]); // add rsp, 8; ret
+         for (target, answer) in TARGETS.into_iter().zip(1..) {
+            put(target, &[0xB8, answer, 0, 0, 0, 0xC3]); // mov eax, answer; ret
+         }
+         let image = image_of(vec![Segment {
+            addr:       page as usize,
+            bytes:      Cow::Borrowed(slice::from_raw_parts(page, LEN)),
+            executable: true,
+            writable:   false,
+         }]);
+         (image, page as usize)
+      };
+      // SAFETY: the function around `CALL`, which returns what it calls returns.
+      let call = unsafe { std::mem::transmute::<usize, extern "C" fn() -> u32>(page + CALL - 4) };
+      let done = AtomicBool::new(false);
+      std::thread::scope(|scope| {
+         for _ in 0..2 {
+            scope.spawn(|| {
+               while !done.load(Ordering::Relaxed) {
+                  assert!(matches!(call(), 1 | 2));
+               }
+            });
+         }
+         for turn in 1..=200 {
+            // SAFETY: a call to the other target, which also takes nothing.
+            unsafe { image.write_running(page + CALL, &to(TARGETS[turn % 2])) }.unwrap();
+         }
+         done.store(true, Ordering::Relaxed);
+      });
+      assert_eq!(call(), 1);
    }
 
    #[test]

@@ -229,6 +229,12 @@ impl Sound {
       self.drawn
    }
 
+   /// Whether to hold the bars back. The player's are, to have it drawn again.
+   /// The recorder's would lose Discord's fade, so only for a drawing.
+   fn held(&self) -> bool {
+      self.recent() && (self.queued == QUEUED || self.samples.len() >= SPAN)
+   }
+
    /// Whether blocks still come.
    fn recent(&self) -> bool {
       let gap = if self.queued == QUEUED && self.samples.len() <= QUEUED {
@@ -266,7 +272,6 @@ fn sound<'a>(
    if last != b"voice-message-recording" {
       return played.then_some(&PLAYED);
    }
-   voice_recorder::OPEN.store(true, Ordering::Relaxed);
    // Its red dot, which comes after the bars, is wider.
    let alike = |bar: &Quad| bar.get(bar.shape.bounds)[2] >= wide;
    bars.last().is_none_or(alike).then_some(&RECORDED)
@@ -292,7 +297,7 @@ pub(super) unsafe fn hold(mut call: Call) -> bool {
       // SAFETY: the window being painted.
       && let Some(stack) = unsafe { found.stack(call.x[0]) }
       && let Some(source) = BARS.with_borrow(|bars| sound(stack.names(0), wide, bars))
-      && (PLAYING.get().is_some() || lock(source).recent())
+      && (PLAYING.get().is_some() || lock(source).held())
    {
       let run = PLAYING.get().unwrap_or_else(|| {
          if quad.get(quad.shape.solid())[3] > PLAYS {
@@ -547,6 +552,16 @@ mod tests {
       };
       assert_eq!(settled(0.0), [(0.0, 0.0), (6.0, 1.0), (12.0, 1.0)]);
       assert_eq!(settled(5.0), settled(0.0));
+   }
+
+   #[test]
+   fn the_recorder_is_left_alone_until_there_is_a_drawing() {
+      let mut sound = Sound::new(SPAN / 2);
+      while sound.heard().is_none() {
+         assert!(!sound.held());
+         sound.keep(&[0.5; 960], 2);
+      }
+      assert!(sound.held());
    }
 
    #[test]

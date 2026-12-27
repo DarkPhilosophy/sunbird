@@ -7,10 +7,6 @@ use std::{
    sync::{
       Once,
       OnceLock,
-      atomic::{
-         AtomicBool,
-         Ordering,
-      },
    },
    thread,
    time::Duration,
@@ -36,8 +32,6 @@ const BLOCK: usize = 960;
 type EncodeFn = unsafe extern "C" fn(usize, usize, *const f32, usize, usize, usize) -> usize;
 
 static ENCODE: OnceLock<EncodeFn> = OnceLock::new();
-/// Set each time the recorder is painted.
-pub static OPEN: AtomicBool = AtomicBool::new(false);
 
 /// Has a thread hook the media engine once it is there.
 pub fn tap() {
@@ -72,16 +66,13 @@ fn hook() {
    let Ok(sites) = sites.inspect_err(|err| log::warn!("voice recorder: {err}")) else {
       return;
    };
-   // An open recorder is painted many times in this while.
-   while {
-      thread::sleep(WAIT);
-      OPEN.swap(false, Ordering::Relaxed)
-   } {}
    let detour = encode as *const () as usize;
    for site in sites {
-      // SAFETY: only a recording runs these calls, and the recorder is closed.
-      // `encode` takes the encoder's arguments.
-      let original = unsafe { crate::hook_call(&engine, site, detour, "voice recorder") };
+      // SAFETY: `encode` takes the encoder's arguments, and waits for `ENCODE`
+      // if a recording gets there first.
+      let original = unsafe {
+         crate::typed(engine.hook_running_call(site, detour), "voice recorder")
+      };
       if let Some(original) = original {
          let _ = ENCODE.set(original);
       }
