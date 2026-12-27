@@ -266,7 +266,9 @@ unsafe fn held<'a>(source: *const u8) -> Option<Source<'a>> {
       Source::Bytes(bytes)
    } else {
       // SAFETY: Phoenix's `PathBuf` encodes a path as this one does.
-      Source::Path(Path::new(unsafe { OsStr::from_encoded_bytes_unchecked(bytes) }))
+      Source::Path(Path::new(unsafe {
+         OsStr::from_encoded_bytes_unchecked(bytes)
+      }))
    })
 }
 
@@ -281,11 +283,9 @@ unsafe fn is_media(source: *const u8) -> bool {
    let Some(Source::Path(path)) = (unsafe { held(source) }) else {
       return true;
    };
-   path.extension().is_some_and(|ending| {
-      MEDIA
-         .iter()
-         .any(|media| ending.eq_ignore_ascii_case(media))
-   })
+   path
+      .extension()
+      .is_some_and(|ending| MEDIA.iter().any(|media| ending.eq_ignore_ascii_case(media)))
 }
 
 /// A copy of what [`held`] tells.
@@ -352,8 +352,8 @@ impl Outcome {
 ///
 /// # Safety
 ///
-/// `files` is a live `Vec` of `over.len()` files laid out as `found` says, whose
-/// ownership goes to `stage` unless this returns `None`.
+/// `files` is a live `Vec` of `over.len()` files laid out as `found` says,
+/// whose ownership goes to `stage` unless this returns `None`.
 unsafe fn split(
    found: &Uploads,
    over: &[bool],
@@ -582,7 +582,10 @@ mod tests {
       let is_media = |tag, held| unsafe { is_media(source(tag, held).as_ptr().cast()) };
       assert!(is_media(1, b"/tmp/film.MKV"));
       assert!(is_media(0, b"pasted"));
-      assert!(is_media(2, b""), "one that can't be told stays with Discord");
+      assert!(
+         is_media(2, b""),
+         "one that can't be told stays with Discord"
+      );
       assert!(!is_media(1, b"/tmp/film.mkv.zip"));
       assert!(!is_media(1, b"/tmp/mp4"));
    }
