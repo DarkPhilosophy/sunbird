@@ -175,7 +175,7 @@ fn tray_rows(b: &Builder, mut card: RawDiv) -> RawDiv {
              Without it, open Discord again to bring back a window you closed.",
          ),
          config.discord_tray_icon,
-         Action::SetStartupSetting(|config, on| config.discord_tray_icon = on),
+         Action::SetDiscordTrayIcon,
       ),
    );
    b.push_div(card, b.divider())
