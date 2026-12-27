@@ -48,6 +48,8 @@ pub mod folder_icon;
 #[cfg(desktop_locators)]
 pub mod elements;
 #[cfg(desktop_locators)]
+pub mod embed_script;
+#[cfg(desktop_locators)]
 pub mod mouse_input;
 #[cfg(desktop_locators)]
 pub mod paint;
@@ -74,11 +76,15 @@ pub mod http;
 #[cfg(desktop_locators)]
 pub mod image;
 #[cfg(desktop_locators)]
+pub mod jump_gate;
+#[cfg(desktop_locators)]
 pub mod macos;
 #[cfg(desktop_locators)]
 pub mod media_viewer;
 #[cfg(desktop_locators)]
 pub mod message;
+#[cfg(desktop_locators)]
+pub mod message_alert;
 #[cfg(desktop_locators)]
 pub mod message_fade;
 #[cfg(desktop_locators)]
@@ -95,6 +101,8 @@ pub mod profile_roles;
 pub mod profiles;
 #[cfg(desktop_locators)]
 pub mod rail;
+#[cfg(desktop_locators)]
+pub mod reaction_pill;
 #[cfg(desktop_locators)]
 pub mod reactions;
 #[cfg(desktop_locators)]
@@ -125,6 +133,8 @@ pub mod svg;
 pub mod stream;
 #[cfg(desktop_locators)]
 pub mod stream_source;
+#[cfg(desktop_locators)]
+pub mod typing_dots;
 #[cfg(desktop_locators)]
 pub mod uploads;
 #[cfg(desktop_locators)]
@@ -1044,6 +1054,16 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "embed script",
+      families: DESKTOP,
+      run:      |ix| {
+         on_profiles_target(ix, || {
+            embed_script::embed_script(ix).map(|found| format!("{found:x?}"))
+         })
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "unloaded user check",
       families: DESKTOP,
       run:      |ix| user_link::open_unloaded_users(ix).map(|patch| format!("{patch:x?}")),
@@ -1489,6 +1509,16 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "reaction pill",
+      families: DESKTOP,
+      run:      |ix| {
+         on_profiles_target(ix, || {
+            reaction_pill::reaction_pill(ix).map(|found| format!("{found:x?}"))
+         })
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "character count",
       families: DESKTOP,
       run:      |ix| {
@@ -1508,6 +1538,18 @@ pub const LOCATORS: &[Locator] = &[
             Ok("arm64 not supported yet".to_owned())
          } else {
             message_fade::message_fade(ix).map(|found| format!("{found:x?}"))
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "typing dots",
+      families: DESKTOP,
+      run:      |ix| {
+         if matches!(ix.isa, crate::index::Isa::X86_64 { win64: true }) {
+            typing_dots::pulse(ix).map(|site| format!("pulse {site:#x}"))
+         } else {
+            Ok("Windows x86-64 only".to_owned())
          }
       },
    },
@@ -2066,12 +2108,44 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "message alert",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.image.format != phoenix_hook::image::Format::Pe
+            || ix.isa == crate::index::Isa::Aarch64
+         {
+            return Ok("Windows x86-64 only".to_owned());
+         }
+         message_alert::message_alert(ix).and_then(|func| hookable(ix, func))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "sound volume",
       families: DESKTOP,
       run:      |ix| {
          sounds::play(ix)
             .and_then(|play| hookable(ix, play))
             .map(|play| format!("play {play}"))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "voice message samples",
+      families: DESKTOP,
+      run:      |ix| on_profiles_target(ix, || hookable(ix, sounds::voice_read(ix)?)),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "jump gate",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.image.format != phoenix_hook::image::Format::Pe
+            || ix.isa == crate::index::Isa::Aarch64
+         {
+            return Ok("Windows x86-64 only".to_owned());
+         }
+         jump_gate::prompts(ix).map(|patches| format!("{patches:x?}"))
       },
    },
    #[cfg(desktop_locators)]

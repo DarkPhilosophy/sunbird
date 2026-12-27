@@ -4,7 +4,9 @@ members  = [
   "always-expand-roles",
   "always-super",
   "anonymise-file-names",
+  "audio-spectrum",
   "better-folders",
+  "better-youtube-embeds",
   "bigger-stream-preview",
   "block-keywords",
   "blur-nsfw",
@@ -34,6 +36,7 @@ members  = [
   "fix-embeds",
   "font-changer",
   "game-activity-toggle",
+  "gif-links",
   "gif-names",
   "gif-paste",
   "gif-shuffle",
@@ -59,9 +62,11 @@ members  = [
   "no-haptics",
   "no-pending-count",
   "no-telemetry",
+  "no-unblock-to-jump",
   "no-profile-themes",
   "no-reply-mention",
   "notification-volume",
+  "one-ping-per-dm",
   "pin-dms",
   "preview-message",
   "questify",
@@ -93,6 +98,7 @@ members  = [
   "view-raw",
   "voice-indicator",
   "voice-message-button",
+  "who-reacted",
 ]
 resolver = "3"
 
