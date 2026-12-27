@@ -23,6 +23,9 @@ interface messages {
    /// None while no message box of the account in front is on screen, and where this build can't
    /// read one.
    composer-text: func() -> option<string>;
+   /// `composer-text` of the message box at `place`, as a thread's can be on screen beside its
+   /// channel's. None without a channel.
+   composer-text-at: func(place: place) -> option<string>;
    /// True inside a send or request hook run by sent-as. Keep one-shot state for a real send.
    is-preview: func() -> bool;
    /// What sending `text` from the message box at `place` would post: the text past every

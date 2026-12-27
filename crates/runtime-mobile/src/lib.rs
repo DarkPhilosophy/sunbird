@@ -300,7 +300,11 @@ impl Platform for Mobile {
       history::message(id)
    }
 
-   fn composer_text(&self) -> Option<String> {
+   fn composer_text(&self, channel: Option<u64>) -> Option<String> {
+      // The open channel's message box is the only one on screen.
+      if channel.is_some_and(|channel| patches::here().channel != Some(channel.to_string())) {
+         return None;
+      }
       patches::commands::composer_text()
    }
 

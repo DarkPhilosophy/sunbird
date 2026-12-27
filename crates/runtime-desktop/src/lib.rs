@@ -1617,8 +1617,8 @@ impl Platform for Desktop {
    }
 
    #[cfg(any(x86_desktop, arm64_desktop))]
-   fn composer_text(&self) -> Option<String> {
-      composer::input::text(self)
+   fn composer_text(&self, channel: Option<u64>) -> Option<String> {
+      composer::input::text(self, channel)
    }
 
    #[cfg(any(x86_desktop, target_os = "macos"))]
