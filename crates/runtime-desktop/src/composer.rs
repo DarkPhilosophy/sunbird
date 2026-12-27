@@ -28,6 +28,7 @@ use phoenix_sigs::locate::{
 
 #[cfg(any(x86_desktop, arm64_desktop))]
 pub mod input;
+pub mod room;
 
 type RetainFn = unsafe extern "C" fn(*mut u8, usize);
 
@@ -274,11 +275,47 @@ pub mod buttons {
       imports,
    };
 
+   /// Only these UI actions may be dispatched from a composer press.
+   #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+   pub enum Picker {
+      Upload,
+      Emoji,
+      Gif,
+   }
+
+   impl Picker {
+      pub fn named(name: &str) -> Option<Self> {
+         match name {
+            "upload" => Some(Self::Upload),
+            "emoji" => Some(Self::Emoji),
+            "gif" => Some(Self::Gif),
+            _ => None,
+         }
+      }
+
+      pub const fn shortcut(self) -> (&'static [u8; 1], bool) {
+         match self {
+            Self::Upload => (b"u", true),
+            Self::Emoji => (b"e", false),
+            Self::Gif => (b"g", false),
+         }
+      }
+
+      pub(super) const fn route(self, button: u8) -> Option<(&'static str, Option<Self>)> {
+         match button {
+            crate::double_click::LEFT => Some(("left", Some(self))),
+            crate::double_click::RIGHT => Some(("right", None)),
+            _ => None,
+         }
+      }
+   }
+
    /// A plugin button as the render draws it: its icon, else its label, in
    /// its `tint` while it has one.
    pub struct Button {
-      pub id:    u64,
-      pub label: String,
+      pub picker:     Option<Picker>,
+      pub id:         u64,
+      pub label:      String,
       /// The plugin's ARGB tint.
       pub tint:       Option<u32>,
       /// An ARGB box behind the icon, like the account row's muted mic.
@@ -313,15 +350,21 @@ pub mod buttons {
    /// Adds or replaces the button with `button.id` in `place` and redraws.
    pub fn set(place: Place, button: Button) {
       let mut buttons = list(place).lock().unwrap_or_else(PoisonError::into_inner);
-      match buttons.iter_mut().find(|known| known.id == button.id) {
-         Some(known) => *known = button,
-         None => buttons.push(button),
-      }
+      let resized = if let Some(known) = buttons.iter_mut().find(|known| known.id == button.id) {
+         // Icon boxes have a fixed width. Only a text button draws its label.
+         let resized = known.icon.is_some() != button.icon.is_some()
+            || (button.icon.is_none() && known.label != button.label);
+         *known = button;
+         resized
+      } else {
+         buttons.push(button);
+         true
+      };
       drop(buttons);
-      match place {
-         Place::Composer => invalidate_composers(),
-         Place::Account => accessories::invalidate_discord_windows(),
+      if place == Place::Composer && resized {
+         super::room::refresh();
       }
+      accessories::invalidate_discord_windows();
    }
 
    /// Whether the chat bar's button row is hooked in this build.
@@ -347,10 +390,11 @@ pub mod buttons {
          buttons.retain(|button| !ids.contains(&button.id));
          buttons.len() != before
       });
-      if account_changed {
+      if composer_changed {
+         super::room::refresh();
+      }
+      if account_changed || composer_changed {
          accessories::invalidate_discord_windows();
-      } else if composer_changed {
-         invalidate_composers();
       }
    }
 
@@ -698,10 +742,10 @@ pub mod buttons {
       let orig = *ORIG_EMOJI
          .get()
          .expect("the detour only runs once ORIG_EMOJI is set");
-      let in_bar = IN_BAR.replace(true);
+      let previous_pane = PANE.replace(a0);
       // SAFETY: forwards every argument to the render.
       let out = unsafe { orig(a0, a1, a2, a3, a4) };
-      IN_BAR.set(in_bar);
+      PANE.set(previous_pane);
       out
    }
 
@@ -710,8 +754,27 @@ pub mod buttons {
    static ORIG_ID: OnceLock<DivIdFn> = OnceLock::new();
 
    thread_local! {
-      /// Whether this thread is inside the chat bar's render.
-      static IN_BAR: Cell<bool> = const { Cell::new(false) };
+      /// The pane whose chat bar is being drawn, or zero outside its render.
+      static PANE: Cell<usize> = const { Cell::new(0) };
+   }
+
+   /// A plugin button as it is drawn in one place.
+   #[derive(Clone, Copy)]
+   struct Spot {
+      button: u64,
+      /// The pane it is in, by address, 0 outside of a chat bar. Two are on
+      /// screen while a thread is open beside its channel.
+      pane:   usize,
+   }
+
+   impl Spot {
+      /// The channel a press on it is about, `None` where that isn't known.
+      fn channel(self) -> Option<u64> {
+         #[cfg(any(x86_desktop, arm64_desktop))]
+         return super::input::channel_in(self.pane);
+         #[cfg(not(any(x86_desktop, arm64_desktop)))]
+         None
+      }
    }
 
    /// The emoji button's wrapper, which the plugin buttons join.
@@ -776,13 +839,18 @@ pub mod buttons {
          // SAFETY: `out` holds the div `Div::id` just returned.
          style_div(unsafe { &mut *out }, |s| s.set(s.at.display, DISPLAY_NONE));
       }
-      let in_bar = IN_BAR.get();
+      let in_bar = PANE.get() != 0;
       let in_panel = crate::user_panel::inside();
       #[cfg(any(x86_desktop, arm64_desktop))]
       let in_box = in_bar || super::input::in_field();
       #[cfg(any(x86_desktop, arm64_desktop))]
-      if in_box && id == b"composer-field" {
-         super::input::FIELD_DRAWN.set(true);
+      if in_box && matches!(id, b"composer-field" | b"composer-area") {
+         let field = id == b"composer-field";
+         if field {
+            super::input::FIELD_DRAWN.set(true);
+         }
+         // SAFETY: the native div returned by Div::id is exclusively ours here.
+         unsafe { super::room::named(field, out) };
       }
       #[cfg(any(x86_desktop, target_os = "macos"))]
       if in_box && id == b"autocomplete-listbox" {
@@ -798,6 +866,14 @@ pub mod buttons {
          crate::user_panel::clear_under(id, out);
       }
       out
+   }
+
+   /// Whether plugins have buttons in the message box's row.
+   pub(super) fn any() -> bool {
+      !BUTTONS
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .is_empty()
    }
 
    /// Whether `Div::id` is hooked, which `phoenix.ui.addUserPanel` draws
@@ -832,7 +908,7 @@ pub mod buttons {
          s.length(s.at.padding[3], gpui_rems(LEAD_REMS));
       });
       for button in buttons.iter() {
-         if let Some(cell) = icon_button(button, 0.0) {
+         if let Some(cell) = icon_button(button, 0.0, PANE.get()) {
             ours = push_cell(ours, cell, button, "sunbird-composer");
          }
       }
@@ -860,7 +936,7 @@ pub mod buttons {
          }
       });
       for button in buttons.iter() {
-         if let Some(cell) = icon_button(button, ACCOUNT_PAD_REMS) {
+         if let Some(cell) = icon_button(button, ACCOUNT_PAD_REMS, 0) {
             ours = push_cell(ours, cell, button, "sunbird-account");
          }
       }
@@ -1001,7 +1077,7 @@ pub mod buttons {
    /// `button` drawn like the chat bar's own, with its label as a tooltip
    /// where Mana's `Clickable` was found.
    pub fn element(button: &Button) -> Option<RawAnyElement> {
-      let cell = icon_button(button, 0.0)?;
+      let cell = icon_button(button, 0.0, 0)?;
       match CLICKABLE.get() {
          Some(found) => {
             let id = format!("sunbird-gif-{}", button.id);
@@ -1022,8 +1098,8 @@ pub mod buttons {
 
    /// A button drawn like the chat bar's own: its icon in Discord's
    /// interactive icon color, or the plugin's tint while it has one, with
-   /// `pad_rems` around it.
-   fn icon_button(button: &Button, pad_rems: f32) -> Option<RawDiv> {
+   /// `pad_rems` around it, in the chat bar of `pane` if it is in one.
+   fn icon_button(button: &Button, pad_rems: f32, pane: usize) -> Option<RawDiv> {
       let color = button.tint.map_or_else(
          || crate::mana_theme::color_to_hsla(crate::mana_theme::sunbird_palette().icon, None),
          gpui::argb_to_hsla,
@@ -1055,15 +1131,22 @@ pub mod buttons {
          push_any(&mut label, &mut text);
          cell = push_div(cell, label);
       }
-      // The id is never 0, so the data pointer is never null.
-      modal::listen_mouse_down(&mut cell, button.id as *mut u8, &MOUSE_VTBL);
+      let spot = Box::into_raw(Box::new(Spot {
+         button: button.id,
+         pane,
+      }));
+      if !modal::listen_mouse_down(&mut cell, spot.cast(), &MOUSE_VTBL) {
+         // SAFETY: no listener took it.
+         drop(unsafe { Box::from_raw(spot) });
+      }
       Some(cell)
    }
 
-   /// A press on a plugin button. It is zero-sized, so the button's id rides in
-   /// its data pointer, which GPUI never reads or frees.
+   /// A press on a plugin button. Its data pointer is the [`Spot`] of
+   /// [`icon_button`], from our own heap, so the closure is zero-sized to GPUI,
+   /// which only drops it.
    static MOUSE_VTBL: RcFnVtbl = RcFnVtbl {
-      drop_in_place: noop_drop as *const c_void,
+      drop_in_place: drop_spot as *const c_void,
       size:          0,
       align:         1,
       call_once:     mouse_press as *const c_void,
@@ -1074,10 +1157,15 @@ pub mod buttons {
 
    const unsafe extern "C" fn noop_drop(_data: *mut u8) {}
 
+   unsafe extern "C" fn drop_spot(spot: *mut Spot) {
+      // SAFETY: GPUI drops the listener that owns it once.
+      drop(unsafe { Box::from_raw(spot) });
+   }
+
    /// Rust ABI like the `Fn::call` slot it fills, see `modal::scrim_press`.
    unsafe fn mouse_press(
-      data: *const u8,
-      _event: *mut u8,
+      spot: *const Spot,
+      event: *mut u8,
       phase: u8,
       hitbox: *const c_void,
       window: *const c_void,
@@ -1085,14 +1173,44 @@ pub mod buttons {
    ) {
       let _ = panic::catch_unwind(|| {
          if phase == modal::PHASE_BUBBLE && modal::hovered(hitbox, window) {
-            let id = data as u64;
+            // SAFETY: the listener's `Spot`, which lives as long as it does.
+            let spot = unsafe { *spot };
+            let id = spot.button;
             // GPUI draws the picker over the toast a press may raise, so it
             // closes through Discord's own Ctrl+G, as `gif_menu` does.
             #[cfg(any(x86_desktop, target_os = "macos"))]
             if crate::gif_picker::holds(id) {
                crate::gpui_shortcuts::press_after_input(&[b"g"]);
             }
-            let _ = worker().send(id);
+            let picker = BUTTONS
+               .lock()
+               .unwrap_or_else(PoisonError::into_inner)
+               .iter()
+               .find(|button| button.id == id)
+               .and_then(|button| button.picker);
+            let side = if let Some(picker) = picker {
+               if event.is_null() {
+                  return;
+               }
+               // SAFETY: GPUI passes the live MouseDownEvent here, as in
+               // double_click::right_press.
+               let byte = unsafe { event.add(crate::double_click::BUTTON).read() };
+               let Some((side, action)) = picker.route(byte) else {
+                  return;
+               };
+               if let Some(action) = action {
+                  let (key, shift) = action.shortcut();
+                  #[cfg(all(windows, x86_desktop))]
+                  crate::gpui_shortcuts::picker_after_input(key, shift);
+                  #[cfg(not(all(windows, x86_desktop)))]
+                  let _ = (key, shift);
+               }
+               Some(side)
+            } else {
+               None
+            };
+            // Resolve on the UI thread before another draw can reuse the pane.
+            let _ = worker().send((id, spot.channel(), side));
          }
       });
    }
@@ -1106,7 +1224,7 @@ pub mod buttons {
    ) -> RawAnyElement {
       let orig = *ORIG.get().expect("the detour only runs once ORIG is set");
       // The emoji button's wrapper is named while the bar renders.
-      let in_bar = IN_BAR.replace(true);
+      let previous_pane = PANE.replace(a0);
       #[cfg(any(x86_desktop, arm64_desktop))]
       let previous_field = super::input::FIELD_DRAWN.replace(false);
       #[cfg(any(x86_desktop, target_os = "macos"))]
@@ -1116,11 +1234,23 @@ pub mod buttons {
       unsafe {
          observe_app([a0, a1, a2, a3, a4]);
       }
+      // Where the box has a render of its own, `field_detour` places it.
+      #[cfg(any(x86_desktop, arm64_desktop))]
+      let draws_field = super::input::bar_draws_field();
+      #[cfg(any(x86_desktop, arm64_desktop))]
+      let drawing = draws_field.then(|| {
+         // SAFETY: the locator verified that this render draws the pane's editor.
+         super::room::DRAWING.replace(unsafe { super::input::make_room(a0, a4) })
+      });
       // SAFETY: forwards every argument to the render.
       let mut out = unsafe { orig(a0, a1, a2, a3, a4) };
-      IN_BAR.set(in_bar);
       #[cfg(any(x86_desktop, arm64_desktop))]
-      if super::input::FIELD_DRAWN.replace(previous_field) && super::input::bar_draws_field() {
+      if let Some(previous) = drawing {
+         super::room::DRAWING.set(previous);
+      }
+      PANE.set(previous_pane);
+      #[cfg(any(x86_desktop, arm64_desktop))]
+      if super::input::FIELD_DRAWN.replace(previous_field) && draws_field {
          // SAFETY: the render has released its child borrows. Its pane,
          // Window and Context stay live until this detour returns.
          unsafe { super::input::apply(a0, a1, a3, a4) };
@@ -1223,25 +1353,56 @@ pub mod buttons {
       // SAFETY: GPUI passes a pointer to the `u64` payload of the `Rc` that
       // `build_raw_button` allocated.
       let id = unsafe { *id };
-      let _ = worker().send(id);
+      // Without the Div::id hook there is no message box tracking.
+      let _ = worker().send((id, None, None));
    }
 
-   fn worker() -> &'static mpsc::Sender<u64> {
-      static WORKER: OnceLock<mpsc::Sender<u64>> = OnceLock::new();
+   type Press = (u64, Option<u64>, Option<&'static str>);
+
+   fn worker() -> &'static mpsc::Sender<Press> {
+      static WORKER: OnceLock<mpsc::Sender<Press>> = OnceLock::new();
       WORKER.get_or_init(|| {
-         let (tx, rx) = mpsc::channel::<u64>();
+         let (tx, rx) = mpsc::channel::<Press>();
          let _ = std::thread::Builder::new()
             .name("sunbird-composer".to_owned())
             .spawn(move || {
-               while let Ok(id) = rx.recv() {
+               while let Ok((id, channel, side)) = rx.recv() {
                   if id & OWNED != 0 {
-                     imports::pressed(id);
+                     imports::pressed(id, channel);
                   } else if let Some(engine) = phoenix_runtime::engine() {
-                     js::ui::press_composer_button(&engine, id);
+                     js::ui::press_composer_button(&engine, id, channel, side);
                   }
                }
             });
          tx
       })
+   }
+}
+
+#[cfg(test)]
+mod picker_tests {
+   use super::buttons::Picker;
+   use crate::double_click::{
+      LEFT,
+      RIGHT,
+   };
+
+   #[test]
+   fn composer_picker_only_dispatches_on_left_press() {
+      for picker in [Picker::Upload, Picker::Gif, Picker::Emoji] {
+         assert_eq!(picker.route(LEFT), Some(("left", Some(picker))));
+         assert_eq!(picker.route(RIGHT), Some(("right", None)));
+         assert_eq!(picker.route(4), None);
+         assert_eq!(picker.route(0), None);
+      }
+   }
+
+   #[test]
+   fn composer_picker_has_a_closed_shortcut_list() {
+      assert_eq!(Picker::named("upload").unwrap().shortcut(), (b"u", true));
+      assert_eq!(Picker::named("gif").unwrap().shortcut(), (b"g", false));
+      assert_eq!(Picker::named("emoji").unwrap().shortcut(), (b"e", false));
+      assert_eq!(Picker::named("enter"), None);
+      assert_eq!(Picker::named(""), None);
    }
 }

@@ -13,9 +13,42 @@ use std::{
 use phoenix_runtime::update::Channel;
 use phoenix_ui_desktop::Autostart;
 
+/// What shows as the app's icon, `icon=` in the config. The macOS and Linux
+/// launchers read it too, to draw the copy of Discord and the menu entries
+/// they write.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AppIcon {
+   /// What the install shows: Sunbird's mark in the Dock and in Linux menus,
+   /// and Discord's own elsewhere.
+   #[default]
+   Default,
+   /// Discord's own, where the default is Sunbird's mark.
+   Discord,
+   /// The image the user chose, drawn into the home's `icon-<crc>` file.
+   Custom,
+}
+
+impl AppIcon {
+   const fn name(self) -> &'static str {
+      match self {
+         Self::Default => "default",
+         Self::Discord => "discord",
+         Self::Custom => "custom",
+      }
+   }
+
+   fn parse(value: &str) -> Self {
+      match value.trim() {
+         "discord" => Self::Discord,
+         "custom" => Self::Custom,
+         _ => Self::Default,
+      }
+   }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-// The launcher.conf keys are flags by design, apart from the channel; the
-// launchers read them as plain booleans.
+// The launcher.conf keys are flags by design, apart from the channel and the
+// icon; the launchers read them as plain booleans.
 #[expect(clippy::struct_excessive_bools, reason = "the config's keys are flags")]
 pub struct LauncherConfig {
    /// The first-launch modal was answered or dismissed.
@@ -36,9 +69,12 @@ pub struct LauncherConfig {
    pub developer_mode:     bool,
    /// Sunbird's tray icon (menu bar icon on macOS) shows.
    pub tray_icon:          bool,
+   /// Let long drafts use the space below plugin buttons.
+   pub wide_composer:      bool,
    /// Where the launcher fetches the loader from on its next start, which
    /// the runtime's update checks follow from then on.
    pub channel:            Channel,
+   pub icon:               AppIcon,
 }
 
 impl Default for LauncherConfig {
@@ -52,7 +88,9 @@ impl Default for LauncherConfig {
          patch_build_expiry: true,
          developer_mode:     false,
          tray_icon:          true,
+         wide_composer:      false,
          channel:            Channel::Stable,
+         icon:               AppIcon::Default,
       }
    }
 }
@@ -70,6 +108,10 @@ impl LauncherConfig {
             config.channel = Channel::parse(value).unwrap_or_default();
             continue;
          }
+         if key.trim() == "icon" {
+            config.icon = AppIcon::parse(value);
+            continue;
+         }
          let value = match value.trim() {
             "true" => true,
             "false" => false,
@@ -84,6 +126,7 @@ impl LauncherConfig {
             "patch_build_expiry" => config.patch_build_expiry = value,
             "developer_mode" => config.developer_mode = value,
             "tray_icon" => config.tray_icon = value,
+            "wide_composer" => config.wide_composer = value,
             _ => {},
          }
       }
@@ -93,7 +136,7 @@ impl LauncherConfig {
    #[must_use]
    pub fn render(self) -> String {
       let mut text = format!(
-         "onboarded={}\nauto_start={}\nstart_minimized={}\nauto_update={}\nupdate_themes={}\npatch_build_expiry={}\ndeveloper_mode={}\ntray_icon={}\n",
+         "onboarded={}\nauto_start={}\nstart_minimized={}\nauto_update={}\nupdate_themes={}\npatch_build_expiry={}\ndeveloper_mode={}\ntray_icon={}\nwide_composer={}\n",
          self.onboarded,
          self.auto_start,
          self.start_minimized,
@@ -101,10 +144,13 @@ impl LauncherConfig {
          self.update_themes,
          self.patch_build_expiry,
          self.developer_mode,
-         self.tray_icon
+         self.tray_icon,
+         self.wide_composer
       );
       text.push_str("channel=");
       text.push_str(self.channel.name());
+      text.push_str("\nicon=");
+      text.push_str(self.icon.name());
       text.push('\n');
       text
    }
@@ -201,6 +247,17 @@ fn write(config: LauncherConfig) -> Result<(), String> {
       .map_err(|err| format!("{}: {err}", path.display()))
 }
 
+/// Saves `icon` as the one the launchers draw from their next start, keeping
+/// the old one when it can't be saved. Only the file is written: the login
+/// entry has nothing to do with it.
+pub fn save_icon(icon: AppIcon) -> Result<(), String> {
+   let _writing = SAVE.lock().unwrap_or_else(PoisonError::into_inner);
+   let before = load().icon;
+   update(|config| config.icon = icon);
+   write(load())
+      .inspect_err(|_| update(|config| config.icon = before))
+}
+
 /// A login entry failure after the file changed would make the updater
 /// discard the staged Discord build even though its channel was saved.
 pub fn save_channel(channel: Channel) -> Result<(), String> {
@@ -250,6 +307,7 @@ fn report(saved: Result<(), String>) {
 #[cfg(test)]
 mod tests {
    use super::{
+      AppIcon,
       Channel,
       LauncherConfig,
       Mutex,
@@ -296,7 +354,9 @@ mod tests {
             && defaults.patch_build_expiry
             && !defaults.developer_mode
             && defaults.tray_icon
+            && !defaults.wide_composer
             && defaults.channel == Channel::Stable
+            && defaults.icon == AppIcon::Default
       );
    }
 
@@ -311,7 +371,9 @@ mod tests {
          patch_build_expiry: false,
          developer_mode:     true,
          tray_icon:          false,
+         wide_composer:      true,
          channel:            Channel::Prerelease,
+         icon:               AppIcon::Custom,
       };
       assert_eq!(LauncherConfig::parse(&config.render()), config);
       let parsed = LauncherConfig::parse(
@@ -329,5 +391,10 @@ mod tests {
          LauncherConfig::parse("channel=nightly\n").channel,
          Channel::Stable
       );
+      assert_eq!(
+         LauncherConfig::parse("icon = discord\r\n").icon,
+         AppIcon::Discord
+      );
+      assert_eq!(LauncherConfig::parse("icon=round\n").icon, AppIcon::Default);
    }
 }
