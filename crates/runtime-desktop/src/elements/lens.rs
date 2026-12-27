@@ -264,9 +264,19 @@ pub fn set(lens: Option<(u64, ImageLens)>) -> Result<(), UiRefusal> {
          return Err(UiRefusal::NotFoundInThisBuild);
       }
    }
-   *LENS.lock().unwrap_or_else(PoisonError::into_inner) = lens;
+   let before = std::mem::replace(
+      &mut *LENS.lock().unwrap_or_else(PoisonError::into_inner),
+      lens,
+   );
    WANTED.store(lens.is_some(), Ordering::Release);
    crate::mana_theme::request_apply();
+   if before.is_some() {
+      // A press lives on the UI thread. Where this can't get there, the next
+      // input ends it.
+      crate::redraw::with_app(Box::new(|_| {
+         end_withdrawn();
+      }));
+   }
    Ok(())
 }
 
@@ -400,6 +410,22 @@ fn hold(new: Option<Hold>) -> Option<Hold> {
    HOLD.replace(new)
 }
 
+/// Ends a press whose plugin took its lens back while the button was down.
+/// Whether there was one.
+fn end_withdrawn() -> bool {
+   let held = HOLD.try_with(|hold| Some(hold.try_borrow().ok()?.as_ref()?.id));
+   let Ok(Some(held)) = held else {
+      return false;
+   };
+   let shown = *LENS.lock().unwrap_or_else(PoisonError::into_inner);
+   if shown.is_some_and(|(id, _)| id == held) {
+      return false;
+   }
+   hold(None);
+   redraw::invalidate_or_fallback(&[Target::Lens]);
+   true
+}
+
 /// `(self, &MouseDownEvent, phase, &Hitbox, &mut Window, &mut App)`.
 unsafe fn press(
    _data: *const u8,
@@ -440,18 +466,8 @@ pub unsafe fn input(event: *mut u8) -> Input {
    let Some(found) = LOCATED.get() else {
       return Input::Pass;
    };
-   let held = HOLD.try_with(|hold| Some(hold.try_borrow().ok()?.as_ref()?.id));
-   let Ok(Some(held)) = held else {
-      return Input::Pass;
-   };
-   if event.is_null() {
-      return Input::Pass;
-   }
-   let shown = *LENS.lock().unwrap_or_else(PoisonError::into_inner);
-   if shown.map(|(id, _)| id) != Some(held) {
-      // Its plugin took it back while the button was down.
-      hold(None);
-      redraw::invalidate_or_fallback(&[Target::Lens]);
+   let held = HOLD.try_with(|hold| hold.try_borrow().is_ok_and(|hold| hold.is_some()));
+   if held != Ok(true) || event.is_null() || end_withdrawn() {
       return Input::Pass;
    }
    let at = &found.input;
