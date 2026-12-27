@@ -58,7 +58,6 @@ pub enum Hold {
    /// The server list across the window.
    HorizontalServers(RowLook),
    ExpandRoles,
-   BlackCallTiles,
    StayAfterForward,
    NoDeleteConfirm,
    OpenUnloadedUsers,
@@ -115,7 +114,6 @@ impl Hold {
          Self::FolderColumn => "server folder column",
          Self::HorizontalServers(_) => "horizontal server list",
          Self::ExpandRoles => "profile roles",
-         Self::BlackCallTiles => "call tile backgrounds",
          Self::StayAfterForward => "forwarding",
          Self::NoDeleteConfirm => "delete confirmation",
          Self::OpenUnloadedUsers => "user links",
@@ -226,7 +224,6 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::FolderColumn => crate::folder_column::ready(),
       Hold::HorizontalServers(_) => crate::rail_row::ready(),
       Hold::ExpandRoles => roles::acquire(),
-      Hold::BlackCallTiles => crate::call_tile::ready(),
       Hold::StayAfterForward => forward::acquire(),
       Hold::NoDeleteConfirm => crate::delete_confirm::ready(),
       Hold::OpenUnloadedUsers => user_link::acquire(),
@@ -373,7 +370,6 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::StillTypingDots
          | Hold::RoleColors(_)
          | Hold::NoDeleteConfirm
-         | Hold::BlackCallTiles
          | Hold::NativeTitlebar
          | Hold::CtrlEnterSend
          | Hold::GifPaste
@@ -446,7 +442,6 @@ fn apply(held: &[Held]) {
    crate::favorite_media::enable(held.iter().any(|entry| entry.hold == Hold::FavoriteMedia));
    #[cfg(target_os = "linux")]
    crate::titlebar::enable(held.iter().any(|entry| entry.hold == Hold::NativeTitlebar));
-   crate::call_tile::blacken(held.iter().any(|entry| entry.hold == Hold::BlackCallTiles));
    crate::delete_confirm::skip(held.iter().any(|entry| entry.hold == Hold::NoDeleteConfirm));
    #[cfg(x86_desktop)]
    crate::message_fade::enable(held.iter().any(|entry| entry.hold == Hold::NoMessageFade));

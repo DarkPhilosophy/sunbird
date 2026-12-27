@@ -97,7 +97,6 @@ impl TryFrom<Tweak> for MobileTweak {
          | Tweak::SaveAvatars
          | Tweak::CollapseChannels
          | Tweak::ExpandProfileRoles
-         | Tweak::BlackCallTiles
          | Tweak::StayAfterForward
          | Tweak::NoF1
          | Tweak::SuperReactions

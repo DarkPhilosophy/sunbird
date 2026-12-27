@@ -202,9 +202,6 @@ pub enum Tweak {
    HorizontalServers(RowLook),
    /// Keeps the profile popout's role list drawn whole.
    ExpandProfileRoles,
-   /// The tiles of the people in a call have a black background, in place of
-   /// one in the colours of their avatar.
-   BlackCallTiles,
    StayAfterForward,
    /// Discord's own Delete on a message deletes it without asking.
    NoDeleteConfirm,
@@ -371,7 +368,6 @@ impl FromStr for Tweak {
          "collapse-channels" => Self::CollapseChannels,
          "folder-column" => Self::FolderColumn,
          "expand-profile-roles" => Self::ExpandProfileRoles,
-         "black-call-tiles" => Self::BlackCallTiles,
          "stay-after-forward" => Self::StayAfterForward,
          "no-delete-confirm" => Self::NoDeleteConfirm,
          "no-f1" => Self::NoF1,

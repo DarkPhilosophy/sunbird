@@ -157,8 +157,6 @@ names! {
       HorizontalServers = "horizontal-servers",
       /// Profile popouts draw every role in their list, not just the ones that fit.
       ExpandProfileRoles = "expand-profile-roles",
-      /// The people in a call have a black background, in place of their avatar's colours.
-      BlackCallTiles = "black-call-tiles",
       /// Forwarding to one destination keeps the current channel open.
       StayAfterForward = "stay-after-forward",
       /// Discord's own Delete on a message deletes it without asking, as it does on Desktop

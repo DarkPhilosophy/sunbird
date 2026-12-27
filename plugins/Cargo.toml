@@ -8,7 +8,6 @@ members  = [
   "better-folders",
   "better-youtube-embeds",
   "bigger-stream-preview",
-  "black-call-tiles",
   "block-keywords",
   "blur-nsfw",
   "call-timer",
