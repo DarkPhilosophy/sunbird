@@ -78,9 +78,8 @@ fn hook() {
    for site in sites {
       // SAFETY: `encode` takes the encoder's arguments, and waits for `ENCODE`
       // if a recording gets there first.
-      let original = unsafe {
-         crate::typed(engine.hook_running_call(site, detour), "voice recorder")
-      };
+      let original =
+         unsafe { crate::typed(engine.hook_running_call(site, detour), "voice recorder") };
       if let Some(original) = original {
          let _ = ENCODE.set(original);
       }

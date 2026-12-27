@@ -919,10 +919,7 @@ pub unsafe fn swap_words(writes: &[(usize, usize)]) -> Result<Vec<usize>, crate:
 /// # Safety
 ///
 /// As for [`swap_words`].
-unsafe fn swap_paced(
-   writes: &[(usize, usize)],
-   between: fn(),
-) -> Result<Vec<usize>, crate::Error> {
+unsafe fn swap_paced(writes: &[(usize, usize)], between: fn()) -> Result<Vec<usize>, crate::Error> {
    // SAFETY: sysconf has no preconditions.
    let page_size = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(4096);
    let mut pages = writes
@@ -1328,40 +1325,56 @@ impl Suspended {
       /// How many milliseconds a thread that can't be suspended has to end.
       const ENDS: u32 = 100;
 
-      let failed = |source| Err(crate::Error::Protect { addr: 0, source });
-      let mut suspended = Self(Vec::with_capacity(MOST));
       // SAFETY: neither has preconditions.
       let (process, this) = unsafe { (win32::GetCurrentProcess(), win32::GetCurrentThreadId()) };
-      // A thread started meanwhile comes last, and once all are suspended none
-      // is left to start one.
-      while suspended.0.len() < MOST {
+      let failed = |source| Err(crate::Error::Protect { addr: 0, source });
+      // SAFETY: an open thread. One on its way out can't be suspended.
+      let ends = |thread| unsafe { win32::WaitForSingleObject(thread, ENDS) } == 0;
+      let mut suspended = Self(Vec::with_capacity(MOST));
+      let mut stopped = 0;
+      loop {
          let last = suspended.0.last().copied().unwrap_or_default();
          let mut thread = std::ptr::null_mut();
          // SAFETY: `last` is null or the thread it returned before.
          let status =
             unsafe { win32::NtGetNextThread(process, last, ACCESS, 0, 0, &raw mut thread) };
          if status == NO_MORE_ENTRIES {
-            return Ok(suspended);
+            // None of those that have stopped started another meanwhile.
+            if stopped == suspended.0.len() {
+               return Ok(suspended);
+            }
+            // `SuspendThread` returns before the thread stops. All stop at once
+            // while this waits for one after the other.
+            for &thread in &suspended.0[stopped..] {
+               let mut context = win32::Context::control();
+               // SAFETY: an open thread with that right, this one included.
+               let read = unsafe { win32::GetThreadContext(thread, &raw mut context) } != 0;
+               let source = std::io::Error::last_os_error();
+               if !read && !ends(thread) {
+                  return failed(source);
+               }
+            }
+            stopped = suspended.0.len();
+            continue;
          }
          if status < 0 {
             return failed(std::io::Error::from_raw_os_error(status | FROM_NT));
          }
+         if suspended.0.len() == MOST {
+            // SAFETY: just opened, and not kept.
+            unsafe { win32::CloseHandle(thread) };
+            return failed(std::io::ErrorKind::OutOfMemory.into());
+         }
          suspended.0.push(thread);
-         let mut context = win32::Context::control();
-         // SAFETY: an open thread with these rights. `SuspendThread` returns
-         // before the thread stops, and `GetThreadContext` waits until it has.
-         let stopped = unsafe {
-            win32::GetThreadId(thread) == this
-               || win32::SuspendThread(thread) != u32::MAX
-                  && win32::GetThreadContext(thread, &raw mut context) != 0
+         // SAFETY: an open thread with these rights.
+         let asked = unsafe {
+            win32::GetThreadId(thread) == this || win32::SuspendThread(thread) != u32::MAX
          };
          let source = std::io::Error::last_os_error();
-         // SAFETY: as above. A thread on its way out can't be suspended.
-         if !stopped && unsafe { win32::WaitForSingleObject(thread, ENDS) } != 0 {
+         if !asked && !ends(thread) {
             return failed(source);
          }
       }
-      failed(std::io::ErrorKind::OutOfMemory.into())
    }
 }
 
@@ -1652,7 +1665,11 @@ impl Image<'static> {
          .map(|segment| segment.addr + segment.bytes.len())
          .max()?;
       let mut next = NEXT.lock().unwrap_or_else(PoisonError::into_inner);
-      let at = next.get(&end).copied().unwrap_or(end).next_multiple_of(WORD);
+      let at = next
+         .get(&end)
+         .copied()
+         .unwrap_or(end)
+         .next_multiple_of(WORD);
       let words = (at..)
          .step_by(WORD)
          .zip(code.chunks(WORD))
@@ -1664,9 +1681,8 @@ impl Image<'static> {
          .collect::<Vec<_>>();
       let after = at + words.len() * WORD;
       // On macOS a library's constants can follow its code in the same page.
-      let taken = |segment: &Segment<'_>| {
-         segment.addr < after && at < segment.addr + segment.bytes.len()
-      };
+      let taken =
+         |segment: &Segment<'_>| segment.addr < after && at < segment.addr + segment.bytes.len();
       if after > end.next_multiple_of(PAGE) || self.segments.iter().any(taken) {
          return None;
       }
@@ -2846,7 +2862,10 @@ mod tests {
          // stays mapped. A relaxed load only needs to read it.
          let word = unsafe { AtomicUsize::from_ptr((at / 8 * 8) as *mut usize) };
          let waits = || word.load(Ordering::Relaxed).to_le_bytes()[at % 8] == 0xEB;
-         let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+         let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+         };
          // SAFETY: a plain query, then a limit no higher than it.
          unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) };
          let set = |rlim_cur| unsafe {
@@ -2881,7 +2900,11 @@ mod tests {
       let mut steps = [
          step(0x20, 0, 0),      // load the call's number
          step(0x15, 1, number), // skip one unless it is this
-         step(0x06, 0, libc::SECCOMP_RET_ERRNO | libc::ENOSYS.cast_unsigned()),
+         step(
+            0x06,
+            0,
+            libc::SECCOMP_RET_ERRNO | libc::ENOSYS.cast_unsigned(),
+         ),
          step(0x06, 0, libc::SECCOMP_RET_ALLOW),
       ];
       let filter = libc::sock_fprog {
@@ -2892,7 +2915,11 @@ mod tests {
       unsafe {
          assert_eq!(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
          assert_eq!(
-            libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &raw const filter),
+            libc::prctl(
+               libc::PR_SET_SECCOMP,
+               libc::SECCOMP_MODE_FILTER,
+               &raw const filter
+            ),
             0
          );
       }
@@ -2909,7 +2936,8 @@ mod tests {
       const LEN: usize = 0x1_1000;
       /// Two bytes before a cache line ends.
       const CALL: usize = 62;
-      /// Their distances differ on both sides of that. A mix leads to an `int3`.
+      /// Their distances differ on both sides of that. A mix leads to an
+      /// `int3`.
       const TARGETS: [usize; 2] = [0x60, 0x1_0170];
       #[cfg(target_os = "linux")]
       const CHILD: &str = "PHOENIX_HOOK_TEST_CHILD";
@@ -2919,7 +2947,11 @@ mod tests {
       if std::env::var_os(CHILD).is_none() {
          let name = "image::tests::a_call_is_replaced_while_threads_run_it";
          let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-         let out = child.args([name, "--exact"]).env(CHILD, "1").output().unwrap();
+         let out = child
+            .args([name, "--exact"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
          let text = String::from_utf8_lossy(&out.stdout);
          assert!(out.status.success() && text.contains("1 passed"), "{out:?}");
          return;
@@ -2955,7 +2987,8 @@ mod tests {
          }]);
          (image, page as usize)
       };
-      // SAFETY: the function around `CALL`, which returns what it calls returns.
+      // SAFETY: the function around `CALL`, which returns what it calls
+      // returns.
       let call = unsafe { std::mem::transmute::<usize, extern "C" fn() -> u32>(page + CALL - 4) };
       // SAFETY: a call to the other target, which also takes nothing.
       let replace =
@@ -2977,18 +3010,25 @@ mod tests {
          // Goes on until each thread ran the call, twice since one run may
          // have begun before.
          let (start, before) = (Instant::now(), ran());
-         let progress = || ran().iter().zip(before).all(|(now, before)| *now >= before + 2);
+         let progress = || {
+            ran()
+               .iter()
+               .zip(before)
+               .all(|(now, before)| *now >= before + 2)
+         };
          let (mut turns, mut replaced) = (0, true);
-         while replaced && (turns < 200 || !progress()) && start.elapsed() < LIMIT {
+         while replaced && (turns < 200 || !progress() && start.elapsed() < LIMIT) {
             turns += 2;
-            replaced = [turns - 1, turns].into_iter().all(|turn| replace(turn).is_ok());
+            replaced = [turns - 1, turns]
+               .into_iter()
+               .all(|turn| replace(turn).is_ok());
          }
          let (progress, answer) = (progress(), call());
 
          #[cfg(target_os = "linux")]
          let (stuck, refused) = out_of_files(scope, page + CALL, &replace);
          done.store(true, Ordering::Relaxed);
-         assert!(replaced && turns >= 200 && answer == 1, "{turns} turns");
+         assert!(replaced && answer == 1, "{turns} turns, then {answer}");
          assert!(progress, "a thread never ran the call");
          #[cfg(target_os = "linux")]
          {
