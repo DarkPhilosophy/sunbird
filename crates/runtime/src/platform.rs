@@ -1873,6 +1873,15 @@ pub trait Platform: Sync {
       Err(LookError::NotOnThisPlatform)
    }
 
+   /// Asks for an emoji ZIP and keeps it for the plugin. Blocks.
+   fn import_emoji(&self, _plugin: &str) -> Result<Option<u32>, LookError> {
+      Err(LookError::NotOnThisPlatform)
+   }
+
+   fn set_emoji(&self, _id: u64, _plugin: &str) -> Result<Option<u32>, LookError> {
+      Err(LookError::NotOnThisPlatform)
+   }
+
    /// Asks for a font file and keeps it as plugin `plugin`'s. Blocks.
    fn import_font(&self, _plugin: &str) -> Result<bool, LookError> {
       Err(LookError::NotOnThisPlatform)
