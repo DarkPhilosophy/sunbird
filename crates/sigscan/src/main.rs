@@ -972,6 +972,9 @@ fn check_build(
             "no locator {selected:?} in the media engine"
          )));
       }
+      if out.is_some() {
+         return Err(misstep::Report::msg("the media engine has no events"));
+      }
       let ix = Index::new(image, isa_of(image, machine));
       let calls = locate::sounds::voice_encodes(&ix).map_err(misstep::Report::msg)?;
       println!("ok    {:<20} {calls:x?}", "voice recording");

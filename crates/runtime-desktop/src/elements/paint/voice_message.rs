@@ -171,7 +171,7 @@ unsafe extern "C" fn read(
          }
          slice::from_raw_parts(samples, 2 * frames)
       };
-      if lock(&PLAYED).keep(block, 4) && redraw::has_target(Target::VoiceMessage) {
+      if keep(&PLAYED, block, 4) && redraw::has_target(Target::VoiceMessage) {
          redraw::invalidate_or_fallback(&[Target::VoiceMessage]);
       }
    }
@@ -180,7 +180,14 @@ unsafe extern "C" fn read(
 
 /// Keeps a block of what is recorded, 48 kHz mono, to draw.
 pub fn record(block: &[f32]) {
-   lock(&RECORDED).keep(block, 2);
+   keep(&RECORDED, block, 2);
+}
+
+/// [`Sound::keep`] unless nothing is drawn any more, which is only sure under
+/// the lock: [`show`] empties both sounds after it turned both looks off.
+fn keep(sound: &Mutex<Sound>, block: &[f32], few: u8) -> bool {
+   let mut sound = lock(sound);
+   wanted() && sound.keep(block, few)
 }
 
 fn lock(sound: &Mutex<Sound>) -> MutexGuard<'_, Sound> {
@@ -562,6 +569,13 @@ mod tests {
          sound.keep(&[0.5; 960], 2);
       }
       assert!(sound.held());
+   }
+
+   #[test]
+   fn a_late_block_is_not_kept_once_nothing_is_drawn() {
+      assert!(!wanted());
+      record(&[0.5; 960]);
+      assert_eq!(lock(&RECORDED).samples, [0.0; 0]);
    }
 
    #[test]

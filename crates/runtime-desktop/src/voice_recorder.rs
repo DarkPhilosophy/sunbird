@@ -5,8 +5,11 @@
 use std::{
    slice,
    sync::{
-      Once,
       OnceLock,
+      atomic::{
+         AtomicBool,
+         Ordering,
+      },
    },
    thread,
    time::Duration,
@@ -35,11 +38,16 @@ static ENCODE: OnceLock<EncodeFn> = OnceLock::new();
 
 /// Has a thread hook the media engine once it is there.
 pub fn tap() {
-   static TAPPED: Once = Once::new();
-   TAPPED.call_once(|| {
-      let thread = thread::Builder::new().name("sunbird-recorder".to_owned());
-      let _ = thread.spawn(hook);
-   });
+   static TAPPED: AtomicBool = AtomicBool::new(false);
+   if TAPPED.swap(true, Ordering::Relaxed) {
+      return;
+   }
+   let thread = thread::Builder::new().name("sunbird-recorder".to_owned());
+   if let Err(err) = thread.spawn(hook) {
+      log::warn!("voice recorder: {err}");
+      // The next change of what is drawn tries again.
+      TAPPED.store(false, Ordering::Relaxed);
+   }
 }
 
 /// Puts [`encode`] in the calls that encode a recording.
