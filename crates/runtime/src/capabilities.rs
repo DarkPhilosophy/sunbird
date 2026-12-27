@@ -76,6 +76,8 @@ pub enum MobileTweak {
    OpenUnloadedUsers,
    NoDeleteConfirm,
    FavoriteMedia,
+   VoiceMessageSpectrum,
+   VoiceMessageWave,
 }
 
 impl TryFrom<Tweak> for MobileTweak {
@@ -88,6 +90,8 @@ impl TryFrom<Tweak> for MobileTweak {
          Tweak::OpenUnloadedUsers => Ok(Self::OpenUnloadedUsers),
          Tweak::NoDeleteConfirm => Ok(Self::NoDeleteConfirm),
          Tweak::FavoriteMedia => Ok(Self::FavoriteMedia),
+         Tweak::VoiceMessageSpectrum => Ok(Self::VoiceMessageSpectrum),
+         Tweak::VoiceMessageWave => Ok(Self::VoiceMessageWave),
          Tweak::HideFriendRequestCount
          | Tweak::HideMessageRequestCount
          | Tweak::KeepDmCalls
@@ -118,8 +122,6 @@ impl TryFrom<Tweak> for MobileTweak {
          | Tweak::HorizontalServers(_)
          | Tweak::PlainFolderIcons
          | Tweak::Folders(_)
-         | Tweak::VoiceMessageSpectrum
-         | Tweak::VoiceMessageWave
          | Tweak::YoutubeEmbedAds
          | Tweak::YoutubeEmbedUnblock => Err(UiRefusal::NotOnThisPlatform),
       }

@@ -325,6 +325,15 @@ impl Platform for Mobile {
          MobileTweak::FavoriteMedia => favorite_media::take().map(Holding::Tweak),
          #[cfg(not(target_arch = "aarch64"))]
          MobileTweak::FavoriteMedia => Err(UiRefusal::NotOnThisPlatform),
+         MobileTweak::VoiceMessageSpectrum | MobileTweak::VoiceMessageWave
+            if !cfg!(all(target_os = "android", target_arch = "aarch64")) =>
+         {
+            Err(UiRefusal::NotOnThisPlatform)
+         },
+         MobileTweak::VoiceMessageSpectrum => {
+            Ok(Holding::Tweak(patches::voice_message::SPECTRUM.take()))
+         },
+         MobileTweak::VoiceMessageWave => Ok(Holding::Tweak(patches::voice_message::WAVE.take())),
       }
    }
 
@@ -338,7 +347,9 @@ impl Platform for Mobile {
          Holding::Tweak(id) if favorite_media::release(id) => {},
          Holding::Tweak(id)
             if patches::mentions::HOLDS.release(id)
-               || patches::delete_confirm::HOLDS.release(id) => {},
+               || patches::delete_confirm::HOLDS.release(id)
+               || patches::voice_message::SPECTRUM.release(id)
+               || patches::voice_message::WAVE.release(id) => {},
          Holding::Tweak(id) => bridge::enable_haptics(id),
          Holding::StreamCodecs(id) => phoenix_runtime::codecs::release(id),
          Holding::Hidden(id) => patches::hidden::unhide(id),

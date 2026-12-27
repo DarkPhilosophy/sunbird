@@ -74,6 +74,7 @@ pub mod timestamps;
 pub mod traffic;
 pub mod update;
 pub mod wasm;
+pub mod waveform;
 
 pub use platform::{
    Align,

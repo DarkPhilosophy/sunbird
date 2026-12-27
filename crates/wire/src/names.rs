@@ -69,16 +69,20 @@ pub enum Event {
    Timer,
    Ws,
    Appearance,
+   App,
+   Voice,
 }
 
 impl Event {
-   pub const ALL: [Self; 6] = [
+   pub const ALL: [Self; 8] = [
       Self::Http,
       Self::Picked,
       Self::Read,
       Self::Timer,
       Self::Ws,
       Self::Appearance,
+      Self::App,
+      Self::Voice,
    ];
 
    #[must_use]
@@ -90,6 +94,8 @@ impl Event {
          Self::Timer => "@timer",
          Self::Ws => "@ws",
          Self::Appearance => "@appearance",
+         Self::App => "@app",
+         Self::Voice => "@voice",
       }
    }
 }
@@ -124,10 +130,14 @@ pub enum Field {
    WindowBackground,
    LightBarIcons,
    StatusBarLight,
+   Event,
+   State,
+   PositionMs,
+   DurationMs,
 }
 
 impl Field {
-   pub const ALL: [Self; 27] = [
+   pub const ALL: [Self; 31] = [
       Self::Id,
       Self::Error,
       Self::Method,
@@ -155,6 +165,10 @@ impl Field {
       Self::WindowBackground,
       Self::LightBarIcons,
       Self::StatusBarLight,
+      Self::Event,
+      Self::State,
+      Self::PositionMs,
+      Self::DurationMs,
    ];
 
    #[must_use]
@@ -187,6 +201,10 @@ impl Field {
          Self::WindowBackground => "windowBackground",
          Self::LightBarIcons => "lightBarIcons",
          Self::StatusBarLight => "statusBarLight",
+         Self::Event => "event",
+         Self::State => "state",
+         Self::PositionMs => "positionMs",
+         Self::DurationMs => "durationMs",
       }
    }
 }

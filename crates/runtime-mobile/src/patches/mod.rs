@@ -37,6 +37,7 @@ pub mod targets;
 pub mod tree;
 mod tints;
 pub mod tweak;
+pub mod voice_message;
 pub mod wasm;
 mod worker;
 
@@ -532,6 +533,7 @@ struct Patches {
    holds:          Vec<held::Hold>,
    /// The views of each mounted subtree as last sent, by mount id.
    mounted:        HashMap<u32, pages::Placed>,
+   player:         voice_message::Player,
 }
 
 static ROOT_ID: AtomicI32 = AtomicI32::new(0);
