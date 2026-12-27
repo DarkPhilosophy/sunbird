@@ -1931,6 +1931,17 @@ impl App {
       tweaks
    }
 
+   /// Scripts the next emoji ZIP picker. Unscripted picks cancel.
+   pub fn pick_emoji(&self, result: Result<u32, phoenix_runtime::LookError>) {
+      RECORDER.pick_emoji(result);
+   }
+
+   /// How many pictures the active emoji look supplies, if any.
+   #[must_use]
+   pub fn emoji_count(&self) -> Option<u32> {
+      RECORDER.emoji_count()
+   }
+
    /// The active replacement for a bundled desktop sound.
    #[must_use]
    pub fn sound(&self, name: &str) -> Option<SoundSource> {
