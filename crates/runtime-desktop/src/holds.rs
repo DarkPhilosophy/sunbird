@@ -64,6 +64,7 @@ pub enum Hold {
    SuperReactions,
    QuickReactions(u8),
    SoundVolume(u8),
+   SilentAlert(u64),
    Sound(u16, Clip),
    IdleTimeout(u16),
    HiddenGift,
@@ -76,7 +77,9 @@ pub enum Hold {
    Autoscroll,
    NativeTitlebar,
    NoMessageFade,
+   StillTypingDots,
    RoleColors(RoleColorPlace),
+   NoUnblockToJump,
    CtrlEnterSend,
    GifPaste,
    ExpandedMessageToolbar,
@@ -117,6 +120,7 @@ impl Hold {
          Self::SuperReactions => "super reactions",
          Self::QuickReactions(_) => "quick reactions",
          Self::SoundVolume(_) => "sound volume",
+         Self::SilentAlert(_) => "message alerts",
          Self::Sound(..) => "sounds",
          Self::IdleTimeout(_) => "idle timeout",
          Self::HiddenGift => "gift button",
@@ -129,11 +133,13 @@ impl Hold {
          Self::Autoscroll => "middle-click scrolling",
          Self::NativeTitlebar => "titlebar",
          Self::NoMessageFade => "message fade",
+         Self::StillTypingDots => "typing dots",
          Self::RoleColors(RoleColorPlace::Mentions) => "mention role colors",
          Self::RoleColors(RoleColorPlace::MemberList) => "member list role colors",
          Self::RoleColors(RoleColorPlace::VoiceUsers) => "voice user role colors",
          Self::RoleColors(RoleColorPlace::Reactors) => "reactor role colors",
          Self::RoleColors(RoleColorPlace::PollVoters) => "poll voter role colors",
+         Self::NoUnblockToJump => "jump prompt",
          Self::CtrlEnterSend => "message box keys",
          Self::GifPaste => "GIF picker",
          Self::ActiveAccountBadge => "active account badge",
@@ -201,6 +207,16 @@ fn note(owner: &str, hold: &Hold, taken: bool) {
    }
 }
 
+/// Whether the message in Discord's channel/message pair has a silent hold.
+#[cfg(all(windows, x86_desktop))]
+pub fn silent_alert(ids: [u64; 2]) -> bool {
+   HELD
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .iter()
+      .any(|entry| matches!(entry.hold, Hold::SilentAlert(id) if ids.contains(&id)))
+}
+
 /// Takes `hold` for plugin `owner`, or `None` where this build lacks it.
 pub fn take(owner: &str, hold: Hold) -> Option<u64> {
    let taken = match hold {
@@ -231,6 +247,10 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::RoleColors(place) => crate::role_colors::ready(place),
       #[cfg(not(any(x86_desktop, all(target_os = "macos", target_arch = "aarch64"))))]
       Hold::RoleColors(_) => false,
+      #[cfg(all(windows, x86_desktop))]
+      Hold::NoUnblockToJump => crate::jump_gate::acquire(),
+      #[cfg(not(all(windows, x86_desktop)))]
+      Hold::NoUnblockToJump => false,
       #[cfg(any(x86_desktop, target_os = "macos"))]
       Hold::CtrlEnterSend => crate::ctrl_enter::ready(),
       #[cfg(not(any(x86_desktop, target_os = "macos")))]
@@ -240,11 +260,13 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       #[cfg(not(any(x86_desktop, arm64_desktop)))]
       Hold::GifPaste => false,
       #[cfg(all(x86_desktop, windows))]
+      Hold::StillTypingDots => crate::typing_dots::ready(),
+      #[cfg(all(x86_desktop, windows))]
       Hold::ActiveAccountBadge => crate::unread_badge::active::ready(),
       #[cfg(all(x86_desktop, windows))]
       Hold::ExpandedMessageToolbar => crate::message_toolbar::expanded::ready(),
       #[cfg(not(all(x86_desktop, windows)))]
-      Hold::ActiveAccountBadge | Hold::ExpandedMessageToolbar => false,
+      Hold::ActiveAccountBadge | Hold::ExpandedMessageToolbar | Hold::StillTypingDots => false,
       Hold::PlainFolders => folder_icons::plain_ready(),
       Hold::Folders(_) => crate::folder_toggle::ready(),
       #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
@@ -253,6 +275,10 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::VoiceSpectrum | Hold::VoiceWave => false,
       Hold::QuickReactions(_) => reactions::ready(),
       Hold::SoundVolume(_) => sound_volume::ready(),
+      #[cfg(all(windows, x86_desktop))]
+      Hold::SilentAlert(_) => crate::message_alerts::ready(),
+      #[cfg(not(all(windows, x86_desktop)))]
+      Hold::SilentAlert(_) => false,
       Hold::Sound(..) => crate::custom_sounds::ready(),
       Hold::IdleTimeout(_) => idle_timeout::ready(),
       Hold::HiddenGift => composer::hide_gift(true),
@@ -318,6 +344,10 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          },
          Hold::StayAfterForward => forward::release(),
          Hold::OpenUnloadedUsers => user_link::release(),
+         #[cfg(all(windows, x86_desktop))]
+         Hold::NoUnblockToJump => crate::jump_gate::release(),
+         #[cfg(not(all(windows, x86_desktop)))]
+         Hold::NoUnblockToJump => {},
          Hold::ExpandRoles => roles::release(),
          #[cfg(all(target_os = "linux", x86_desktop))]
          Hold::WheelLineHeight => wheel::release(),
@@ -337,6 +367,7 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::FolderColumn
          | Hold::HorizontalServers(_)
          | Hold::NoMessageFade
+         | Hold::StillTypingDots
          | Hold::RoleColors(_)
          | Hold::NoDeleteConfirm
          | Hold::NativeTitlebar
@@ -355,6 +386,7 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::HiddenRow(_)
          | Hold::NoF1
          | Hold::SoundVolume(_)
+         | Hold::SilentAlert(_)
          | Hold::Sound(..)
          | Hold::IdleTimeout(_)
          | Hold::HiddenCount(_)
@@ -413,6 +445,8 @@ fn apply(held: &[Held]) {
    crate::delete_confirm::skip(held.iter().any(|entry| entry.hold == Hold::NoDeleteConfirm));
    #[cfg(x86_desktop)]
    crate::message_fade::enable(held.iter().any(|entry| entry.hold == Hold::NoMessageFade));
+   #[cfg(all(windows, x86_desktop))]
+   crate::typing_dots::enable(held.iter().any(|entry| entry.hold == Hold::StillTypingDots));
    #[cfg(any(x86_desktop, target_os = "macos"))]
    crate::ctrl_enter::enable(held.iter().any(|entry| entry.hold == Hold::CtrlEnterSend));
    #[cfg(any(x86_desktop, arm64_desktop))]

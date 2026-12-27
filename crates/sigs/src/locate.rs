@@ -76,11 +76,15 @@ pub mod http;
 #[cfg(desktop_locators)]
 pub mod image;
 #[cfg(desktop_locators)]
+pub mod jump_gate;
+#[cfg(desktop_locators)]
 pub mod macos;
 #[cfg(desktop_locators)]
 pub mod media_viewer;
 #[cfg(desktop_locators)]
 pub mod message;
+#[cfg(desktop_locators)]
+pub mod message_alert;
 #[cfg(desktop_locators)]
 pub mod message_fade;
 #[cfg(desktop_locators)]
@@ -129,6 +133,8 @@ pub mod svg;
 pub mod stream;
 #[cfg(desktop_locators)]
 pub mod stream_source;
+#[cfg(desktop_locators)]
+pub mod typing_dots;
 #[cfg(desktop_locators)]
 pub mod user_link;
 #[cfg(desktop_locators)]
@@ -1517,6 +1523,18 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "typing dots",
+      families: DESKTOP,
+      run:      |ix| {
+         if matches!(ix.isa, crate::index::Isa::X86_64 { win64: true }) {
+            typing_dots::pulse(ix).map(|site| format!("pulse {site:#x}"))
+         } else {
+            Ok("Windows x86-64 only".to_owned())
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "mouse move",
       families: DESKTOP,
       run:      |ix| {
@@ -2070,6 +2088,19 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "message alert",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.image.format != phoenix_hook::image::Format::Pe
+            || ix.isa == crate::index::Isa::Aarch64
+         {
+            return Ok("Windows x86-64 only".to_owned());
+         }
+         message_alert::message_alert(ix).and_then(|func| hookable(ix, func))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "sound volume",
       families: DESKTOP,
       run:      |ix| {
@@ -2083,6 +2114,19 @@ pub const LOCATORS: &[Locator] = &[
       name:     "voice message samples",
       families: DESKTOP,
       run:      |ix| on_profiles_target(ix, || hookable(ix, sounds::voice_read(ix)?)),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "jump gate",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.image.format != phoenix_hook::image::Format::Pe
+            || ix.isa == crate::index::Isa::Aarch64
+         {
+            return Ok("Windows x86-64 only".to_owned());
+         }
+         jump_gate::prompts(ix).map(|patches| format!("{patches:x?}"))
+      },
    },
    #[cfg(desktop_locators)]
    Locator {
@@ -2335,6 +2379,16 @@ pub const LOCATORS: &[Locator] = &[
       name:     "media viewer zoom",
       families: DESKTOP,
       run:      |ix| on_profiles_target(ix, || hookable(ix, media_viewer::set_zoom(ix)?)),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "media viewer lens source",
+      families: DESKTOP,
+      run:      |ix| {
+         on_profiles_target(ix, || {
+            media_viewer::lens_source(ix).map(|found| format!("{found:x?}"))
+         })
+      },
    },
    #[cfg(desktop_locators)]
    Locator {

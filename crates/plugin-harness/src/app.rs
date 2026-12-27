@@ -733,6 +733,7 @@ pub enum Event {
    StreamCreate,
    StreamDelete,
    MessageCreate,
+   MessageAck,
    MessageUpdate,
    MessageDelete,
    GuildMemberUpdate,
@@ -749,6 +750,7 @@ impl Event {
          Self::StreamCreate => "STREAM_CREATE",
          Self::StreamDelete => "STREAM_DELETE",
          Self::MessageCreate => "MESSAGE_CREATE",
+         Self::MessageAck => "MESSAGE_ACK",
          Self::MessageUpdate => "MESSAGE_UPDATE",
          Self::MessageDelete => "MESSAGE_DELETE",
          Self::GuildMemberUpdate => "GUILD_MEMBER_UPDATE",
@@ -854,6 +856,8 @@ impl Draft {
 #[derive(Deserialize)]
 pub struct Received {
    #[serde(default)]
+   channel_id:        serde_json::Value,
+   #[serde(default)]
    content:           String,
    #[serde(default)]
    mentions:          Vec<Mentioned>,
@@ -917,6 +921,12 @@ struct ReceivedFile {
 const IS_SPOILER: u64 = 1 << 3;
 
 impl Received {
+   /// The channel the message was added to, when present on the event.
+   #[must_use]
+   pub fn channel_id(&self) -> Option<u64> {
+      phoenix_runtime::wasm::entities::snowflake(&self.channel_id)
+   }
+
    /// The display name its author shows under, where they set one.
    #[must_use]
    pub fn author_name(&self) -> Option<&str> {
@@ -2057,6 +2067,16 @@ impl App {
       RECORDER.pick(option);
    }
 
+   /// How many pickers and other dialogs with options the plugin has shown.
+   #[must_use]
+   pub fn pickers(&self) -> usize {
+      let calls = self.session.trace();
+      calls
+         .iter()
+         .filter(|call| call.starts_with("choose "))
+         .count()
+   }
+
    /// Has the user press `keys` at the next shortcut recording the plugin
    /// starts. A recording with no keys waiting runs out.
    pub fn press_when_recording(&self, keys: &Keys) {
@@ -2209,6 +2229,22 @@ impl App {
    #[must_use]
    pub fn copied(&self) -> Vec<String> {
       RECORDER.copied()
+   }
+
+   /// Fail the next visibility check while keeping the last selected channel.
+   pub fn miss_composer_check(&self) {
+      RECORDER.discord(|discord| discord.miss_composer_check = true);
+   }
+
+   /// How many times the plugin asked for a draft.
+   #[must_use]
+   pub fn draft_reads(&self) -> usize {
+      self
+         .session
+         .trace()
+         .iter()
+         .filter(|line| *line == "composer_text")
+         .count()
    }
 
    /// What the plugin typed into the message box, oldest first.
@@ -2701,8 +2737,21 @@ impl Channel {
    /// Puts it on screen, where a press takes place.
    #[must_use]
    pub fn open(self) -> Self {
-      RECORDER.discord(|discord| discord.open_channel(self.0));
+      RECORDER.discord(|discord| discord.open_channel(self.0, None));
       self
+   }
+
+   /// Opens this channel with the other channel still visible beside it.
+   #[must_use]
+   pub fn open_beside(self, other: Self) -> Self {
+      RECORDER.discord(|discord| discord.open_channel(self.0, Some(other.0)));
+      self
+   }
+
+   /// The draft in this box, or none if the box is off screen.
+   #[must_use]
+   pub fn draft(self) -> Option<String> {
+      RECORDER.draft(Some(self.0))
    }
 
    #[must_use]
@@ -3002,6 +3051,17 @@ impl Button<'_> {
    /// When the plugin is still running ten seconds later.
    pub fn press(&self) {
       phoenix_runtime::wasm_button_pressed(self.id);
+      self.app.session.wait().expect("the plugin settles");
+   }
+
+   /// Presses it in the message box of `channel`, which a thread's can be
+   /// beside the open channel's.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin is still running ten seconds later.
+   pub fn press_in(&self, channel: Channel) {
+      phoenix_runtime::wasm::imports::pressed(self.id, Some(channel.0));
       self.app.session.wait().expect("the plugin settles");
    }
 }
