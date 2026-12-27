@@ -42,7 +42,7 @@ use crate::permissions::Permissions;
 
 pub mod account;
 pub mod arguments;
-mod atomic_file;
+pub mod atomic_file;
 pub mod capabilities;
 pub mod codecs;
 pub mod console;
@@ -245,6 +245,8 @@ static PLATFORM: OnceLock<&'static dyn Platform> = OnceLock::new();
 static STAFF: AtomicBool = AtomicBool::new(false);
 /// Whether the mobile message box moves above plugin buttons when text wraps.
 static EXPAND_COMPOSER: AtomicBool = AtomicBool::new(true);
+#[cfg(any(target_os = "android", test))]
+static DEVELOPER_MODE: AtomicBool = AtomicBool::new(false);
 
 /// Keeps every plugin off for this start without saving that over the user's
 /// choices. Set by the platform before [`start`].
@@ -912,6 +914,18 @@ pub fn set_expand_composer_enabled(enabled: bool) {
    }
 }
 
+#[cfg(any(target_os = "android", test))]
+#[must_use]
+pub fn developer_mode() -> bool {
+   DEVELOPER_MODE.load(Ordering::Acquire)
+}
+
+#[cfg(any(target_os = "android", test))]
+pub fn set_developer_mode(enabled: bool) {
+   DEVELOPER_MODE.store(enabled, Ordering::Release);
+   save_choices();
+}
+
 /// Whether the localhost debug shell (`127.0.0.1:4242`) is enabled.
 #[must_use]
 pub fn remote_shell_enabled() -> bool {
@@ -1243,8 +1257,11 @@ fn save_source_locked(
       return Err(error);
    }
    plugins_changed();
-   if let Some(host) = wasm_owner(name) {
-      host.unload(name);
+   let owned = wasm_owner(name).is_some();
+   if let Some(host) = wasm::host() {
+      host.replace(name);
+   }
+   if owned {
       let component = dir.join(format!("{name}.wasm"));
       match std::fs::remove_file(&component) {
          Err(err) if err.kind() != std::io::ErrorKind::NotFound => {

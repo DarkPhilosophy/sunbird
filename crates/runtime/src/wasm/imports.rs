@@ -914,7 +914,9 @@ impl<T: Send> rewrite::HostWithStore<T> for HasSelf<Guest> {
             .into_iter()
             .map(|json| {
                let id = guest.queueable(&event, &json)?;
-               Ok(crate::gateway::apply(id, json))
+               let queued = crate::gateway::apply(id, json);
+               guest.applying.push(queued.0);
+               Ok(queued)
             })
             .collect::<Vec<_>>()
       });
@@ -942,6 +944,9 @@ impl<T: Send> rewrite::HostWithStore<T> for HasSelf<Guest> {
                },
                None => applied.await.ok(),
             };
+            accessor.with(|mut access| {
+               access.get().applying.retain(|&other| other != entry);
+            });
             match applied {
                Some(Applied::Ran) => Ok(()),
                Some(Applied::Rejected) => Err(rewrite::ApplyError::Rejected),
@@ -1681,6 +1686,10 @@ impl discord::Host for Guest {
       self.watch(tag, route, false, false)
    }
 
+   fn cursor_screen(&mut self) -> Option<String> {
+      crate::platform()?.cursor_screen()
+   }
+
    fn last_share(&mut self) -> Option<discord::Share> {
       let share = crate::platform()?.last_share()?;
       Some(discord::Share {
@@ -1807,6 +1816,22 @@ fn take_held(held: &mut Vec<HeldRequest>, session: &Weak<Session>, token: u64) -
       .iter()
       .position(|held| held.session.ptr_eq(session) && held.token == token)?;
    Some(held.remove(index))
+}
+
+/// Takes the requests the session at `session` holds out of `held`.
+fn drain_held(held: &mut Vec<HeldRequest>, session: *const Session) -> Vec<HeldRequest> {
+   held
+      .extract_if(.., |held| std::ptr::eq(held.session.as_ptr(), session))
+      .collect()
+}
+
+/// Lets go of what `session` still holds as it closes, since nothing else can
+/// before the deadline.
+pub(crate) fn release_held(session: &Session) {
+   let left = drain_held(&mut lock(&HELD), session);
+   for held in left {
+      held.let_go();
+   }
 }
 
 /// Drops the held requests nothing waits on anymore, and their bodies with
@@ -2630,7 +2655,7 @@ impl Guest {
          Err(
             crate::fetch::FetchError::NotHttp { .. } | crate::fetch::FetchError::Redirected { .. },
          ) => Err(http::FetchError::BadUrl),
-         Err(err) => Err(http::FetchError::Network(err.to_string())),
+         Err(err) => Err(http::FetchError::Network(err.reason())),
       }
    }
 }
@@ -2653,6 +2678,14 @@ impl<T: Send> native::HostWithStore<T> for HasSelf<Guest> {
       sha256: String,
    ) -> Result<u32, String> {
       let plugin = owner(accessor);
+      let active = accessor.with(|mut access| {
+         access.get().session.upgrade()
+            .and_then(|session| session.plugin.upgrade())
+            .is_some_and(|owner| owner.requested())
+      });
+      if !active {
+         return Err("plugin is stopping".to_owned());
+      }
       if !crate::native::allowed(&plugin.name) {
          return Err("waiting for the user to allow native code".to_owned());
       }
@@ -4232,6 +4265,7 @@ mod tests {
       Permissions,
       Vouched,
       button_ids,
+      drain_held,
       lock,
       remember,
       take_held,
@@ -4260,6 +4294,32 @@ mod tests {
       assert!(take_held(&mut lock(&HELD), &Weak::new(), u64::MAX - 1).is_none());
       assert!(take_held(&mut lock(&HELD), &Weak::new(), u64::MAX).is_some());
       drop(waiting);
+   }
+
+   #[test]
+   fn a_closing_session_lets_go_of_its_requests_as_earlier_hooks_left_them() {
+      let request = |token, changed| {
+         HeldRequest {
+            session: Weak::new(),
+            token,
+            body: b"edited".to_vec(),
+            changed,
+            verdict: Arc::new(Verdict::default()),
+         }
+      };
+      let mut held = vec![request(1, true), request(2, false)];
+      let verdicts = [0, 1].map(|at: usize| Arc::clone(&held[at].verdict));
+      assert!(
+         drain_held(&mut held, std::ptr::null()).is_empty(),
+         "another session's stay"
+      );
+      for left in drain_held(&mut held, Weak::new().as_ptr()) {
+         left.let_go();
+      }
+      assert!(held.is_empty());
+      let [edited, plain] = verdicts.map(|verdict| Later::held(verdict).ended());
+      assert!(matches!(edited, crate::discord::RequestAction::Replace(body) if body == b"edited"));
+      assert!(matches!(plain, crate::discord::RequestAction::Pass));
    }
 
    #[test]
