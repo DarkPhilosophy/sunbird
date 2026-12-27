@@ -1149,13 +1149,13 @@ pub mod buttons {
             if crate::gif_picker::holds(id) {
                crate::gpui_shortcuts::press_after_input(&[b"g"]);
             }
-            let picker = BUTTONS
+            let button = BUTTONS
                .lock()
                .unwrap_or_else(PoisonError::into_inner)
                .iter()
                .find(|button| button.id == id)
-               .and_then(|button| button.picker);
-            let side = if let Some(picker) = picker {
+               .map(|button| button.picker);
+            let side = if let Some(picker) = button.flatten() {
                if event.is_null() {
                   return;
                }
@@ -1174,6 +1174,11 @@ pub mod buttons {
                }
                Some(side)
             } else {
+               #[cfg(any(x86_desktop, target_os = "macos"))]
+               if button.is_some() {
+                  // SAFETY: GPUI lends this listener the live Window.
+                  unsafe { crate::ctrl_enter::button_pressed(window) };
+               }
                None
             };
             let _ = worker().send((id, side));

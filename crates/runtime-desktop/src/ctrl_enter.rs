@@ -5,8 +5,13 @@
 //! The search box and other inputs are rich-text editors too, so a focused
 //! editor counts only when its entity is one a chat bar drew, and only while
 //! that bar draws no suggestion list, whose accept Enter keeps.
+//!
+//! Since it knows where a window keeps its focus, it also has a press on a
+//! plugin's button in the message box leave it where it was, see
+//! [`button_pressed`].
 
 use std::{
+   cell::Cell,
    ffi::c_void,
    sync::{
       Mutex,
@@ -42,6 +47,15 @@ static EDITORS: Mutex<Vec<(FocusId, u64)>> = Mutex::new(Vec::new());
 /// The entity ids of the editors chat bars drew, with whether the bar drew a
 /// suggestion list that time.
 static MESSAGE_BOXES: Mutex<Vec<(u64, bool)>> = Mutex::new(Vec::new());
+
+thread_local! {
+   /// What the press being dispatched is about to take the focus from.
+   static LEFT: Cell<Option<FocusId>> = const { Cell::new(None) };
+   /// The same with what took it, until a key is pressed.
+   static TAKEN: Cell<Option<(FocusId, FocusId)>> = const { Cell::new(None) };
+   /// What gets the focus back once our dialog is closed.
+   static BEHIND: Cell<Option<FocusId>> = const { Cell::new(None) };
+}
 
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    let found = match crate::located::RICH_TEXT_FOCUS.get(ix) {
@@ -151,30 +165,174 @@ pub unsafe fn focus(window: *mut u8, entity: u64) {
 ///
 /// `window` is the live `&mut Window` a key is being dispatched to.
 pub unsafe fn swaps(window: *const c_void) -> bool {
-   let Some(layout) = FOCUS.get().filter(|_| ON.load(Ordering::Acquire)) else {
-      return false;
-   };
-   // SAFETY: the caller's live `Window`, whose `Option<FocusId>` sits at
-   // `focused` with a zero first half for `None`.
-   let id = unsafe {
-      window
-         .cast::<u8>()
-         .add(layout.focused)
-         .cast::<FocusId>()
-         .read_unaligned()
-   };
-   if id[0] == 0 {
-      return false;
-   }
+   // SAFETY: forwarded from the caller.
+   ON.load(Ordering::Acquire) && unsafe { focused(window) }.and_then(suggests) == Some(false)
+}
+
+/// Where `window` keeps the `FocusId` that has its focus, with a zero first
+/// half for none.
+fn slot(window: *const c_void) -> Option<*mut FocusId> {
+   let at = FOCUS.get()?.focused;
+   Some(window.cast_mut().wrapping_byte_add(at).cast())
+}
+
+/// What has the focus of `window`.
+///
+/// # Safety
+///
+/// `window` is a live `&Window`.
+unsafe fn focused(window: *const c_void) -> Option<FocusId> {
+   // SAFETY: the caller's live `Window`.
+   let id = unsafe { slot(window)?.read_unaligned() };
+   (id[0] != 0).then_some(id)
+}
+
+/// Whether the message box with the focus `id` shows suggestions, None when it
+/// is no message box.
+fn suggests(id: FocusId) -> Option<bool> {
    let entity = EDITORS
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
       .iter()
-      .find_map(|&(known, entity)| (known == id).then_some(entity));
-   entity.is_some_and(|entity| {
-      MESSAGE_BOXES
-         .lock()
-         .unwrap_or_else(PoisonError::into_inner)
-         .contains(&(entity, false))
-   })
+      .find_map(|&(known, entity)| (known == id).then_some(entity))?;
+   MESSAGE_BOXES
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .iter()
+      .find_map(|&(known, suggesting)| (known == entity).then_some(suggesting))
+}
+
+/// Notes what has the focus of `window` as a plugin's button is pressed. The
+/// wrapper with the button's tooltip, which is Discord's, takes it next, and
+/// [`press_over`] gives it back.
+///
+/// # Safety
+///
+/// `window` is the live `&Window` the press is dispatched to.
+pub unsafe fn button_pressed(window: *const c_void) {
+   // SAFETY: forwarded from the caller.
+   LEFT.set(unsafe { focused(window) });
+}
+
+/// Gives the focus back that a press on a plugin's button took.
+///
+/// # Safety
+///
+/// `window` is the live `&mut Window` an input was just dispatched to.
+pub unsafe fn press_over(window: *mut c_void) {
+   let Some((left, slot)) = LEFT.take().zip(slot(window)) else {
+      return;
+   };
+   // SAFETY: the caller's live `Window`.
+   unsafe {
+      TAKEN.set(Some((left, slot.read_unaligned())));
+      slot.write_unaligned(left);
+   }
+}
+
+/// Lets a dialog that a plugin's button opened keep keys from the text behind
+/// it, and returns whether the focus moved. Our dialogs have no focus of their
+/// own, so the button has it while one is `open`.
+///
+/// # Safety
+///
+/// `window` is the live `&mut Window` the dialog is drawn into, or was.
+pub unsafe fn dialog_drawn(window: *mut c_void, open: bool) -> bool {
+   // SAFETY: the caller's live `Window`.
+   let now = unsafe { focused(window) };
+   let next = if open {
+      TAKEN.take().and_then(|(left, button)| {
+         (now == Some(left)).then(|| {
+            BEHIND.set(Some(left));
+            button
+         })
+      })
+   } else {
+      // A message box that has the focus by now is in a channel opened from
+      // the dialog.
+      BEHIND.take().filter(|_| now.and_then(suggests).is_none())
+   };
+   let Some((next, slot)) = next.zip(slot(window)) else {
+      return false;
+   };
+   // SAFETY: as above.
+   unsafe { slot.write_unaligned(next) };
+   true
+}
+
+/// Notes a key, after which a dialog that opens is not the button's.
+pub fn key_pressed() {
+   TAKEN.set(None);
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   const TEXT: FocusId = [1, 1];
+   const SEARCH: FocusId = [1, 2];
+   const BUTTON: FocusId = [1, 3];
+   const DONE: FocusId = [1, 4];
+   const OTHER_TEXT: FocusId = [1, 5];
+
+   #[test]
+   fn a_press_on_a_button_leaves_the_focus_where_it_was() {
+      // The window is just the slot.
+      let _ = FOCUS.set(RichTextFocus {
+         observer: 0,
+         args:     ObserverArgs::Captures,
+         entity:   0,
+         handle:   0,
+         focused:  0,
+      });
+      for (id, entity) in [(TEXT, 10), (SEARCH, 20), (OTHER_TEXT, 30)] {
+         remember(&EDITORS, (id, entity), |(known, _)| *known == id);
+      }
+      message_box_drawn(10, false);
+      message_box_drawn(30, true);
+      assert_eq!([TEXT, SEARCH, OTHER_TEXT].map(suggests), [
+         Some(false),
+         None,
+         Some(true)
+      ]);
+
+      let mut window = TEXT;
+      let slot = &raw mut window;
+      // SAFETY: the slot outlives every use.
+      let focus = |id| unsafe { slot.write(id) };
+      // SAFETY: as above.
+      let press = |from| unsafe {
+         slot.write(from);
+         button_pressed(slot.cast());
+         slot.write(BUTTON);
+         press_over(slot.cast());
+         slot.read()
+      };
+      // SAFETY: as above.
+      let dialog = |open| unsafe {
+         dialog_drawn(slot.cast(), open);
+         slot.read()
+      };
+      assert_eq!(press([0, 0]), BUTTON, "nothing had it");
+      for had in [TEXT, SEARCH] {
+         assert_eq!(press(had), had, "typing goes on");
+         assert_eq!(dialog(false), had);
+         assert_eq!(dialog(true), BUTTON, "but not behind a dialog");
+         focus(DONE);
+         assert_eq!(dialog(true), DONE, "pressed in the dialog");
+         assert_eq!(dialog(false), had, "and goes on after it");
+         focus(BUTTON);
+         assert_eq!(dialog(false), BUTTON, "once");
+      }
+
+      press(TEXT);
+      dialog(true);
+      focus(OTHER_TEXT);
+      assert_eq!(dialog(false), OTHER_TEXT, "the dialog opened a channel");
+
+      press(TEXT);
+      key_pressed();
+      assert_eq!(dialog(true), TEXT, "a dialog opened later in another way");
+      assert_eq!(dialog(false), TEXT);
+   }
 }

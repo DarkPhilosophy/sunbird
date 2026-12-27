@@ -4016,6 +4016,17 @@ fn settings_drawn_recently() -> bool {
 }
 
 fn push_modal(sret: *mut RawVecAny, window: *mut c_void, cx: *mut c_void) {
+   #[cfg(any(x86_desktop, target_os = "macos"))]
+   {
+      // One that fades out is closed.
+      let open = MODAL_OPEN.load(Ordering::Acquire) && active_modal().active.is_some();
+      // SAFETY: the live Window this render draws into, on GPUI's thread.
+      if unsafe { crate::ctrl_enter::dialog_drawn(window, open) } {
+         // Text takes what is typed as it was drawn last, with the focus or
+         // without.
+         crate::accessories::invalidate_discord_windows();
+      }
+   }
    if !MODAL_OPEN.load(Ordering::Acquire) {
       IN_SETTINGS.store(false, Ordering::Release);
       clear_modal_selects();
