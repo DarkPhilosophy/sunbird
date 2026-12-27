@@ -292,7 +292,8 @@ impl Target {
    /// Whether this target is a sheet, drawn anew each time it opens, about
    /// something that may have changed since it was last open.
    pub const fn reopens(self) -> bool {
-      self.menu() || matches!(
+      self.menu()
+         || matches!(
             self,
             Self::Action | Self::ActionTop | Self::Status | Self::Attach
          )
@@ -1289,7 +1290,10 @@ fn bar(done: f32) -> Draft {
          (prop!("background"), Value::I64(TRACK)),
          (Prop::MARGIN, Value::Rect([0.0, 6.0, 0.0, 2.0])),
       ],
-      kids:  vec![part(done, Some(super::wasm::ACTIVE)), part(1.0 - done, None)],
+      kids:  vec![
+         part(done, Some(super::wasm::ACTIVE)),
+         part(1.0 - done, None),
+      ],
       press: None,
       src:   None,
    }
@@ -1639,10 +1643,7 @@ mod tests {
       let on = |id, disabled| {
          let mut props = vec![(prop!("accessibilityDisabled"), Value::Bool(disabled))];
          if !disabled {
-            props.push((
-               Prop::ON,
-               Value::Arr(vec![Value::Str("press".to_owned())]),
-            ));
+            props.push((Prop::ON, Value::Arr(vec![Value::Str("press".to_owned())])));
          }
          Op::Create {
             id,
@@ -1700,10 +1701,9 @@ mod tests {
          &Place::Screen,
          &|_| None,
       );
-      assert_eq!(
-         bars.iter().map(|bar| bar.kids.len()).collect::<Vec<_>>(),
-         [5, 1]
-      );
+      assert_eq!(bars.iter().map(|bar| bar.kids.len()).collect::<Vec<_>>(), [
+         5, 1
+      ]);
       // Discord's own bar stays the only one by that name.
       assert!(
          bars

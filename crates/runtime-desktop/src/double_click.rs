@@ -222,9 +222,10 @@ pub fn wasm_clicks() -> bool {
 pub fn action_fill(message: u64) -> Option<[f32; 4]> {
    HEADER_DRAWN
       .try_with(|icons| {
-         icons
-            .borrow_mut()
-            .fill(message, IconAction::Header(phoenix_runtime::local::action_hit(message)))
+         icons.borrow_mut().fill(
+            message,
+            IconAction::Header(phoenix_runtime::local::action_hit(message)),
+         )
       })
       .ok()
 }

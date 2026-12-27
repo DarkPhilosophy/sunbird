@@ -75,7 +75,11 @@ impl Picked {
       match chosen {
          FilePick::Path(path) => Self::open(&path),
          FilePick::Bytes { name, bytes } => {
-            Ok(Self::new(name, bytes.len() as u64, Source::Bytes(bytes.into())))
+            Ok(Self::new(
+               name,
+               bytes.len() as u64,
+               Source::Bytes(bytes.into()),
+            ))
          },
          FilePick::Unread(why) => Err(io::Error::other(why)),
       }
@@ -378,7 +382,10 @@ mod tests {
             offset: 6,
             length: 4,
          };
-         file.body(vec![BodyPart::Bytes(b"tag".to_vec()), BodyPart::File(range)])
+         file.body(vec![
+            BodyPart::Bytes(b"tag".to_vec()),
+            BodyPart::File(range),
+         ])
       };
       let mut read = Vec::new();
       body().unwrap().read_to_end(&mut read).unwrap();
