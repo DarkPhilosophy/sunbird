@@ -2939,6 +2939,8 @@ mod tests {
       /// Their distances differ on both sides of that. A mix leads to an
       /// `int3`.
       const TARGETS: [usize; 2] = [0x60, 0x1_0170];
+      /// Windows waits until every thread has stopped, each time.
+      const TURNS: usize = if cfg!(windows) { 20 } else { 200 };
       #[cfg(target_os = "linux")]
       const CHILD: &str = "PHOENIX_HOOK_TEST_CHILD";
 
@@ -3017,7 +3019,11 @@ mod tests {
                .all(|(now, before)| *now >= before + 2)
          };
          let (mut turns, mut replaced) = (0, true);
-         while replaced && (turns < 200 || !progress() && start.elapsed() < LIMIT) {
+         while replaced && (turns < TURNS || !progress() && start.elapsed() < LIMIT) {
+            if turns >= TURNS {
+               // On a full machine a thread is suspended again before it runs.
+               std::thread::sleep(std::time::Duration::from_millis(100));
+            }
             turns += 2;
             replaced = [turns - 1, turns]
                .into_iter()
