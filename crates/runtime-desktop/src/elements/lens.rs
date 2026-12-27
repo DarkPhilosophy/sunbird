@@ -32,14 +32,16 @@ use std::{
    },
 };
 
-use phoenix_hook::image::Image;
+use phoenix_hook::image::{
+   Image,
+   PageProtection,
+};
 use phoenix_runtime::{
    ImageLens,
    UiRefusal,
 };
 use phoenix_sigs::locate::{
    CodePatch,
-   apply_all,
    mouse_input::MouseInput,
    paint::Picture,
 };
@@ -149,6 +151,8 @@ struct Taken {
 thread_local! {
    // The viewer branch can still need restoring after the lens is gone.
    static ZOOMED: Cell<bool> = const { Cell::new(false) };
+   // A successful byte write and a successful permission restore are independent.
+   static PROTECTION: Cell<Option<PageProtection>> = const { Cell::new(None) };
    static HOLD: RefCell<Option<Hold>> = const { RefCell::new(None) };
    static TAKEN: RefCell<Option<Taken>> = const { RefCell::new(None) };
    /// Whether the lens was laid out and waits for its picture.
@@ -238,13 +242,19 @@ unsafe extern "C" fn choose(
 }
 
 /// A registration can change before the UI task clearing its press runs.
-#[expect(clippy::cast_possible_truncation, reason = "zoom is limited to 1 through 50")]
+#[expect(
+   clippy::cast_possible_truncation,
+   reason = "zoom is limited to 1 through 50"
+)]
 fn source_scale() -> f32 {
    HOLD.with(|hold| {
       let Ok(held) = hold.try_borrow() else {
          return 1.0;
       };
-      held.as_ref().filter(|h| h.current()).map_or(1.0, |h| h.lens.zoom as f32)
+      held
+         .as_ref()
+         .filter(|h| h.current())
+         .map_or(1.0, |h| h.lens.zoom as f32)
    })
 }
 
@@ -414,19 +424,43 @@ fn glass(hold: &Hold) -> Option<RawAnyElement> {
    gpui::div_any(lens)
 }
 
-/// Use the viewer's zoomed source only during a press. If restoring the
-/// branch fails, remember it independently of the lens and retry on input.
+/// Never take a temporarily writable page as the baseline for a later write.
+fn restore_protection() -> bool {
+   let Some(page) = PROTECTION.take() else {
+      return true;
+   };
+   // SAFETY: the viewer belongs to the process's main image for its lifetime.
+   if unsafe { page.retry() }.is_err() {
+      PROTECTION.set(Some(page));
+      return false;
+   }
+   true
+}
+
+/// Use the viewer's zoomed source only during a press.
 fn zoomed_source(on: bool) {
-   if ZOOMED.get() == on {
+   if !restore_protection() || ZOOMED.get() == on {
       return;
    }
    let (Some((_, patch)), Some(state)) = (SOURCE.get(), phoenix_runtime::state()) else {
       return;
    };
+   let byte = if on {
+      patch.patched[0]
+   } else {
+      patch.shipped[0]
+   };
    // SAFETY: a short jump's one-byte displacement, on the viewer's UI
    // thread. Both paths belong to Discord.
-   match unsafe { apply_all(&state.image, std::slice::from_ref(patch), on) } {
-      Ok(()) => ZOOMED.set(on),
+   match unsafe { state.image.write_code_byte(patch.site, byte) } {
+      Ok(pending) => {
+         ZOOMED.set(on);
+         PROTECTION.set(pending);
+         if !restore_protection() {
+            log::warn!("image lens: viewer page permissions still need restoring");
+            recheck_hold();
+         }
+      },
       Err(err) => log::warn!("image lens: {err}"),
    }
 }
@@ -440,16 +474,25 @@ fn recheck_hold() {
 
 /// Whether the press still belongs to a registered lens.
 fn check_hold() -> bool {
-   let held = HOLD.try_with(|hold| hold.try_borrow().map(|h| h.as_ref().map(Hold::current)));
-   match held {
-      Ok(Ok(Some(true))) => return true,
-      Ok(Ok(Some(false))) => {
+   HOLD
+      .try_with(|hold| {
+         let Ok(slot) = hold.try_borrow() else {
+            return false;
+         };
+         let Some(held) = slot.as_ref() else {
+            drop(slot);
+            zoomed_source(false);
+            return false;
+         };
+         if held.current() {
+            restore_protection();
+            return true;
+         }
+         drop(slot);
          let_go();
-      },
-      Ok(Ok(None)) => zoomed_source(false),
-      _ => {},
-   }
-   false
+         false
+      })
+      .unwrap_or(false)
 }
 
 /// `(self, &MouseDownEvent, phase, &Hitbox, &mut Window, &mut App)`.
@@ -654,7 +697,10 @@ pub(super) unsafe fn paint(kind: usize, call: &Call) -> bool {
    LAID.set(false);
    if let Some(taken) = TAKEN.take() {
       let held = HOLD.with_borrow(|hold| {
-         hold.as_ref().filter(|h| h.current()).map(|h| (h.at, h.lens))
+         hold
+            .as_ref()
+            .filter(|h| h.current())
+            .map(|h| (h.at, h.lens))
       });
       let Some((at, lens)) = held else {
          // SAFETY: the lens went away after layout. Give the picture's count back.
@@ -734,16 +780,18 @@ mod tests {
    #[test]
    fn reselecting_the_same_lens_requires_a_new_press() {
       let selection = SELECTION.load(Ordering::Acquire);
-      let press = |selection| Hold {
-         id: 1,
-         selection,
-         lens: START,
-         at: (0.0, 0.0),
-         picture: None,
+      let make_hold = |generation| {
+         Hold {
+            id:        1,
+            selection: generation,
+            lens:      START,
+            at:        (0.0, 0.0),
+            picture:   None,
+         }
       };
-      HOLD.set(Some(press(selection.wrapping_sub(2))));
+      HOLD.set(Some(make_hold(selection.wrapping_sub(2))));
       assert_eq!(source_scale(), 1.0);
-      HOLD.set(Some(press(selection)));
+      HOLD.set(Some(make_hold(selection)));
       assert_eq!(source_scale(), 2.0);
       HOLD.set(None);
    }
