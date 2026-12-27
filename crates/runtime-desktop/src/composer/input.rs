@@ -182,7 +182,7 @@ unsafe extern "C" fn field_detour(
 }
 
 pub fn insert(desktop: &Desktop, text: &str) -> Result<(), UiRefusal> {
-   request(desktop, |done| {
+   request(desktop, None, |done| {
       Action::Insert {
          text: text.to_owned(),
          focus: false,
@@ -191,9 +191,9 @@ pub fn insert(desktop: &Desktop, text: &str) -> Result<(), UiRefusal> {
    })
 }
 
-pub fn text(desktop: &Desktop) -> Option<String> {
+pub fn text(desktop: &Desktop, channel: Option<u64>) -> Option<String> {
    let front = phoenix_runtime::account::current_user();
-   request(desktop, |done| Action::Read { front, done }).ok()
+   request(desktop, channel, |done| Action::Read { front, done }).ok()
 }
 
 pub fn located() -> bool {
@@ -241,8 +241,11 @@ fn enqueue(channel: u64, action: Action) -> u64 {
    id
 }
 
+/// Has `channel`'s message box, or else the open channel's, do what `make`
+/// asks when it next draws.
 fn request<T>(
    desktop: &Desktop,
+   channel: Option<u64>,
    make: impl FnOnce(mpsc::Sender<T>) -> Action,
 ) -> Result<T, UiRefusal> {
    INPUT.get().ok_or(UiRefusal::NotFoundInThisBuild)?;
@@ -252,10 +255,8 @@ fn request<T>(
    {
       return Err(UiRefusal::Failed);
    }
-   let channel = desktop
-      .here()
-      .channel
-      .and_then(|id| id.parse().ok())
+   let channel = channel
+      .or_else(|| desktop.here().channel?.parse().ok())
       .ok_or(UiRefusal::Failed)?;
    let (done, reply) = mpsc::channel();
    let action = make(done);

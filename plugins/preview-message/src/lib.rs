@@ -8,7 +8,7 @@ use sunbird::plugin::{
    host::current_user,
    messages::{
       LocalMessage,
-      composer_text,
+      composer_text_at,
       sent_as,
       show_local,
    },
@@ -52,17 +52,13 @@ thread_local! {
    static PREVIEW: RefCell<Option<LocalMessage>> = const { RefCell::new(None) };
 }
 
-/// Shows what is typed as it would be sent in the chat at `place`.
+/// Shows what is typed in the message box at `place` as it would be sent.
 async fn preview(place: Place) {
    let user = current_user();
-   let here = || place.channel == current_place().channel && current_user() == user;
-   if !here() {
-      return;
-   }
    let press = PRESS.get().wrapping_add(1);
    PRESS.set(press);
    drop(PREVIEW.take());
-   let Some(text) = composer_text() else {
+   let Some(text) = composer_text_at(place) else {
       toast("No message box to preview");
       return;
    };
@@ -70,12 +66,10 @@ async fn preview(place: Place) {
       toast("Nothing to preview yet");
       return;
    }
-   if !here() {
-      return;
-   }
    let sent = sent_as(place, text).await;
-   // Slow hooks can finish after a newer press or a channel switch.
-   if PRESS.get() != press || !here() {
+   // Slow hooks can finish after a newer press, an account switch, or once the
+   // message box is gone.
+   if PRESS.get() != press || current_user() != user || composer_text_at(place).is_none() {
       return;
    }
    let Some(sent) = sent else {
@@ -154,7 +148,7 @@ struct PreviewMessage;
    settings: Options,
    description: "Adds a button that shows how the message you are typing will look, as your other plugins would send it",
    version: "1.1.0",
-   min_sunbird: "2026.12.27.0902",
+   min_sunbird: "2026.12.27.1020",
    author: "DarkPhilosophy",
 )]
 impl Plugin for PreviewMessage {
@@ -169,12 +163,13 @@ impl Plugin for PreviewMessage {
    }
 
    async fn menu_action(_tag: u32, _child: Option<u32>, _target: MenuTarget, channel: u64) {
-      let place = current_place();
-      // The menu was opened in a channel the user has left since.
-      if place.channel != Some(channel) {
-         return;
-      }
-      preview(place).await;
+      // Two message boxes on screen are a channel's and its thread's, in one
+      // server.
+      preview(Place {
+         channel: Some(channel),
+         ..current_place()
+      })
+      .await;
    }
 
    async fn ui_event(_tag: u32, event: Event, place: Place) {

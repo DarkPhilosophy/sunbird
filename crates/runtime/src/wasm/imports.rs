@@ -1352,7 +1352,14 @@ impl messages::Host for Guest {
       if self.blocking {
          return None;
       }
-      crate::platform()?.composer_text()
+      crate::platform()?.composer_text(None)
+   }
+
+   fn composer_text_at(&mut self, place: Place) -> Option<String> {
+      if self.blocking {
+         return None;
+      }
+      crate::platform()?.composer_text(Some(place.channel?))
    }
 
    fn show_local(

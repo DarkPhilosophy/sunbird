@@ -1719,9 +1719,10 @@ pub trait Platform: Sync {
       Err(UiRefusal::NotOnThisPlatform)
    }
 
-   /// What the open channel's message box holds, or `None` without one to read
-   /// and when it may be another account's than the one in front.
-   fn composer_text(&self) -> Option<String> {
+   /// What the message box of `channel`, or else of the open channel, holds.
+   /// `None` without one to read and when it may be another account's than the
+   /// one in front.
+   fn composer_text(&self, _channel: Option<u64>) -> Option<String> {
       None
    }
 

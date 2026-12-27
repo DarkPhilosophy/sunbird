@@ -861,6 +861,8 @@ pub struct Received {
    #[serde(default)]
    id:                serde_json::Value,
    #[serde(default)]
+   channel_id:        String,
+   #[serde(default)]
    content:           String,
    #[serde(default)]
    mentions:          Vec<Mentioned>,
@@ -1039,6 +1041,11 @@ impl Received {
    #[must_use]
    pub fn content(&self) -> &str {
       &self.content
+   }
+
+   #[must_use]
+   pub fn is_in(&self, channel: Channel) -> bool {
+      self.channel_id.parse() == Ok(channel.0)
    }
 }
 
@@ -2317,6 +2324,12 @@ impl App {
    /// nothing. A plugin reads it while a channel is open.
    pub fn type_message(&self, text: &str) {
       RECORDER.type_message(text);
+   }
+
+   /// Types `text` into the message box of `channel`, on screen beside the open
+   /// channel's as a thread's is.
+   pub fn type_beside(&self, channel: Channel, text: &str) {
+      RECORDER.type_beside(channel.0, text);
    }
 
    /// The plugin's setting `key`, as its settings page changes it.
