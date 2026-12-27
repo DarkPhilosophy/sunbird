@@ -363,8 +363,8 @@ async fn wants(files: &[PickedFile], limit: u64) -> bool {
          (
             "Upload this file to a host?",
             format!(
-               "{} is {}, and Discord takes {limit} here. It would go to {host}, where anyone with \
-                its link can open it.",
+               "{} is {}, and Discord takes {limit} here. It would go to {host}, where anyone \
+                with its link can open it.",
                file.name(),
                size(file.size()),
             ),
@@ -408,7 +408,12 @@ fn watch_refused(refused: Refused) {
    } else if REFUSED.with_borrow(Option::is_none) {
       match on_refused_files(Task::Refused.into()) {
          Ok(watch) => REFUSED.set(Some(watch)),
-         Err(why) => log_write(Level::Info, &format!("files too large stay with Discord: {why}")),
+         Err(why) => {
+            log_write(
+               Level::Info,
+               &format!("files too large stay with Discord: {why}"),
+            )
+         },
       }
    }
 }
