@@ -315,6 +315,8 @@ pub mod buttons {
    pub struct Button {
       pub picker:     Option<Picker>,
       pub id:         u64,
+      /// The plugin that added it.
+      pub plugin:     String,
       pub label:      String,
       /// The plugin's ARGB tint.
       pub tint:       Option<u32>,
@@ -1154,8 +1156,8 @@ pub mod buttons {
                .unwrap_or_else(PoisonError::into_inner)
                .iter()
                .find(|button| button.id == id)
-               .map(|button| button.picker);
-            let side = if let Some(picker) = button.flatten() {
+               .map(|button| (button.picker, button.plugin.clone()));
+            let side = if let Some((Some(picker), _)) = button {
                if event.is_null() {
                   return;
                }
@@ -1175,9 +1177,9 @@ pub mod buttons {
                Some(side)
             } else {
                #[cfg(any(x86_desktop, target_os = "macos"))]
-               if button.is_some() {
+               if let Some((_, plugin)) = button {
                   // SAFETY: GPUI lends this listener the live Window.
-                  unsafe { crate::ctrl_enter::button_pressed(window, id) };
+                  unsafe { crate::ctrl_enter::button_pressed(window, plugin) };
                }
                None
             };

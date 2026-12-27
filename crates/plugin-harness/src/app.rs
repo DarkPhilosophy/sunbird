@@ -2696,10 +2696,10 @@ impl Page<'_> {
       &self.spec.title
    }
 
-   /// Whether the plugin that mounted `button` opened it.
+   /// The plugin that opened it.
    #[must_use]
-   pub fn is_by(&self, button: &Button<'_>) -> bool {
-      phoenix_runtime::wasm_page_by(self.id, button.id)
+   pub fn plugin(&self) -> Option<String> {
+      phoenix_runtime::wasm_page_plugin(self.id)
    }
 
    fn nodes(&self) -> Vec<&PageNode> {

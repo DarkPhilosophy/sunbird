@@ -2191,23 +2191,15 @@ fn open_page<'js>(
       modal::recycle_page_later(Some(page_id), &[]);
       forget_page_callbacks(page_id);
    });
-   let buttons = ctx.userdata::<Desktop<'js>>().map_or_default(|registry| {
-      registry
-         .composer_buttons
-         .borrow()
-         .iter()
-         .filter(|(_, owner, _)| owner == plugin)
-         .map(|(id, ..)| *id)
-         .collect()
-   });
-   let modal_id = modal::open_page_freeing(
+   let modal_id = modal::open_page_with(
       PageModalSpec {
          title,
          sections,
          frames,
       },
-      dismissed,
-      buttons,
+      Some(dismissed),
+      true,
+      plugin,
    );
    if let Some(registry) = ctx.userdata::<Desktop<'js>>() {
       *registry.open_page.borrow_mut() = Some(OpenPage {
@@ -2803,6 +2795,7 @@ fn add_composer_button<'js>(
    buttons::set(place, Button {
       picker,
       id,
+      plugin: plugin.to_owned(),
       label,
       tint,
       background: None,
@@ -2819,6 +2812,7 @@ fn add_composer_button<'js>(
          .retain(|(held, ..)| *held != id);
       buttons::remove(&[id]);
    })?;
+   let owner = plugin.to_owned();
    remove.set(
       "update",
       Function::new(
@@ -2866,6 +2860,7 @@ fn add_composer_button<'js>(
                Button {
                   picker,
                   id,
+                  plugin: owner.clone(),
                   label: state.0.clone(),
                   tint: state.1,
                   background: None,

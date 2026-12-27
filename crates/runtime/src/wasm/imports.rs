@@ -4182,11 +4182,6 @@ pub fn pressed(id: u64) {
    }
 }
 
-/// The session that mounted the button with platform id `id`.
-pub(crate) fn mounted_by(id: u64) -> Option<Weak<Session>> {
-   lock(&MOUNTS).get(&id).map(|mount| mount.session.clone())
-}
-
 /// The slots `plugin` has a button in.
 #[must_use]
 pub fn slots(plugin: &str) -> Vec<MountSlot> {
