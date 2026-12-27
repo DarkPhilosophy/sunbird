@@ -44,6 +44,8 @@ mod edge_scroll;
 mod elements;
 mod double_click;
 mod edits;
+#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+mod embed_script;
 mod emoji;
 #[cfg(x86_desktop)]
 mod favorite_media;
@@ -86,6 +88,8 @@ mod icon_packs;
 mod icons;
 mod idle_timeout;
 mod js;
+#[cfg(all(windows, x86_desktop))]
+mod jump_gate;
 #[cfg(target_os = "macos")]
 mod krisp;
 mod located;
@@ -95,6 +99,7 @@ mod managed;
 mod markup;
 mod members;
 mod message;
+#[cfg(all(windows, x86_desktop))] mod message_alerts;
 #[cfg(x86_desktop)] mod message_fade;
 #[cfg(x86_desktop)] mod message_toolbar;
 mod modal;
@@ -105,6 +110,8 @@ mod os;
 #[cfg(x86_desktop)]
 mod profiles;
 mod rail_row;
+#[cfg(all(x86_desktop, not(target_os = "macos")))]
+mod reaction_pills;
 mod reactions;
 #[cfg(any(x86_desktop, target_os = "macos"))]
 mod read_state;
@@ -141,6 +148,7 @@ mod timestamps;
 #[cfg(target_os = "linux")]
 mod titlebar;
 mod toolbar;
+#[cfg(all(windows, x86_desktop))] mod typing_dots;
 mod unread_badge;
 #[cfg(x86_desktop)] mod uploads;
 mod user_link;
@@ -602,6 +610,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("context_menu", || context_menu::install(&image, &ix));
    feature("gif_menu", || gif_menu::install(&image, &ix));
    feature("completions", || completions::install(&image, &ix));
+   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+   feature("embed_script", || embed_script::install(&image, &ix));
    feature("double_click", || double_click::pane::install(&ix));
    feature("clients", || clients::install(&image, &ix));
    feature("user_settings", || user_settings::install(&ix));
@@ -653,6 +663,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("avatar_viewer", || avatar_viewer::install(&image, &ix));
    feature("timestamps", || timestamps::install(&image, &ix));
    #[cfg(x86_desktop)]
+   feature("zoom", || headers::locate_zoom(&ix));
+   #[cfg(x86_desktop)]
    feature("favorite_media", || favorite_media::install(&image, &ix));
    feature("icons", || icons::install(&image, &ix));
    feature("composer", || composer::install(&image, &ix));
@@ -687,14 +699,22 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("codecs", || codecs::install(&image, &ix));
    #[cfg(all(target_os = "linux", x86_desktop))]
    feature("wheel", || wheel::install(&image, &ix));
+   #[cfg(all(windows, x86_desktop))]
+   feature("message_alerts", || message_alerts::install(&image, &ix));
    #[cfg(x86_desktop)]
    feature("message_fade", || message_fade::install(&image, &ix));
+   #[cfg(all(windows, x86_desktop))]
+   feature("typing_dots", || typing_dots::install(&image, &ix));
    #[cfg(x86_desktop)]
    feature("char_count", || char_count::install(&image, &ix));
+   #[cfg(all(x86_desktop, not(target_os = "macos")))]
+   feature("reaction_pills", || reaction_pills::install(&image, &ix));
    feature("call_buttons", || call_buttons::install(&image, &ix));
    feature("call_idle_dm", || call_idle::install_dm(&image, &ix));
    feature("call_idle_afk", || call_idle::install_guild_afk(&image, &ix));
    feature("sound_volume", || sound_volume::install(&image, &ix));
+   #[cfg(all(windows, x86_desktop))]
+   feature("jump_gate", || jump_gate::install(&ix));
    feature("custom_sounds", || custom_sounds::install(&image, &ix));
    #[cfg(windows)]
    feature("idle_timeout", idle_timeout::windows::install);
@@ -1305,12 +1325,12 @@ impl Platform for Desktop {
       timeout: std::time::Duration,
    ) -> Result<phoenix_runtime::ShortcutWait, UiRefusal> {
       let armed = shortcuts::global::arm(owner, timeout).map_err(|_| UiRefusal::Failed)?;
-      Ok(Box::new(move || armed.wait()))
+      Ok((armed.id, Box::new(move || armed.wait())))
    }
 
    #[cfg(target_os = "windows")]
-   fn cancel_shortcut_recording(&self, owner: &str) {
-      shortcuts::global::cancel(owner);
+   fn cancel_shortcut_recording(&self, id: u64) {
+      shortcuts::global::end(id);
    }
 
    fn user_panels(&self) -> Result<(), UiRefusal> {
@@ -1494,19 +1514,26 @@ impl Platform for Desktop {
          Tweak::NativeTitlebar => Hold::NativeTitlebar,
          Tweak::MiddleClickAutoscroll => Hold::Autoscroll,
          Tweak::NoAnimationMessageFade => Hold::NoMessageFade,
+         Tweak::NoAnimationTypingDots => Hold::StillTypingDots,
          Tweak::RoleColors(place) => Hold::RoleColors(place),
+         Tweak::NoUnblockToJump => Hold::NoUnblockToJump,
          Tweak::CtrlEnterSend => Hold::CtrlEnterSend,
          Tweak::GifPaste => Hold::GifPaste,
          Tweak::ActiveAccountBadge => Hold::ActiveAccountBadge,
          Tweak::ExpandedMessageToolbar => Hold::ExpandedMessageToolbar,
          Tweak::PlainFolderIcons => Hold::PlainFolders,
          Tweak::Folders(act) => Hold::Folders(act),
+         Tweak::VoiceMessageSpectrum => Hold::VoiceSpectrum,
+         Tweak::VoiceMessageWave => Hold::VoiceWave,
          Tweak::QuickReactions(count) => Hold::QuickReactions(count),
          Tweak::StreamCodecs(options) => return phoenix_runtime::codecs::take(options),
          Tweak::SoundVolume(percent) => Hold::SoundVolume(percent),
+         Tweak::SilenceAlert(message) => Hold::SilentAlert(message),
          Tweak::IdleTimeout(minutes) => Hold::IdleTimeout(minutes),
          Tweak::NoHaptics => return Err(UiRefusal::NotOnThisPlatform),
          Tweak::NoF1 => Hold::NoF1,
+         Tweak::YoutubeEmbedAds => Hold::YoutubeEmbedAds,
+         Tweak::YoutubeEmbedUnblock => Hold::YoutubeEmbedUnblock,
       };
       holds::take(plugin, hold)
          .map(Holding::Tweak)
@@ -2036,7 +2063,7 @@ impl Platform for Desktop {
                   notices::wait_ready(channel_gate::BANNER_WAIT);
                   let pending = PENDING.lock().unwrap_or_else(PoisonError::into_inner).take();
                   if let Some((notice, body)) = pending
-                     && notices::show(notice).is_none()
+                     && notices::show_update(notice).is_none()
                   {
                      phoenix_ui_desktop::notify("Sunbird update available", Some(&body));
                   }
@@ -2274,6 +2301,12 @@ impl Platform for Desktop {
    }
 
    fn supports_decoration(&self, decoration: Decoration) -> Result<(), UiRefusal> {
+      if decoration == Decoration::MessageReactions {
+         #[cfg(all(x86_desktop, not(target_os = "macos")))]
+         return reaction_pills::supported().then_some(()).ok_or(UiRefusal::NotFoundInThisBuild);
+         #[cfg(not(all(x86_desktop, not(target_os = "macos"))))]
+         return Err(UiRefusal::NotOnThisPlatform);
+      }
       if decoration == Decoration::TimeoutTooltip && !headers::has_timeout_icon()
          || decoration == Decoration::MessageEdits
             && !(edits::installed() && accessories::tints_body())
@@ -2403,6 +2436,10 @@ fn redecorate(decoration: Decoration, id: Option<u64>) {
       Decoration::ComposerCount => char_count::redecorate(),
       #[cfg(not(x86_desktop))]
       Decoration::ComposerCount => {},
+      #[cfg(all(x86_desktop, not(target_os = "macos")))]
+      Decoration::MessageReactions => reaction_pills::redecorate(id),
+      #[cfg(not(all(x86_desktop, not(target_os = "macos"))))]
+      Decoration::MessageReactions => {},
       Decoration::MemberName
       | Decoration::AuthorName
       | Decoration::ChannelStart
