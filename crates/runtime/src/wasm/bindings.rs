@@ -9,7 +9,7 @@ wasmtime::component::bindgen!({
       "sunbird:plugin/messages.hook-send": trappable,
       "sunbird:plugin/messages.hook-emoji-picks": trappable,
       "sunbird:plugin/messages.hook-sticker-picks": trappable,
-      "sunbird:plugin/messages.composer-draft": trappable,
+      "sunbird:plugin/messages.composer-draft-in": trappable,
       "sunbird:plugin/messages.show-local": trappable,
       "sunbird:plugin/discord.observe": trappable,
       "sunbird:plugin/discord-write.intercept-requests": trappable,

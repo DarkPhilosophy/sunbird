@@ -101,6 +101,26 @@ pub(crate) struct Live {
    pub(crate) instance: Arc<Exports>,
 }
 
+impl Guest {
+   fn cancel_pending(&mut self) {
+      if let Some(owner) = self.secret_owner.take() {
+         crate::secrets::unload_wasm(&owner);
+      }
+      for entry in self.applying.drain(..) {
+         crate::gateway::give_up(entry);
+      }
+      if let (Some(id), Some(platform)) = (self.recording.take(), crate::platform()) {
+         platform.cancel_shortcut_recording(id);
+      }
+   }
+}
+
+impl Drop for Guest {
+   fn drop(&mut self) {
+      self.cancel_pending();
+   }
+}
+
 pub struct Session {
    pub(crate) shared: Arc<Shared>,
    pub(crate) plugin: Weak<Plugin>,
@@ -134,14 +154,48 @@ impl Session {
 
    /// Drops the store, which drops every resource and so every registration.
    pub(crate) fn close(&self) {
-      lock(&self.jobs).clear();
       let dead = lock(&self.live).take();
+      lock(&self.jobs).clear();
       drop(dead);
       crate::wasm::imports::release_held(self);
-      // A recording the plugin started still takes the next key otherwise.
-      if let Some(platform) = crate::platform() {
-         platform.cancel_shortcut_recording(&self.shared.name);
+   }
+
+   /// Lets a plugin with a `stopping-handler` put things back, then closes.
+   /// What it queued before and Discord did not take yet is dropped.
+   pub(crate) fn finish(self: &Arc<Self>) {
+      let Some(host) = host() else {
+         return self.close();
+      };
+      let told = lock(&self.live)
+         .as_ref()
+         .is_some_and(|live| live.instance.stopping.is_some());
+      let Some(exec) = exec().filter(|_| told) else {
+         return host.left(self);
+      };
+      lock(&self.jobs).clear();
+      if let Some(live) = lock(&self.live).as_mut() {
+         live.store.data_mut().cancel_pending();
       }
+      // On the executor between steps, since a step holds the store this drops.
+      let close = move |session: Weak<Self>, wait| {
+         exec.after(wait, Box::new(move || {
+            if let Some(session) = session.upgrade() {
+               host.left(&session);
+            }
+         }));
+      };
+      let session = Arc::downgrade(self);
+      close(session.clone(), crate::gateway::QUEUE_TTL);
+      self.run(Box::new(move |accessor, instance| {
+         Box::pin(async move {
+            let ended = match instance.stopping.as_ref() {
+               Some(handler) => handler.call_stopping(accessor).await,
+               None => Ok(()),
+            };
+            close(session, Duration::ZERO);
+            ended
+         })
+      }));
    }
 
    /// Queues async work, run by the executor.
@@ -305,7 +359,8 @@ impl Session {
    fn release(self: &Arc<Self>, mut live: Held<'_>, failed: Option<wasmtime::Error>) {
       let refused = live
          .as_mut()
-         .and_then(|live| live.store.data_mut().refused.take());
+         .and_then(|live| live.store.data_mut().init.take_if(|init| init.is_err()))
+         .and_then(Result::err);
       let dead = (failed.is_some() || refused.is_some())
          .then(|| live.take())
          .flatten();

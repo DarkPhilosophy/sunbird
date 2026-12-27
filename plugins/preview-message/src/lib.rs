@@ -13,7 +13,8 @@ use sunbird::plugin::{
    messages::{
       LocalMessage,
       PreviewError,
-      composer_draft,
+      composer_draft_in,
+      composer_visible,
       sent_as,
       show_local,
    },
@@ -27,7 +28,6 @@ use sunbird::plugin::{
       Component,
       Mounted,
       Node,
-      current_place,
       mount,
       toast,
    },
@@ -128,7 +128,7 @@ struct PreviewMessage;
    grants: [messages],
    description: "Shows how the message you are typing will look, as your other plugins would send it, from a button or by holding Send",
    version: "1.2.0",
-   min_sunbird: "2026.12.25.2239",
+   min_sunbird: "2026.12.27.1930",
    author: "DarkPhilosophy",
 )]
 impl Plugin for PreviewMessage {
@@ -147,11 +147,10 @@ impl Plugin for PreviewMessage {
          return;
       }
       let user = current_user();
-      let here = || place.channel == current_place().channel && current_user() == user;
       let press = PRESS.get().wrapping_add(1);
       PRESS.set(press);
       drop(PREVIEW.take());
-      let Some(draft) = composer_draft() else {
+      let Some(draft) = place.channel.and_then(composer_draft_in) else {
          toast("No message box to preview");
          return;
       };
@@ -163,12 +162,15 @@ impl Plugin for PreviewMessage {
          });
          return;
       }
-      // A press can wait while another channel opens, whose draft this is then.
-      let from_here = here();
+      let visible = || place.channel.is_some_and(composer_visible);
+      if !visible() {
+         toast("Could not confirm the message box is still open");
+         return;
+      }
+      let current = || PRESS.get() == press && current_user() == user && visible();
+      // The draft keeps its own channel and account, whatever is open by then.
       let preview = match draft.preview().await {
-         Err(PreviewError::Unavailable) if from_here => {
-            as_a_bot(place, draft.text(), || PRESS.get() == press && here()).await
-         },
+         Err(PreviewError::Unavailable) => as_a_bot(place, draft.text(), current).await,
          preview => preview,
       };
       // Slow hooks can finish after a newer press, which has its own preview.
