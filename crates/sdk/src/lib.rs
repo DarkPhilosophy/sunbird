@@ -389,13 +389,11 @@ names! {
       /// After the timestamp on phones. Desktop draws it after the author or below a
       /// headerless message.
       MessageHeader = "message-header",
-      /// A small mark on a message, like an icon that tells its state. Desktop draws it after
-      /// the author's name, and on a message that shows no name beside its text while the
-      /// pointer is over the message, so it takes no line: three icons fit there, and any past
-      /// them are left out. Where a row cannot tell the pointer is over it, as on arm64, such a
-      /// message's mark takes a line under the content instead.
-      /// Phones draw it after the timestamp, and on a message that shows none beside its text.
-      /// The id is the message's. Hosts from before it refuse it as `not-found-in-this-build`.
+      /// A mark on a message, identified by its message id.
+      ///
+      /// Desktop shows it after the author's name. Without a header, the first icon appears
+      /// beside the timestamp on hover. Text and marks on clients without hover support go
+      /// below the message. Phones show marks after the timestamp or beside the text.
       MessageMark = "message-mark",
       /// The tooltip of the icon on a timed out author, on Desktop. The id is the message's, and
       /// the pieces' text replaces Discord's. Hosts from before it refuse it as
