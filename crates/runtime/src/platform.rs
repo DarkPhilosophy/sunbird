@@ -205,6 +205,8 @@ pub enum Tweak {
    StayAfterForward,
    /// Discord's own Delete on a message deletes it without asking.
    NoDeleteConfirm,
+   /// A new reply starts with its ping off.
+   RepliesWithoutPing,
    /// Stops F1 from opening Discord's help page.
    NoF1,
    /// Pressing a mention of a user Discord has not loaded fetches their profile.
@@ -370,6 +372,7 @@ impl FromStr for Tweak {
          "expand-profile-roles" => Self::ExpandProfileRoles,
          "stay-after-forward" => Self::StayAfterForward,
          "no-delete-confirm" => Self::NoDeleteConfirm,
+         "replies-without-ping" => Self::RepliesWithoutPing,
          "no-f1" => Self::NoF1,
          "open-unloaded-users" => Self::OpenUnloadedUsers,
          "super-reactions" => Self::SuperReactions,

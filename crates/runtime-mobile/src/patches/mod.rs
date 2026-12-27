@@ -30,6 +30,7 @@ pub mod pages;
 mod pending_delete;
 mod profile;
 pub mod props;
+pub mod quiet_replies;
 mod sink;
 mod slots;
 mod tabs;
@@ -470,6 +471,9 @@ struct Patches {
    pending:        HashSet<(ContributionId, Place)>,
    /// Delete as pressed in a message's menu, until its question comes.
    delete_pressed: Option<delete_confirm::Pressed>,
+   /// When a reply started whose bar has not come yet.
+   reply_started:  Option<std::time::Instant>,
+   quiet_ping:     Option<i32>,
    confirmations:  HashMap<i32, delete_confirm::Question>,
    /// How often each pending answer found its plugin busy.
    busy:           HashMap<(ContributionId, Place), u8>,

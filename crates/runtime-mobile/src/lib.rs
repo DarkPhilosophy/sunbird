@@ -353,6 +353,9 @@ impl Platform for Mobile {
          MobileTweak::YoutubeEmbedAds => Err(UiRefusal::NotOnThisPlatform),
          MobileTweak::OpenUnloadedUsers => Ok(Holding::Tweak(patches::mentions::HOLDS.take())),
          MobileTweak::NoDeleteConfirm => Ok(Holding::Tweak(patches::delete_confirm::HOLDS.take())),
+         MobileTweak::RepliesWithoutPing => {
+            Ok(Holding::Tweak(patches::quiet_replies::HOLDS.take()))
+         },
          #[cfg(target_arch = "aarch64")]
          MobileTweak::FavoriteMedia => favorite_media::take().map(Holding::Tweak),
          #[cfg(not(target_arch = "aarch64"))]
@@ -370,7 +373,8 @@ impl Platform for Mobile {
          Holding::Tweak(id) if favorite_media::release(id) => {},
          Holding::Tweak(id)
             if patches::mentions::HOLDS.release(id)
-               || patches::delete_confirm::HOLDS.release(id) => {},
+               || patches::delete_confirm::HOLDS.release(id)
+               || patches::quiet_replies::HOLDS.release(id) => {},
          #[cfg(target_os = "android")]
          Holding::Tweak(id) if bridge::youtube::HOLDS.release(id) => {},
          Holding::Tweak(id) => bridge::enable_haptics(id),

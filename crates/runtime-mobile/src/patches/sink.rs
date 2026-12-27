@@ -260,6 +260,7 @@ impl Patches {
             self.match_prop_patches(&named, &created, &mut patch_ops, &mut list_updates);
          self.notify_watchers(&named);
          self.answer_delete(&named, &mut patch_ops);
+         self.quiet_reply(&ops);
          self.learn(&named, &ops, &created);
          self.anchor(
             named,

@@ -1931,6 +1931,12 @@ impl App {
       tweaks
    }
 
+   /// Has the client refuse `tweak` from here on, as a build does whose hook
+   /// was not found.
+   pub fn lack(&self, tweak: Tweak) {
+      RECORDER.lack(tweak);
+   }
+
    /// The active replacement for a bundled desktop sound.
    #[must_use]
    pub fn sound(&self, name: &str) -> Option<SoundSource> {

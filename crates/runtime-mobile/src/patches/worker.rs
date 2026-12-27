@@ -68,6 +68,7 @@ use crate::{
       pages::PageSection,
       patches,
       profile,
+      quiet_replies,
       targets::Target,
       tree,
       wasm,
@@ -78,6 +79,8 @@ use crate::{
 pub enum Job {
    Refresh(Target),
    ConfirmDelete(i32, Place),
+   /// Turns off the ping of the reply whose switch this is.
+   QuietReply(i32),
    Evaluate(ContributionId, Place),
    Evaluated(ContributionId, Place, Outcome),
    Press(ContributionId, Place, Option<u32>),
@@ -304,6 +307,7 @@ pub fn run(job: Job) -> Vec<Op> {
    match job {
       Job::Refresh(target) => patches().refreshed(target),
       Job::ConfirmDelete(id, on) => delete_confirm::answer(id, on),
+      Job::QuietReply(switch) => quiet_replies::press(switch),
       Job::Select {
          pager,
          contribution,

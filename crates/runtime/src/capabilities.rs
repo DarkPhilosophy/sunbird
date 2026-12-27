@@ -76,6 +76,7 @@ pub enum MobileTweak {
    YoutubeEmbedAds,
    OpenUnloadedUsers,
    NoDeleteConfirm,
+   RepliesWithoutPing,
    FavoriteMedia,
 }
 
@@ -89,6 +90,7 @@ impl TryFrom<Tweak> for MobileTweak {
          Tweak::YoutubeEmbedAds => Ok(Self::YoutubeEmbedAds),
          Tweak::OpenUnloadedUsers => Ok(Self::OpenUnloadedUsers),
          Tweak::NoDeleteConfirm => Ok(Self::NoDeleteConfirm),
+         Tweak::RepliesWithoutPing => Ok(Self::RepliesWithoutPing),
          Tweak::FavoriteMedia => Ok(Self::FavoriteMedia),
          Tweak::HideFriendRequestCount
          | Tweak::HideMessageRequestCount
