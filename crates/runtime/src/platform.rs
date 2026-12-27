@@ -1099,7 +1099,10 @@ pub enum MenuTarget {
 pub enum FilePick {
    Path(PathBuf),
    /// One that has no path here, as on phones.
-   Bytes { name: String, bytes: Vec<u8> },
+   Bytes {
+      name:  String,
+      bytes: Vec<u8>,
+   },
    /// One that can't be read, and why.
    Unread(String),
 }

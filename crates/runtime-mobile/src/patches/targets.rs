@@ -1289,7 +1289,10 @@ fn bar(done: f32) -> Draft {
          (prop!("background"), Value::I64(TRACK)),
          (Prop::MARGIN, Value::Rect([0.0, 6.0, 0.0, 2.0])),
       ],
-      kids:  vec![part(done, Some(super::wasm::ACTIVE)), part(1.0 - done, None)],
+      kids:  vec![
+         part(done, Some(super::wasm::ACTIVE)),
+         part(1.0 - done, None),
+      ],
       press: None,
       src:   None,
    }
