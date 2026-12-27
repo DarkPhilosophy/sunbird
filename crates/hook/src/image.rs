@@ -2671,7 +2671,10 @@ mod tests {
    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
    #[test]
    fn a_call_is_replaced_while_threads_run_it() {
-      use std::sync::atomic::AtomicBool;
+      use std::{
+         sync::atomic::AtomicBool,
+         time::Instant,
+      };
 
       const LEN: usize = 0x1_1000;
       /// Two bytes before a cache line ends.
@@ -2723,7 +2726,7 @@ mod tests {
       };
       // SAFETY: the function around `CALL`, which returns what it calls returns.
       let call = unsafe { std::mem::transmute::<usize, extern "C" fn() -> u32>(page + CALL - 4) };
-      let done = AtomicBool::new(false);
+      let (done, refused) = (AtomicBool::new(false), AtomicBool::new(false));
       std::thread::scope(|scope| {
          for _ in 0..2 {
             scope.spawn(|| {
@@ -2738,8 +2741,10 @@ mod tests {
          let replaced = (1..=200).all(|turn| replace(turn).is_ok()) && call() == 1;
 
          let out_of_files = scope.spawn(|| {
-            // SAFETY: the first byte of the call.
-            let waits = || unsafe { ((page + CALL) as *const u8).read_volatile() } == 0xEB;
+            // SAFETY: the aligned word with the first byte of the call, which
+            // stays mapped. A relaxed load only needs to read it.
+            let word = unsafe { AtomicUsize::from_ptr((page + CALL / 8 * 8) as *mut usize) };
+            let waits = || word.load(Ordering::Relaxed).to_le_bytes()[CALL % 8] == 0xEB;
             let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
             // SAFETY: a plain query, then a limit no higher than it.
             unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) };
@@ -2750,17 +2755,25 @@ mod tests {
                std::hint::spin_loop();
             }
             set(0);
-            thread::sleep(Duration::from_millis(100));
+            // The replacement under way ends, however long that takes, and the
+            // next one can't open its file. One that never ends runs out of time.
+            let start = Instant::now();
+            while !refused.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(30) {
+               thread::sleep(Duration::from_millis(1));
+            }
             let stuck = waits();
             set(limit.rlim_cur);
             stuck
          });
-         let turns = (1..).take_while(|_| !out_of_files.is_finished());
-         let refused = turns.filter(|&turn| replace(turn).is_err()).count();
+         for turn in (1..).take_while(|_| !out_of_files.is_finished()) {
+            if replace(turn).is_err() {
+               refused.store(true, Ordering::Release);
+            }
+         }
          done.store(true, Ordering::Relaxed);
          assert!(replaced);
          assert!(!out_of_files.join().unwrap(), "threads wait at the call");
-         assert!(refused > 0, "no file was opened");
+         assert!(refused.load(Ordering::Relaxed), "no file was opened");
       });
    }
 
