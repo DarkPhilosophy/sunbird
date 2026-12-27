@@ -792,9 +792,7 @@ pub mod linux {
    ///
    /// Unscaled on purpose, unlike [`query_window_input`], which multiplies by
    /// the surface scale for the physical pixels a plugin asks in.
-   pub fn pointer_now() -> Option<phoenix_ui_desktop::Pointer> {
-      input::pointer_now()
-   }
+   pub use input::pointer_now;
 
    /// Tracks pointer, focus and buffer scale across Discord's Linux windows
    /// from the Wayland and XCB hooks above.
@@ -832,6 +830,8 @@ pub mod linux {
          over:          Option<Window>,
          down:          bool,
          press:         u64,
+         // The latest point in the pressed X11 window, frozen on release.
+         drag:          Option<(Window, [f32; 2])>,
          places:        Vec<(Window, [f32; 2])>,
          focus_seen:    bool,
          focus:         Option<Window>,
@@ -841,11 +841,23 @@ pub mod linux {
 
       impl State {
          fn moved(&mut self, window: Window, at: [f32; 2]) {
+            if self.down
+               && let Some((origin, point)) = &mut self.drag
+               && *origin == window
+            {
+               *point = at;
+            }
             self.places.retain(|(known, _)| *known != window);
             if self.places.len() >= REMEMBERED {
                self.places.remove(0);
             }
             self.places.push((window, at));
+         }
+
+         const fn interrupt_drag(&mut self) {
+            self.down = false;
+            self.drag = None;
+            self.press = self.press.wrapping_add(1);
          }
 
          const fn focused(&mut self, window: Option<Window>) {
@@ -858,6 +870,7 @@ pub mod linux {
          over:          None,
          down:          false,
          press:         0,
+         drag:          None,
          places:        Vec::new(),
          focus_seen:    false,
          focus:         None,
@@ -899,12 +912,20 @@ pub mod linux {
          }
       }
 
-      /// The last position reported for the window the pointer is over, with
-      /// the left button, unscaled.
-      pub fn pointer_now() -> Option<phoenix_ui_desktop::Pointer> {
+      /// A drag uses its own window's coordinates through release. Hover
+      /// always sees the current position, even before the next drag frame.
+      #[must_use]
+      pub fn pointer_now(press: Option<u64>) -> Option<phoenix_ui_desktop::Pointer> {
          let state = state();
-         let over = state.over?;
-         let [x, y] = state.places.iter().find(|(known, _)| *known == over)?.1;
+         if press.is_some_and(|id| id != state.press) {
+            return None;
+         }
+         let [x, y] = if let (Some(_), Some((_, at))) = (press, state.drag) {
+            at
+         } else {
+            let over = state.over?;
+            state.places.iter().find(|(known, _)| *known == over)?.1
+         };
          Some(phoenix_ui_desktop::Pointer {
             x,
             y,
@@ -1125,6 +1146,7 @@ pub mod linux {
                state.moved(window, at);
                if detail == LEFT {
                   if ty == BUTTON_PRESS {
+                     state.drag = Some((window, at));
                      state.press = state.press.wrapping_add(1);
                   }
                   state.down = ty == BUTTON_PRESS;
@@ -1136,20 +1158,20 @@ pub mod linux {
                // A hidden window can miss the release. Keep the new position for
                // hover, but never use it as the end of the previous drag.
                if state.down && !held {
-                  state.down = false;
-                  state.press = state.press.wrapping_add(1);
+                  state.interrupt_drag();
                }
             },
             // While a button is held the window still gets the motion and the
             // release from outside it, so a drag goes on. Another grab, as for
             // moving the window, takes them away and has its own mode.
             LEAVE if state.down && mode == NOTIFY_NORMAL => {},
-            LEAVE if state.over == Some(window) => {
-               if state.down {
-                  state.press = state.press.wrapping_add(1);
+            LEAVE => {
+               if state.down && state.drag.is_some_and(|(origin, _)| origin == window) {
+                  state.interrupt_drag();
                }
-               state.over = None;
-               state.down = false;
+               if state.over == Some(window) {
+                  state.over = None;
+               }
             },
             FOCUS_IN if detail != u32::from(NOTIFY_POINTER) => state.focused(Some(window)),
             FOCUS_OUT if detail != u32::from(NOTIFY_POINTER) && state.focus == Some(window) => {
@@ -1181,7 +1203,7 @@ pub mod linux {
          event[30] = mode;
          // SAFETY: a core event is 32 bytes.
          unsafe { input::x11_event(event.as_ptr()) };
-         input::pointer_now().map(|at| (at.x, at.primary_down))
+         input::pointer_now(None).map(|at| (at.x, at.primary_down))
       };
       let xi2 = |kind: u16, x: i16, mode: u8, held: bool| {
          let mut event = [0_u8; 88];
@@ -1203,7 +1225,7 @@ pub mod linux {
          event[44..48].copy_from_slice(&(i32::from(x) << 16).to_ne_bytes());
          // SAFETY: the buffer holds the 36-byte XCB header and up to 13 more words.
          unsafe { input::x11_event(event.as_ptr()) };
-         input::pointer_now().map(|at| (at.x, at.primary_down))
+         input::pointer_now(None).map(|at| (at.x, at.primary_down))
       };
       for newer in [false, true] {
          let send = |kind: u8, x, mode, held| {
@@ -1214,35 +1236,49 @@ pub mod linux {
             }
          };
          assert_eq!(send(4, 10, NORMAL, false), Some((10.0, true)));
-         let drag = input::pointer_now().unwrap().press;
+         let drag = input::pointer_now(None).unwrap().press;
          assert_eq!(send(8, 300, NORMAL, true), Some((10.0, true)));
          assert_eq!(send(6, 500, NORMAL, true), Some((500.0, true)));
-         assert_eq!(send(5, 500, NORMAL, true), Some((500.0, false)));
-         assert_eq!(input::pointer_now().unwrap().press, drag);
+         let endpoint = || input::pointer_now(Some(drag)).map(|at| (at.x, at.primary_down));
+         // A popup reports coordinates relative to its own origin.
+         let mut popup = [0_u8; 32];
+         popup[0] = 6;
+         popup[12] = 8;
+         popup[29] = 1;
+         // SAFETY: a core motion event is 32 bytes.
+         unsafe { input::x11_event(popup.as_ptr()) };
+         assert_eq!(endpoint(), Some((500.0, true)));
+         assert_eq!(send(5, 520, NORMAL, true), Some((520.0, false)));
+         assert_eq!(input::pointer_now(None).unwrap().press, drag);
          // The X server sends this one after a release outside the window.
-         assert_eq!(send(8, 500, UNGRAB, false), None);
+         assert_eq!(send(8, 520, UNGRAB, false), None);
+         assert_eq!(endpoint(), Some((520.0, false)));
+         assert_eq!(send(7, 25, NORMAL, false), Some((25.0, false)));
+         assert_eq!(send(6, 30, NORMAL, false), Some((30.0, false)));
+         assert_eq!(endpoint(), Some((520.0, false)));
 
          assert_eq!(send(4, 10, NORMAL, false), Some((10.0, true)));
-         let interrupted = input::pointer_now().unwrap().press;
+         assert_eq!(endpoint(), None);
+         let interrupted = input::pointer_now(None).unwrap().press;
          assert_eq!(send(8, 10, GRAB, true), None);
          assert_eq!(send(6, 20, NORMAL, false), Some((20.0, false)));
-         assert_ne!(input::pointer_now().unwrap().press, interrupted);
+         assert_ne!(input::pointer_now(None).unwrap().press, interrupted);
          assert_eq!(send(8, 300, NORMAL, false), None);
 
          // Hidden while the button is held outside it, the window never hears
          // of the release.
          for back in [6, 7] {
             assert_eq!(send(4, 10, NORMAL, false), Some((10.0, true)));
-            let old = input::pointer_now().unwrap().press;
+            let old = input::pointer_now(None).unwrap().press;
             assert_eq!(send(8, 300, NORMAL, true), Some((10.0, true)));
             assert_eq!(send(back, 20, NORMAL, false), Some((20.0, false)));
-            assert_ne!(input::pointer_now().unwrap().press, old);
+            assert!(input::pointer_now(Some(old)).is_none());
             // Even if a click arrives before the old drag's next frame.
             assert_eq!(send(4, 50, NORMAL, false), Some((50.0, true)));
-            let next = input::pointer_now().unwrap().press;
+            let next = input::pointer_now(None).unwrap().press;
             assert_ne!(next, old);
             assert_eq!(send(5, 60, NORMAL, true), Some((60.0, false)));
-            assert_eq!(input::pointer_now().unwrap().press, next);
+            assert_eq!(input::pointer_now(None).unwrap().press, next);
          }
          assert_eq!(send(8, 300, NORMAL, false), None);
       }

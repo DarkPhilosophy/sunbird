@@ -1209,6 +1209,15 @@ unsafe fn row_move(
          DRAG_TRACKING.store(false, Ordering::Release);
          return;
       };
+      // A later press may deliver a move before step_drag finishes this one.
+      #[cfg(target_os = "linux")]
+      if state
+         .grab_screen
+         .and_then(phoenix_ui_desktop::Pointer::during_drag)
+         .is_none()
+      {
+         return;
+      }
       let (gx, gy) = *state.grab_window.get_or_insert((x, y));
       let mut changed = if !state.active && (x - gx).hypot(y - gy) >= DRAG_THRESHOLD_PX {
          state.active = true;
