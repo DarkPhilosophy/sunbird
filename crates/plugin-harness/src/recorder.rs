@@ -641,6 +641,7 @@ impl Platform for Recorder {
             url:     request.url.clone(),
             headers: request.headers.clone(),
             body:    request.body.clone().unwrap_or_default(),
+            user:    None,
          });
          if let Some(user) = state.switch.take() {
             state.front = user;
@@ -716,6 +717,22 @@ impl Platform for Recorder {
       headers: Vec<(String, String)>,
       body: Vec<u8>,
    ) -> Result<Response, DiscordError> {
+      let front = self.with(|state| state.front);
+      self.discord_as(front, method, path, headers, body)
+   }
+
+   fn discord_as(
+      &self,
+      user: u64,
+      method: &str,
+      path: &str,
+      headers: Vec<(String, String)>,
+      body: Vec<u8>,
+   ) -> Result<Response, DiscordError> {
+      // A phone runs the account in front alone.
+      if self.with(|state| !state.host.desktop() && state.front != user) {
+         return Err(DiscordError::NoSession);
+      }
       record(format!(
          "discord {method} {path} {}",
          String::from_utf8_lossy(&body)
@@ -727,6 +744,7 @@ impl Platform for Recorder {
             url: path.to_owned(),
             headers,
             body,
+            user: Some(user),
          });
       });
       if let Some(deliver) = self.with(|state| state.answer.take()) {
