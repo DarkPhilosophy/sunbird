@@ -858,8 +858,9 @@ impl Draft {
 /// A message as Discord took it from the gateway, after the plugin saw it.
 #[derive(Deserialize)]
 pub struct Received {
+   /// Text from Discord, and a number from some plugins.
    #[serde(default)]
-   id:                String,
+   id:                serde_json::Value,
    #[serde(default)]
    content:           String,
    #[serde(default)]
@@ -927,7 +928,11 @@ impl Received {
    /// Its id, 0 when it came without one.
    #[must_use]
    pub fn id(&self) -> u64 {
-      self.id.parse().unwrap_or_default()
+      self
+         .id
+         .as_u64()
+         .or_else(|| self.id.as_str()?.parse().ok())
+         .unwrap_or_default()
    }
 
    /// The display name its author shows under, where they set one.
