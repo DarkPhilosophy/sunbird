@@ -1169,7 +1169,11 @@ pub const LOCATORS: &[Locator] = &[
    Locator {
       name:     "attach menu",
       families: DESKTOP,
-      run:      |ix| on_profiles_target(ix, || menu::attach_menu(ix).map(|found| format!("{found:#x}"))),
+      run:      |ix| {
+         on_profiles_target(ix, || {
+            menu::attach_menu(ix).map(|found| format!("{found:#x}"))
+         })
+      },
    },
    #[cfg(desktop_locators)]
    Locator {
