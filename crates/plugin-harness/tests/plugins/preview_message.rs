@@ -53,7 +53,10 @@ scenario!(shows_where_the_setting_says, |app| {
    app.setting("shown").pick("menu");
    if matches!(app.host(), Host::Macos) {
       assert!(app.attach_actions().is_empty());
-      assert!(app.has_button(MountSlot::ComposerActions), "it stays in the chat bar");
+      assert!(
+         app.has_button(MountSlot::ComposerActions),
+         "it stays in the chat bar"
+      );
       return;
    }
    assert!(!app.has_button(MountSlot::ComposerActions));

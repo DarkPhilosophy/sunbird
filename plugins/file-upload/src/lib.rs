@@ -364,8 +364,8 @@ async fn wants(files: &[PickedFile], limit: u64) -> bool {
          (
             "Upload this file to a host?",
             format!(
-               "{} is {}, and Discord takes {limit} here. It would go to {host}, where anyone with \
-                its link can open it.",
+               "{} is {}, and Discord takes {limit} here. It would go to {host}, where anyone \
+                with its link can open it.",
                file.name(),
                size(file.size()),
             ),
@@ -409,7 +409,12 @@ fn watch_refused(refused: Refused) {
    } else if REFUSED.with_borrow(Option::is_none) {
       match on_refused_files(Task::Refused.into()) {
          Ok(watch) => REFUSED.set(Some(watch)),
-         Err(why) => log_write(Level::Info, &format!("files too large stay with Discord: {why}")),
+         Err(why) => {
+            log_write(
+               Level::Info,
+               &format!("files too large stay with Discord: {why}"),
+            )
+         },
       }
    }
 }
@@ -639,7 +644,7 @@ struct FileUpload;
    description: "Uploads a file with /upload or a button to poo.wang, which keeps it itself or on \
                  Litterbox, and sends its link, which anyone who has it can open (Desktop and Android)",
    version: "1.0.0",
-   min_sunbird: "2026.12.24.1101",
+   min_sunbird: "2026.12.27.0923",
    author: "DarkPhilosophy",
 )]
 impl Plugin for FileUpload {

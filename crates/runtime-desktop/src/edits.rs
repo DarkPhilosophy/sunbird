@@ -262,11 +262,7 @@ pub unsafe fn building(
 
 /// The innermost row among the last children under `column`, which ends in
 /// "Dismiss message".
-fn last_row(
-   fns: &Fns,
-   children: &[[*mut c_void; 2]],
-   column: *mut c_void,
-) -> Option<*mut c_void> {
+fn last_row(fns: &Fns, children: &[[*mut c_void; 2]], column: *mut c_void) -> Option<*mut c_void> {
    // GPUI's `FlexDirection::Column`.
    const COLUMN: u8 = 1;
    let mut at = column;
@@ -319,8 +315,7 @@ fn link(fns: &Fns, message: u64, label: &str) -> Option<*mut c_void> {
       }
    });
    // SAFETY: live handles, each child with no parent yet.
-   Some(unsafe { (fns.child_node)((fns.child_node)(row, dot), name) })
-      .filter(|row| !row.is_null())
+   Some(unsafe { (fns.child_node)((fns.child_node)(row, dot), name) }).filter(|row| !row.is_null())
 }
 
 /// A bar filled `done` of the way, 0 to 1.
