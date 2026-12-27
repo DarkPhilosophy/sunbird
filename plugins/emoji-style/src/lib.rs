@@ -108,7 +108,7 @@ struct EmojiStyle;
    grants: [],
    description: "Change how standard emoji look",
    version: "0.1.0",
-   author: "Sunbird contributors",
+   author: "DarkPhilosophy",
    min_sunbird: "2026.12.27.1953",
    restart: true,
 )]
