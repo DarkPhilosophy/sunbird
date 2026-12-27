@@ -11,7 +11,10 @@
 //! [`button_pressed`].
 
 use std::{
-   cell::Cell,
+   cell::{
+      Cell,
+      RefCell,
+   },
    ffi::c_void,
    sync::{
       Mutex,
@@ -48,13 +51,26 @@ static EDITORS: Mutex<Vec<(FocusId, u64)>> = Mutex::new(Vec::new());
 /// suggestion list that time.
 static MESSAGE_BOXES: Mutex<Vec<(u64, bool)>> = Mutex::new(Vec::new());
 
+/// A press on a plugin's button, from which [`press_over`] took the focus back.
+struct Press {
+   /// The address of its window. A popped out call draws our dialogs too.
+   window: usize,
+   /// The button's platform id.
+   id:     u64,
+   left:   FocusId,
+   button: FocusId,
+   /// Whether a key was pressed since.
+   typed:  bool,
+}
+
 thread_local! {
-   /// What the press being dispatched is about to take the focus from.
-   static LEFT: Cell<Option<FocusId>> = const { Cell::new(None) };
-   /// The same with what took it, until a key is pressed.
-   static TAKEN: Cell<Option<(FocusId, FocusId)>> = const { Cell::new(None) };
-   /// What gets the focus back once our dialog is closed.
-   static BEHIND: Cell<Option<FocusId>> = const { Cell::new(None) };
+   /// The button being pressed and what it is about to take the focus from.
+   static LEFT: Cell<Option<(u64, FocusId)>> = const { Cell::new(None) };
+   /// The last press, until its dialog is drawn.
+   static TAKEN: RefCell<Option<Press>> = const { RefCell::new(None) };
+   /// The window our dialog is in, and what gets the focus back once it is
+   /// closed.
+   static BEHIND: RefCell<Option<(usize, FocusId)>> = const { RefCell::new(None) };
 }
 
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
@@ -202,16 +218,16 @@ fn suggests(id: FocusId) -> Option<bool> {
       .find_map(|&(known, suggesting)| (known == entity).then_some(suggesting))
 }
 
-/// Notes what has the focus of `window` as a plugin's button is pressed. The
-/// wrapper with the button's tooltip, which is Discord's, takes it next, and
-/// [`press_over`] gives it back.
+/// Notes what has the focus of `window` as the plugin button `id` is pressed.
+/// The wrapper with the button's tooltip, which is Discord's, takes it next,
+/// and [`press_over`] gives it back.
 ///
 /// # Safety
 ///
 /// `window` is the live `&Window` the press is dispatched to.
-pub unsafe fn button_pressed(window: *const c_void) {
+pub unsafe fn button_pressed(window: *const c_void, id: u64) {
    // SAFETY: forwarded from the caller.
-   LEFT.set(unsafe { focused(window) });
+   LEFT.set(unsafe { focused(window) }.map(|left| (id, left)));
 }
 
 /// Gives the focus back that a press on a plugin's button took.
@@ -220,37 +236,46 @@ pub unsafe fn button_pressed(window: *const c_void) {
 ///
 /// `window` is the live `&mut Window` an input was just dispatched to.
 pub unsafe fn press_over(window: *mut c_void) {
-   let Some((left, slot)) = LEFT.take().zip(slot(window)) else {
+   let Some(((id, left), slot)) = LEFT.take().zip(slot(window)) else {
       return;
    };
    // SAFETY: the caller's live `Window`.
    unsafe {
-      TAKEN.set(Some((left, slot.read_unaligned())));
+      TAKEN.set(Some(Press {
+         window: window.addr(),
+         id,
+         left,
+         button: slot.read_unaligned(),
+         typed: false,
+      }));
       slot.write_unaligned(left);
    }
 }
 
 /// Lets a dialog that a plugin's button opened keep keys from the text behind
 /// it, and returns whether the focus moved. Our dialogs have no focus of their
-/// own, so the button has it while one is `open`.
+/// own, so the button has it while one is `open`. After a key it has to be the
+/// button's `own`, one its plugin opened: any other came up while typing.
 ///
 /// # Safety
 ///
 /// `window` is the live `&mut Window` the dialog is drawn into, or was.
-pub unsafe fn dialog_drawn(window: *mut c_void, open: bool) -> bool {
+pub unsafe fn dialog_drawn(window: *mut c_void, open: bool, own: impl FnOnce(u64) -> bool) -> bool {
    // SAFETY: the caller's live `Window`.
    let now = unsafe { focused(window) };
    let next = if open {
-      TAKEN.take().and_then(|(left, button)| {
-         (now == Some(left)).then(|| {
-            BEHIND.set(Some(left));
-            button
-         })
+      let press = TAKEN.with_borrow_mut(|taken| {
+         taken.take_if(|press| press.window == window.addr() && (!press.typed || own(press.id)))
+      });
+      press.filter(|press| now == Some(press.left)).map(|press| {
+         BEHIND.set(Some((press.window, press.left)));
+         press.button
       })
    } else {
+      let behind = BEHIND.with_borrow_mut(|behind| behind.take_if(|(at, _)| *at == window.addr()));
       // A message box that has the focus by now is in a channel opened from
       // the dialog.
-      BEHIND.take().filter(|_| now.and_then(suggests).is_none())
+      behind.filter(|_| now.and_then(suggests).is_none()).map(|(_, left)| left)
    };
    let Some((next, slot)) = next.zip(slot(window)) else {
       return false;
@@ -260,9 +285,14 @@ pub unsafe fn dialog_drawn(window: *mut c_void, open: bool) -> bool {
    true
 }
 
-/// Notes a key, after which a dialog that opens is not the button's.
+/// Notes a key, after which a dialog is the button's only if its plugin opened
+/// it.
 pub fn key_pressed() {
-   TAKEN.set(None);
+   TAKEN.with_borrow_mut(|taken| {
+      if let Some(press) = taken {
+         press.typed = true;
+      }
+   });
 }
 
 #[cfg(test)]
@@ -274,10 +304,11 @@ mod tests {
    const BUTTON: FocusId = [1, 3];
    const DONE: FocusId = [1, 4];
    const OTHER_TEXT: FocusId = [1, 5];
+   /// The button's platform id.
+   const ID: u64 = 7;
 
-   #[test]
-   fn a_press_on_a_button_leaves_the_focus_where_it_was() {
-      // The window is just the slot.
+   /// A window is just the slot.
+   fn known() {
       let _ = FOCUS.set(RichTextFocus {
          observer: 0,
          args:     ObserverArgs::Captures,
@@ -285,6 +316,27 @@ mod tests {
          handle:   0,
          focused:  0,
       });
+   }
+
+   /// Presses the button in the window `slot` while `from` has the focus.
+   ///
+   /// # Safety
+   ///
+   /// `slot` is live.
+   unsafe fn press(slot: *mut FocusId, from: FocusId) -> FocusId {
+      // SAFETY: forwarded from the caller.
+      unsafe {
+         slot.write(from);
+         button_pressed(slot.cast(), ID);
+         slot.write(BUTTON);
+         press_over(slot.cast());
+         slot.read()
+      }
+   }
+
+   #[test]
+   fn a_press_on_a_button_leaves_the_focus_where_it_was() {
+      known();
       for (id, entity) in [(TEXT, 10), (SEARCH, 20), (OTHER_TEXT, 30)] {
          remember(&EDITORS, (id, entity), |(known, _)| *known == id);
       }
@@ -301,18 +353,13 @@ mod tests {
       // SAFETY: the slot outlives every use.
       let focus = |id| unsafe { slot.write(id) };
       // SAFETY: as above.
-      let press = |from| unsafe {
-         slot.write(from);
-         button_pressed(slot.cast());
-         slot.write(BUTTON);
-         press_over(slot.cast());
-         slot.read()
-      };
+      let press = |from| unsafe { press(slot, from) };
       // SAFETY: as above.
-      let dialog = |open| unsafe {
-         dialog_drawn(slot.cast(), open);
+      let dialog_of = |plugin, open| unsafe {
+         dialog_drawn(slot.cast(), open, |id| id == plugin);
          slot.read()
       };
+      let dialog = |open| dialog_of(0, open);
       assert_eq!(press([0, 0]), BUTTON, "nothing had it");
       for had in [TEXT, SEARCH] {
          assert_eq!(press(had), had, "typing goes on");
@@ -334,5 +381,24 @@ mod tests {
       key_pressed();
       assert_eq!(dialog(true), TEXT, "a dialog opened later in another way");
       assert_eq!(dialog(false), TEXT);
+      assert_eq!(dialog_of(ID, true), BUTTON, "the button's, which took a while");
+      assert_eq!(dialog(false), TEXT);
+   }
+
+   #[test]
+   fn a_dialog_moves_the_focus_only_where_its_button_is() {
+      known();
+      let (mut main, mut popout) = (TEXT, SEARCH);
+      let [first, second] = [&raw mut main, &raw mut popout];
+      // SAFETY: both outlive every use.
+      let drawn = |open| unsafe {
+         dialog_drawn(second.cast(), open, |_| false);
+         dialog_drawn(first.cast(), open, |_| false);
+         (first.read(), second.read())
+      };
+      // SAFETY: as above.
+      unsafe { press(first, TEXT) };
+      assert_eq!(drawn(true), (BUTTON, SEARCH));
+      assert_eq!(drawn(false), (TEXT, SEARCH));
    }
 }

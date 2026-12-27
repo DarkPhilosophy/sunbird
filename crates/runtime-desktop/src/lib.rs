@@ -274,6 +274,18 @@ static MOUNTED: LazyLock<Mutex<HashMap<u64, MountSlot>>> = LazyLock::new(Mutex::
 /// The modal each open wasm page is drawn in, by the page's id.
 static PAGES: LazyLock<Mutex<HashMap<u64, u64>>> = LazyLock::new(Mutex::default);
 
+/// Whether the plugin with button `button` opened the page the modal `shown`
+/// draws.
+#[cfg(any(x86_desktop, target_os = "macos"))]
+fn page_by(shown: u64, button: u64) -> bool {
+   let page = PAGES
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .iter()
+      .find_map(|(&page, &modal)| (modal == shown).then_some(page));
+   page.is_some_and(|page| phoenix_runtime::wasm_page_by(page, button))
+}
+
 /// What a wasm plugin's `floating-panel` record draws around its nodes.
 const fn panel_chrome(look: &FloatingPanelLook) -> floating_panels::Chrome {
    floating_panels::Chrome {

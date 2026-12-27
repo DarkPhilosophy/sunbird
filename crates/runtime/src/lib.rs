@@ -816,6 +816,12 @@ pub fn wasm_page_event(page: u64, event: PageEvent) {
    wasm::pages::event(page, event);
 }
 
+/// Whether the plugin that mounted wasm button `button` shows wasm page `page`.
+#[must_use]
+pub fn wasm_page_by(page: u64, button: u64) -> bool {
+   wasm::pages::is_by(page, button)
+}
+
 /// Tells the plugin behind wasm profile tab `tab` that it opened on `user`.
 pub fn wasm_tab_opened(tab: u64, user: u64) {
    wasm::tabs::opened(tab, user);

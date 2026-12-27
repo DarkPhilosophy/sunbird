@@ -652,6 +652,13 @@ pub(crate) fn is_open(id: u64) -> bool {
    lock(&PAGES).contains_key(&id)
 }
 
+/// Whether the plugin that mounted button `button` shows page `id`.
+pub(crate) fn is_by(id: u64, button: u64) -> bool {
+   crate::wasm::imports::mounted_by(button).is_some_and(|session| {
+      lock(&PAGES).get(&id).is_some_and(|page| page.session.ptr_eq(&session))
+   })
+}
+
 /// Forgets page `id`, closing it on screen when the plugin asked.
 pub(crate) fn close(id: u64) {
    let Some(page) = lock(&PAGES).remove(&id) else {

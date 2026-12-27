@@ -1177,7 +1177,7 @@ pub mod buttons {
                #[cfg(any(x86_desktop, target_os = "macos"))]
                if button.is_some() {
                   // SAFETY: GPUI lends this listener the live Window.
-                  unsafe { crate::ctrl_enter::button_pressed(window) };
+                  unsafe { crate::ctrl_enter::button_pressed(window, id) };
                }
                None
             };

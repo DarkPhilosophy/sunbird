@@ -144,6 +144,9 @@ unsafe fn detour(window: *mut c_void, event: *mut u8, app: *mut c_void) -> (bool
    if let Some(result) =
       unsafe { crate::autoscroll::input(window, event, app, layout.tag, *DROP_EVENT.wait()) }
    {
+      // Autoscroll hands a middle press on itself.
+      // SAFETY: the dispatcher's window stays live until it returns.
+      unsafe { crate::ctrl_enter::press_over(window) };
       return result;
    }
    let mut copy = false;

@@ -2696,6 +2696,12 @@ impl Page<'_> {
       &self.spec.title
    }
 
+   /// Whether the plugin that mounted `button` opened it.
+   #[must_use]
+   pub fn is_by(&self, button: &Button<'_>) -> bool {
+      phoenix_runtime::wasm_page_by(self.id, button.id)
+   }
+
    fn nodes(&self) -> Vec<&PageNode> {
       let mut found = Vec::new();
       let mut rest = Vec::new();
