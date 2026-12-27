@@ -85,6 +85,11 @@ pub enum Hold {
    Folders(FolderAct),
    VoiceSpectrum,
    VoiceWave,
+   /// `YouTube` embeds strip their ads ([`crate::embed_script`]).
+   YoutubeEmbedAds,
+   /// Refused `YouTube` embeds reopen on `youtube-nocookie.com`
+   /// ([`crate::embed_script`]).
+   YoutubeEmbedUnblock,
 }
 
 struct Held {
@@ -136,6 +141,8 @@ impl Hold {
          Self::PlainFolders => "server folders",
          Self::Folders(_) => "server folder toggles",
          Self::VoiceSpectrum | Self::VoiceWave => "voice messages",
+         Self::YoutubeEmbedAds => "YouTube embed ads",
+         Self::YoutubeEmbedUnblock => "refused YouTube embeds",
       }
    }
 }
@@ -261,6 +268,10 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::HiddenCalls => call_buttons::ready(),
       Hold::HiddenRow(_) => composer::buttons::ids_hooked(),
       Hold::HiddenCount(_) | Hold::CallIdleOff(_) | Hold::NoF1 => true,
+      #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+      Hold::YoutubeEmbedAds | Hold::YoutubeEmbedUnblock => crate::embed_script::hooked(),
+      #[cfg(not(all(x86_desktop, any(windows, target_os = "linux"))))]
+      Hold::YoutubeEmbedAds | Hold::YoutubeEmbedUnblock => false,
    };
    note(owner, &hold, taken);
    if !taken {
@@ -347,7 +358,9 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::Sound(..)
          | Hold::IdleTimeout(_)
          | Hold::HiddenCount(_)
-         | Hold::CallIdleOff(_) => {},
+         | Hold::CallIdleOff(_)
+         | Hold::YoutubeEmbedAds
+         | Hold::YoutubeEmbedUnblock => {},
       }
       false
    });
@@ -435,4 +448,11 @@ fn apply(held: &[Held]) {
       if let Hold::HiddenRow(row) = entry.hold { Some(row) } else { None }
    }));
    phoenix_ui_desktop::take_f1(held.iter().any(|entry| entry.hold == Hold::NoF1));
+   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+   crate::embed_script::set(
+      held.iter().any(|entry| entry.hold == Hold::YoutubeEmbedAds),
+      held
+         .iter()
+         .any(|entry| entry.hold == Hold::YoutubeEmbedUnblock),
+   );
 }

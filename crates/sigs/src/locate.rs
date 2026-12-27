@@ -48,6 +48,8 @@ pub mod folder_icon;
 #[cfg(desktop_locators)]
 pub mod elements;
 #[cfg(desktop_locators)]
+pub mod embed_script;
+#[cfg(desktop_locators)]
 pub mod mouse_input;
 #[cfg(desktop_locators)]
 pub mod paint;
@@ -95,6 +97,8 @@ pub mod profile_roles;
 pub mod profiles;
 #[cfg(desktop_locators)]
 pub mod rail;
+#[cfg(desktop_locators)]
+pub mod reaction_pill;
 #[cfg(desktop_locators)]
 pub mod reactions;
 #[cfg(desktop_locators)]
@@ -1030,6 +1034,16 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "embed script",
+      families: DESKTOP,
+      run:      |ix| {
+         on_profiles_target(ix, || {
+            embed_script::embed_script(ix).map(|found| format!("{found:x?}"))
+         })
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "unloaded user check",
       families: DESKTOP,
       run:      |ix| user_link::open_unloaded_users(ix).map(|patch| format!("{patch:x?}")),
@@ -1465,6 +1479,16 @@ pub const LOCATORS: &[Locator] = &[
             hookable(ix, found.wayland)?,
             hookable(ix, found.x11)?
          ))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "reaction pill",
+      families: DESKTOP,
+      run:      |ix| {
+         on_profiles_target(ix, || {
+            reaction_pill::reaction_pill(ix).map(|found| format!("{found:x?}"))
+         })
       },
    },
    #[cfg(desktop_locators)]

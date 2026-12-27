@@ -17,14 +17,14 @@ struct Options {
    #[setting(
       key = "spectrum",
       title = "Spectrum",
-      description = "Each bar is as tall as its pitch is loud, low ones on the left",
+      description = "Show the volume at each frequency, from low to high",
       default = true
    )]
    spectrum: bool,
    #[setting(
       key = "wave",
       title = "Wave",
-      description = "A line over the bars",
+      description = "Draw the waveform over the bars",
       default = false
    )]
    wave:     bool,
@@ -54,10 +54,11 @@ struct AudioSpectrum;
 #[sunbird_sdk::plugin(
    settings: Options,
    grants: [],
-   description: "Draws voice messages while they play or are recorded, as a spectrum, a wave or both",
-   version: "0.1.0",
+   description: "Show a live spectrum, waveform or both when playing or recording voice messages",
+   version: "0.2.0",
    platform: ["windows-x86_64", "linux-x86_64"],
-   min_sunbird: "2026.12.25.2229",
+   min_sunbird: "2026.12.27.0322",
+   enabled: false,
    author: "DarkPhilosophy",
 )]
 impl Plugin for AudioSpectrum {

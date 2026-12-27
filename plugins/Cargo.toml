@@ -6,6 +6,7 @@ members  = [
   "anonymise-file-names",
   "audio-spectrum",
   "better-folders",
+  "better-youtube-embeds",
   "bigger-stream-preview",
   "block-keywords",
   "blur-nsfw",
@@ -34,6 +35,7 @@ members  = [
   "fix-embeds",
   "font-changer",
   "game-activity-toggle",
+  "gif-links",
   "gif-names",
   "gif-paste",
   "gif-shuffle",
@@ -93,6 +95,7 @@ members  = [
   "view-raw",
   "voice-indicator",
   "voice-message-button",
+  "who-reacted",
 ]
 resolver = "3"
 

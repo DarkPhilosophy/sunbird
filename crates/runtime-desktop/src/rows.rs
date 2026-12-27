@@ -33,6 +33,7 @@ fn needs_message() -> bool {
       || crate::double_click::active()
       || crate::accessories::active()
       || crate::members::HEADERS.active()
+      || phoenix_runtime::wasm_decorates(phoenix_runtime::Decoration::MessageReactions)
 }
 
 /// Notes the message a row is about to render. It is serialized once per

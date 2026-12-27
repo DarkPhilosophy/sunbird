@@ -10,4 +10,6 @@ scenario!(draws_what_is_chosen, |app| {
    ]);
    app.setting("spectrum").switch(false);
    assert_eq!(app.tweaks(), [Tweak::VoiceMessageWave]);
+   app.setting("wave").switch(false);
+   assert!(app.tweaks().is_empty());
 });

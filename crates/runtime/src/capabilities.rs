@@ -119,7 +119,9 @@ impl TryFrom<Tweak> for MobileTweak {
          | Tweak::PlainFolderIcons
          | Tweak::Folders(_)
          | Tweak::VoiceMessageSpectrum
-         | Tweak::VoiceMessageWave => Err(UiRefusal::NotOnThisPlatform),
+         | Tweak::VoiceMessageWave
+         | Tweak::YoutubeEmbedAds
+         | Tweak::YoutubeEmbedUnblock => Err(UiRefusal::NotOnThisPlatform),
       }
    }
 }
@@ -147,7 +149,10 @@ impl Tweak {
          {
             Err(UiRefusal::NotOnThisPlatform)
          },
-         Self::VoiceMessageSpectrum | Self::VoiceMessageWave
+         Self::VoiceMessageSpectrum
+         | Self::VoiceMessageWave
+         | Self::YoutubeEmbedAds
+         | Self::YoutubeEmbedUnblock
             if arch != "x86_64" || !matches!(os, "windows" | "linux") =>
          {
             Err(UiRefusal::NotOnThisPlatform)
@@ -225,6 +230,22 @@ mod tests {
          MobileTweak::try_from(Tweak::IdleTimeout(30)),
          Err(UiRefusal::NotOnThisPlatform)
       ));
+   }
+
+   #[test]
+   fn youtube_embed_tweaks_require_windows_or_linux_x64() {
+      for name in ["youtube-embed-ads", "youtube-embed-unblock"] {
+         let tweak = name.parse::<Tweak>().unwrap();
+         for os in ["windows", "linux"] {
+            assert!(tweak.check_desktop((os, "x86_64")).is_ok());
+            assert!(tweak.check_desktop((os, "aarch64")).is_err());
+         }
+         for os in ["macos", "android", "ios"] {
+            assert!(tweak.check_desktop((os, "x86_64")).is_err());
+            assert!(tweak.check_desktop((os, "aarch64")).is_err());
+         }
+         assert!(MobileTweak::try_from(tweak).is_err());
+      }
    }
 
    #[test]
