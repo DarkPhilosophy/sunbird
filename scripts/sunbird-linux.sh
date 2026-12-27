@@ -505,6 +505,10 @@ case \$build in
       fi
       ;;
 esac
+# Discord's own tray icon can be turned off in Sunbird's settings.
+if grep -qx 'discord_tray_icon=false' "\$conf" 2>/dev/null; then
+   set -- --no-tray "\$@"
+fi
 export LD_PRELOAD="\$home/libphoenix.so\${LD_PRELOAD:+:\$LD_PRELOAD}"
 EOF
 if [ -n "$runner" ]; then
