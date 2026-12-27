@@ -48,6 +48,35 @@ fn key(stem: &str) -> Option<String> {
    (!key.is_empty()).then_some(key)
 }
 
+/// Whether every chunk is there and undamaged, with picture data and an end.
+fn whole_png(png: &[u8]) -> bool {
+   let mut rest = &png[8..];
+   let mut drawn = false;
+   while let Some((head, tail)) = rest.split_first_chunk::<4>() {
+      let len = u32::from_be_bytes(*head) as usize;
+      // The type and the data, which the checksum after them covers.
+      let Some((chunk, tail)) = len
+         .checked_add(4)
+         .and_then(|len| tail.split_at_checked(len))
+      else {
+         return false;
+      };
+      let Some((sum, tail)) = tail.split_first_chunk::<4>() else {
+         return false;
+      };
+      if crc32fast::hash(chunk) != u32::from_be_bytes(*sum) {
+         return false;
+      }
+      match &chunk[..4] {
+         b"IDAT" => drawn |= len > 0,
+         b"IEND" => return drawn,
+         _ => {},
+      }
+      rest = tail;
+   }
+   false
+}
+
 impl Pack {
    pub fn read(file: File, names: &[String]) -> Result<Self, String> {
       let mut bytes = Vec::new();
@@ -132,10 +161,13 @@ impl Pack {
       }
       if !png {
          let svg = String::from_utf8(data).ok()?;
-         return svg.contains("<svg").then_some(svg);
+         // A file cut short would leave a hole where Discord's picture could
+         // be.
+         let whole = svg.contains("</svg>") || svg.trim_end().ends_with("/>");
+         return (svg.contains("<svg") && whole).then_some(svg);
       }
       // Discord expects SVG even when the artwork is a bitmap.
-      if !data.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR") {
+      if !data.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR") || !whole_png(&data) {
          return None;
       }
       for offset in [16, 20] {
@@ -201,12 +233,43 @@ mod tests {
       }
    }
 
+   fn png(chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+      let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+      for (kind, data) in chunks {
+         let body = [&kind[..], data].concat();
+         png.extend(u32::try_from(data.len()).unwrap().to_be_bytes());
+         png.extend(&body);
+         png.extend(crc32fast::hash(&body).to_be_bytes());
+      }
+      png
+   }
+
    #[test]
    fn corrupt_art_falls_back_without_losing_other_entries() {
-      let zip = archive(&[("1f600.png", b"not PNG"), ("1f601.svg", b"<svg/>")]);
-      let pack = Pack::open(zip, &["1f600".into(), "1f601".into()]).unwrap();
-      assert!(pack.picture("1f600").is_none());
-      assert_eq!(pack.picture("1f601").as_deref(), Some("<svg/>"));
+      let head: (&[u8; 4], &[u8]) = (b"IHDR", b"\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0");
+      let good = png(&[head, (b"IDAT", b"pixels"), (b"IEND", b"")]);
+      let mut damaged = good.clone();
+      let at = damaged
+         .windows(6)
+         .position(|part| part == b"pixels")
+         .unwrap();
+      damaged[at] ^= 1;
+      let zip = archive(&[
+         ("1f600.png", b"not PNG"),
+         ("1f601.svg", b"<svg/>"),
+         ("1f602.png", &good),
+         ("1f603.png", &damaged),
+         ("1f604.png", &good[..good.len() - 12]),
+         ("1f605.png", &png(&[head, (b"IEND", b"")])),
+         ("1f606.svg", b"<svg><path d="),
+      ]);
+      let names = [
+         "1f600", "1f601", "1f602", "1f603", "1f604", "1f605", "1f606",
+      ]
+      .map(str::to_owned);
+      let pack = Pack::open(zip, &names).unwrap();
+      let drawn = names.map(|name| pack.picture(&name).is_some());
+      assert_eq!(drawn, [false, true, true, false, false, false, false]);
    }
 
    #[test]
