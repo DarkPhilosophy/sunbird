@@ -68,7 +68,7 @@ async fn post(job: &Job, fields: &[(&str, &str)]) -> Result<String, String> {
    let step = "upload a file";
    // Nobody picks what is in the file to end the part early: that takes the
    // moment of the upload.
-   let boundary = format!("sunbird-{:016x}", now().wrapping_mul(0x9E37_79B9_7F4A_7C15));
+   let boundary = format!("----{:016x}", now().wrapping_mul(0x9E37_79B9_7F4A_7C15));
    let mut head = String::new();
    for (name, value) in fields {
       head += &format!(
@@ -96,8 +96,9 @@ async fn post(job: &Job, fields: &[(&str, &str)]) -> Result<String, String> {
             "Content-Type".to_owned(),
             format!("multipart/form-data; boundary={boundary}"),
          ),
-         // It hangs up on a client that names itself nowhere.
-         ("User-Agent".to_owned(), "Sunbird".to_owned()),
+         // It hangs up on a request without one. This one says nothing about
+         // who uploads.
+         ("User-Agent".to_owned(), "Mozilla/5.0".to_owned()),
       ],
       body:    None,
    };
