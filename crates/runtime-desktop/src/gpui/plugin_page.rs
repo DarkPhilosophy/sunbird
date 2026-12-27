@@ -80,7 +80,7 @@ pub(super) fn open(name: &str, window: *mut c_void, app: *mut c_void) {
    if let Some(spec) = page(name, tree) {
       crate::modal::prime_page(&spec, app, window);
       let free = Arc::new(move || crate::modal::recycle_page_later(None, &[tree]));
-      let id = crate::modal::open_page_freeing(spec, free);
+      let id = crate::modal::open_page_freeing(spec, free, Vec::new());
       *PLUGIN_PAGE.lock().unwrap_or_else(PoisonError::into_inner) = Some(PluginPage {
          id,
          tree,

@@ -2687,26 +2687,45 @@ pub fn open_page(spec: PageModalSpec) -> u64 {
 }
 
 type OnClose = Arc<dyn Fn() + Send + Sync>;
+type Closing = (u64, OnClose, bool, Vec<u64>);
 
 /// What runs when the user closes the page with this id (its Close button or
-/// the scrim), but not when [`close_page`] closes it, and whether it also
-/// runs when another page takes this one's place.
-static ON_CLOSE: Mutex<Option<(u64, OnClose, bool)>> = Mutex::new(None);
+/// the scrim), but not when [`close_page`] closes it, whether it also runs when
+/// another page takes this one's place, and the message box buttons of the
+/// JavaScript plugin that opened it.
+static ON_CLOSE: Mutex<Option<Closing>> = Mutex::new(None);
 
 /// [`open_page`], running `on_close` on a worker thread when the user closes
 /// it. Only the newest page keeps its `on_close`.
 pub fn open_page_closing(spec: PageModalSpec, on_close: Option<OnClose>) -> u64 {
-   open_page_with(spec, on_close, false)
+   open_page_with(spec, on_close, false, Vec::new())
 }
 
 /// [`open_page_closing`] for a page whose `on_close` frees what it holds,
 /// which also runs when another page replaces it. A dialog over it only
 /// covers it. The cleanup has to bear running after its own [`close_page`].
-pub fn open_page_freeing(spec: PageModalSpec, on_close: OnClose) -> u64 {
-   open_page_with(spec, Some(on_close), true)
+/// `buttons` are the message box buttons of the JavaScript plugin opening it.
+pub fn open_page_freeing(spec: PageModalSpec, on_close: OnClose, buttons: Vec<u64>) -> u64 {
+   open_page_with(spec, Some(on_close), true, buttons)
 }
 
-fn open_page_with(spec: PageModalSpec, on_close: Option<OnClose>, on_replace: bool) -> u64 {
+/// Whether the JavaScript plugin with button `button` opened page `id`. Read
+/// from GPUI's thread, which must not wait for the engine.
+#[cfg(any(x86_desktop, target_os = "macos"))]
+pub fn page_by(id: u64, button: u64) -> bool {
+   ON_CLOSE
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .as_ref()
+      .is_some_and(|(page, .., buttons)| *page == id && buttons.contains(&button))
+}
+
+fn open_page_with(
+   spec: PageModalSpec,
+   on_close: Option<OnClose>,
+   on_replace: bool,
+   buttons: Vec<u64>,
+) -> u64 {
    /// Held from the swap of the close slot to the page going on screen: a
    /// page opened between the two would free one that then ends up shown.
    static OPENING: Mutex<()> = Mutex::new(());
@@ -2715,13 +2734,13 @@ fn open_page_with(spec: PageModalSpec, on_close: Option<OnClose>, on_replace: bo
    let id = NEXT_PAGE_ID.fetch_add(1, Ordering::Relaxed);
    let replaced = std::mem::replace(
       &mut *ON_CLOSE.lock().unwrap_or_else(PoisonError::into_inner),
-      on_close.map(|run| (id, run, on_replace)),
+      on_close.map(|run| (id, run, on_replace, buttons)),
    );
    set_active(ActiveModal::Page { id, spec });
    drop(opening);
    // Off this thread, like a close, since the caller can be a plugin holding
    // the engine the cleanup takes.
-   if let Some((_, run, true)) = replaced {
+   if let Some((_, run, true, _)) = replaced {
       page_work(move || run());
    }
    id
@@ -2731,7 +2750,7 @@ fn open_page_with(spec: PageModalSpec, on_close: Option<OnClose>, on_replace: bo
 fn take_on_close(id: u64) -> Option<OnClose> {
    let mut slot = ON_CLOSE.lock().unwrap_or_else(PoisonError::into_inner);
    if slot.as_ref().is_some_and(|(page, ..)| *page == id) {
-      slot.take().map(|(_, run, _)| run)
+      slot.take().map(|(_, run, ..)| run)
    } else {
       None
    }
@@ -7356,6 +7375,33 @@ mod tests {
 
       super::clear_modal_selects();
       assert!(super::lookup_modal_action(id).is_none());
+   }
+
+   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[test]
+   fn a_page_belongs_to_the_buttons_it_was_opened_with() {
+      use std::sync::Arc;
+
+      use super::{
+         PageModalSpec,
+         close_page,
+         open_page,
+         open_page_freeing,
+      };
+
+      let spec = || {
+         PageModalSpec {
+            title:    String::new(),
+            sections: Vec::new(),
+            frames:   Vec::new(),
+         }
+      };
+      let page = open_page_freeing(spec(), Arc::new(|| {}), vec![7]);
+      assert!(crate::page_by(page, 7));
+      assert!(!crate::page_by(page, 8), "another plugin's button");
+      let next = open_page(spec());
+      assert!(!crate::page_by(next, 7), "a page of our own");
+      close_page(next);
    }
 
    #[test]

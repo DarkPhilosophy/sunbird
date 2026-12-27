@@ -2191,6 +2191,15 @@ fn open_page<'js>(
       modal::recycle_page_later(Some(page_id), &[]);
       forget_page_callbacks(page_id);
    });
+   let buttons = ctx.userdata::<Desktop<'js>>().map_or_default(|registry| {
+      registry
+         .composer_buttons
+         .borrow()
+         .iter()
+         .filter(|(_, owner, _)| owner == plugin)
+         .map(|(id, ..)| *id)
+         .collect()
+   });
    let modal_id = modal::open_page_freeing(
       PageModalSpec {
          title,
@@ -2198,6 +2207,7 @@ fn open_page<'js>(
          frames,
       },
       dismissed,
+      buttons,
    );
    if let Some(registry) = ctx.userdata::<Desktop<'js>>() {
       *registry.open_page.borrow_mut() = Some(OpenPage {

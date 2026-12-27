@@ -283,7 +283,10 @@ fn page_by(shown: u64, button: u64) -> bool {
       .unwrap_or_else(PoisonError::into_inner)
       .iter()
       .find_map(|(&page, &modal)| (modal == shown).then_some(page));
-   page.is_some_and(|page| phoenix_runtime::wasm_page_by(page, button))
+   page.map_or_else(
+      || modal::page_by(shown, button),
+      |page| phoenix_runtime::wasm_page_by(page, button),
+   )
 }
 
 /// What a wasm plugin's `floating-panel` record draws around its nodes.
