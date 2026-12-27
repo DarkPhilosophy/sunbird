@@ -352,6 +352,23 @@ scenario!(says_when_the_account_has_no_session, |app| {
    assert_eq!(app.requests(), [reservation(channel)]);
 });
 
+scenario!(never_retries_as_the_front_account_when_the_sender_signs_out, |app| {
+   let channel = reserving(app);
+   app.web(UPLOAD, 200, &"");
+   app.switch_on_fetch(42);
+
+   // No session for the message after the upload succeeds.
+   clip(app, video("isom"), None);
+
+   assert_eq!(app.toasts(), [
+      UPLOADING,
+      "You signed out during the upload, so nothing was sent"
+   ]);
+   assert_eq!(senders(app), [app.me(); 3]);
+   assert_eq!(app.requests()[1], message(channel));
+   assert_eq!(sent(app).last(), cleaned_up(channel).last());
+});
+
 scenario!(sends_as_who_picked_the_file_after_a_switch, |app| {
    let channel = accepting(app, 200);
    app.switch_on_fetch(42);
