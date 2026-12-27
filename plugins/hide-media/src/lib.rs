@@ -77,8 +77,10 @@ use sunbird::plugin::{
       Mounted,
       Piece,
       Rendered,
+      UiError,
       add_media_action,
       add_message_action,
+      add_message_button,
       add_message_click,
       decorate,
    },
@@ -136,6 +138,13 @@ struct Options {
       default = true
    )]
    click:       bool,
+   #[setting(
+      key = "quickButton",
+      title = "Quick button",
+      description = "Hide or reveal media from the message toolbar (x86-64 desktop only)",
+      default = false
+   )]
+   quick:       bool,
 }
 
 const SHOW: u32 = 1;
@@ -204,6 +213,8 @@ thread_local! {
    static HOOKS: RefCell<Vec<Subscription>> = const { RefCell::new(Vec::new()) };
    static RESPONSES: RefCell<Vec<Interceptor>> = const { RefCell::new(Vec::new()) };
    static ACTIONS: RefCell<Vec<Action>> = const { RefCell::new(Vec::new()) };
+   /// The same two in the bar over a message.
+   static QUICK: RefCell<Vec<Action>> = const { RefCell::new(Vec::new()) };
    static MEDIA_BUTTON: RefCell<Option<MediaAction>> = const { RefCell::new(None) };
    static CLICKS: RefCell<Option<Mounted>> = const { RefCell::new(None) };
    /// Clicked hidden messages, until `deferred` shows their media.
@@ -1374,18 +1385,37 @@ async fn hide(message: &Message, from_media_button: bool) {
    }
 }
 
-fn action(label: &str, tag: u32) -> Result<Action, String> {
-   add_message_action(tag, &MessageAction {
+fn action(label: &str, icon: Option<&str>) -> MessageAction {
+   MessageAction {
       row:         Row {
          label:  label.to_owned(),
-         icon:   None,
+         icon:   icon.map(|name| Icon::Mana(name.to_owned())),
          danger: false,
       },
       priority:    0,
       conditional: true,
       children:    vec![],
-   })
-   .map_err(|err| err.name().to_owned())
+   }
+}
+
+fn sync_quick_button(options: &Options) {
+   if !options.quick {
+      QUICK.take();
+      return;
+   }
+   let buttons = [
+      (SHOW, "Show media", "Eye"),
+      (HIDE, "Hide media", "EyeSlash"),
+   ]
+   .into_iter()
+   .map(|(tag, label, icon)| add_message_button(tag, &action(label, Some(icon))))
+   .collect::<Result<Vec<_>, _>>();
+   QUICK.set(buttons.unwrap_or_else(|err| {
+      if !matches!(err, UiError::NotOnThisPlatform) {
+         write(Level::Warn, &format!("hide-media: no toolbar buttons: {}", err.name()));
+      }
+      Vec::new()
+   }));
 }
 
 /// Asks about clicks only while Click to show is on, since Discord waits on
@@ -1447,8 +1477,8 @@ struct HideMedia;
    // from, as Discord sent it.
    grants: [gateway, rewrite, discord_write, http],
    description: "Hides attachments, link previews and stickers until you show them",
-   version: "1.0.8",
-   min_sunbird: "2026.12.27.0232",
+   version: "1.0.9",
+   min_sunbird: "2026.12.27.0309",
    author: "DarkPhilosophy",
 )]
 impl Plugin for HideMedia {
@@ -1479,11 +1509,14 @@ impl Plugin for HideMedia {
       ]);
       DECORATOR.set(Some(decorate(0, Decoration::MessageContent.name(), 0)?));
       ACTIONS.set(vec![
-         action("Show media", SHOW)?,
-         action("Hide media", HIDE)?,
+         add_message_action(SHOW, &action("Show media", None))
+            .map_err(|err| err.name().to_owned())?,
+         add_message_action(HIDE, &action("Hide media", None))
+            .map_err(|err| err.name().to_owned())?,
       ]);
       let options = Options::load();
       sync_media_button(&options);
+      sync_quick_button(&options);
       sync_clicks(&options);
       defer(RECHECK, 0);
       cleanse(false).await;
@@ -1493,6 +1526,8 @@ impl Plugin for HideMedia {
    async fn setting_changed(key: OptionsKey, options: Options) {
       if matches!(key, OptionsKey::Click) {
          sync_clicks(&options);
+      } else if matches!(key, OptionsKey::Quick) {
+         sync_quick_button(&options);
       } else {
          if matches!(key, OptionsKey::Attachments | OptionsKey::Previews) {
             sync_media_button(&options);
@@ -1509,6 +1544,7 @@ impl Plugin for HideMedia {
       HOOKS.take();
       RESPONSES.take();
       DECORATOR.take();
+      QUICK.take();
       // A Hide Phoenix is running right now is given back too.
       while BUSY.with_borrow(|busy| !busy.is_empty()) {
          sleep(10).await;
