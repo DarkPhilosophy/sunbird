@@ -33,6 +33,7 @@ members  = [
   "fix-embeds",
   "font-changer",
   "game-activity-toggle",
+  "gif-links",
   "gif-names",
   "gif-paste",
   "gif-shuffle",

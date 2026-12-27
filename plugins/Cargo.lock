@@ -270,6 +270,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gif-links"
+version = "1.0.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "gif-names"
 version = "1.0.0"
 dependencies = [

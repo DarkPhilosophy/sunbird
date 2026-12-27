@@ -38,6 +38,7 @@ mod favorite_anything;
 mod fix_embeds;
 mod font_changer;
 mod game_activity_toggle;
+mod gif_links;
 mod gif_names;
 mod gif_paste;
 mod gif_shuffle;
