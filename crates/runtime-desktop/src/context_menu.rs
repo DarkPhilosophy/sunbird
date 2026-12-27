@@ -1610,7 +1610,21 @@ unsafe fn remember_message(message: *const u8, id: u64) {
    }
 }
 
-/// The JSON of message `id`, when the last menu was opened on it.
+/// Lets go of message `id` as the last menu had it, and of whether rows and
+/// buttons show for it, once its row shows a newer one.
+pub fn forget_message(id: u64) {
+   ASKED
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .invalidate_target(id);
+   MENU_MESSAGE
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .take_if(|(held, ..)| *held == id);
+}
+
+/// The JSON of message `id`, when the last menu was opened on it and it hasn't
+/// changed since.
 pub fn menu_message(id: u64) -> Option<String> {
    MENU_MESSAGE
       .lock()
@@ -2853,6 +2867,20 @@ mod tests {
       }
       assert_eq!(table.map.get(&token).copied(), Some(row));
       assert!(table.order.len() <= MAX_PENDING_CLICKS);
+   }
+
+   #[test]
+   fn a_message_changed_after_its_menu_is_read_from_its_row() {
+      let id = 1 << 41;
+      *MENU_MESSAGE.lock().unwrap() =
+         Some((id, std::time::Instant::now(), "at the menu".to_owned()));
+      crate::rows::note(id + 1, 1, Some("another".into()));
+      assert_eq!(message_json(MenuTarget::Message, id, 5), "at the menu");
+      let target = Target::Message { id, channel: 5 };
+      assert!(shown(7, target, || Some(true)));
+      crate::rows::note(id, 1, Some("since".into()));
+      assert_eq!(message_json(MenuTarget::Message, id, 5), "since");
+      assert!(!shown(7, target, || Some(false)));
    }
 
    #[test]

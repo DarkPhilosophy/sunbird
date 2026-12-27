@@ -73,6 +73,7 @@ impl PageControl {
 pub enum MobileTweak {
    StreamCodecs(Preferences),
    NoHaptics,
+   YoutubeEmbedAds,
    OpenUnloadedUsers,
    NoDeleteConfirm,
    FavoriteMedia,
@@ -87,6 +88,7 @@ impl TryFrom<Tweak> for MobileTweak {
       match tweak {
          Tweak::StreamCodecs(options) => Ok(Self::StreamCodecs(options)),
          Tweak::NoHaptics => Ok(Self::NoHaptics),
+         Tweak::YoutubeEmbedAds => Ok(Self::YoutubeEmbedAds),
          Tweak::OpenUnloadedUsers => Ok(Self::OpenUnloadedUsers),
          Tweak::NoDeleteConfirm => Ok(Self::NoDeleteConfirm),
          Tweak::FavoriteMedia => Ok(Self::FavoriteMedia),
@@ -105,6 +107,7 @@ impl TryFrom<Tweak> for MobileTweak {
          | Tweak::NativeTitlebar
          | Tweak::QuickReactions(_)
          | Tweak::SoundVolume(_)
+         | Tweak::SilenceAlert(_)
          | Tweak::IdleTimeout(_)
          | Tweak::SpotifyKeepPlayingInVoice
          | Tweak::SpotifyKeepActivityWhenIdle
@@ -113,7 +116,9 @@ impl TryFrom<Tweak> for MobileTweak {
          | Tweak::WheelLineHeight
          | Tweak::MiddleClickAutoscroll
          | Tweak::NoAnimationMessageFade
+         | Tweak::NoAnimationTypingDots
          | Tweak::RoleColors(_)
+         | Tweak::NoUnblockToJump
          | Tweak::CtrlEnterSend
          | Tweak::GifPaste
          | Tweak::ExpandedMessageToolbar
@@ -122,7 +127,6 @@ impl TryFrom<Tweak> for MobileTweak {
          | Tweak::HorizontalServers(_)
          | Tweak::PlainFolderIcons
          | Tweak::Folders(_)
-         | Tweak::YoutubeEmbedAds
          | Tweak::YoutubeEmbedUnblock => Err(UiRefusal::NotOnThisPlatform),
       }
    }
@@ -159,7 +163,11 @@ impl Tweak {
          {
             Err(UiRefusal::NotOnThisPlatform)
          },
-         Self::ExpandedMessageToolbar | Self::ActiveAccountBadge
+         Self::ExpandedMessageToolbar
+         | Self::ActiveAccountBadge
+         | Self::SilenceAlert(_)
+         | Self::NoUnblockToJump
+         | Self::NoAnimationTypingDots
             if (os, arch) != ("windows", "x86_64") =>
          {
             Err(UiRefusal::NotOnThisPlatform)
@@ -235,7 +243,7 @@ mod tests {
    }
 
    #[test]
-   fn youtube_embed_tweaks_require_windows_or_linux_x64() {
+   fn only_the_ad_filter_is_available_on_mobile() {
       for name in ["youtube-embed-ads", "youtube-embed-unblock"] {
          let tweak = name.parse::<Tweak>().unwrap();
          for os in ["windows", "linux"] {
@@ -246,13 +254,17 @@ mod tests {
             assert!(tweak.check_desktop((os, "x86_64")).is_err());
             assert!(tweak.check_desktop((os, "aarch64")).is_err());
          }
-         assert!(MobileTweak::try_from(tweak).is_err());
+         assert_eq!(MobileTweak::try_from(tweak).is_ok(), name == "youtube-embed-ads");
       }
    }
 
    #[test]
-   fn toolbar_and_taskbar_tweaks_are_windows_x64_only() {
-      for name in ["expanded-message-toolbar", "active-account-badge"] {
+   fn windows_x64_only_tweaks() {
+      for name in [
+         "expanded-message-toolbar",
+         "active-account-badge",
+         "no-animation-typing-dots",
+      ] {
          let tweak = name.parse::<Tweak>().unwrap();
          assert!(tweak.check_desktop(("windows", "x86_64")).is_ok());
          assert!(tweak.check_desktop(("windows", "aarch64")).is_err());

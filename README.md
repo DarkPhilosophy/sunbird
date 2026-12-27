@@ -117,7 +117,7 @@ The bundled plugins live in [`plugins/`](plugins/). CI packs the Rust plugins in
 | [`always-expand-roles`](plugins/always-expand-roles) | Always expands the role list in profile popouts (Desktop) |
 | [`audio-spectrum`](plugins/audio-spectrum) | Shows a live spectrum, waveform or both on playing voice messages (Windows and Linux x86-64, some Discord versions on Android arm64) |
 | [`better-folders`](plugins/better-folders) | Shows open folders in a sidebar, opens or closes them as you switch servers, and offers plain or custom folder icons (Desktop) |
-| [`better-youtube-embeds`](plugins/better-youtube-embeds) | Blocks ads in YouTube embeds and plays videos YouTube keeps off other sites, like Vencord's BetterYouTubeEmbeds (Windows and Linux, off by default) |
+| [`better-youtube-embeds`](plugins/better-youtube-embeds) | Blocks ads in YouTube embeds on Android, Windows x64 and Linux x64. Also retries blocked embeds on those desktops. Off by default |
 | [`character-counter`](plugins/character-counter) | Always shows the message box's character count as used/limit (Desktop) |
 | [`client-theme`](plugins/client-theme) | Tints all of Discord with a color you pick (Desktop) |
 | [`collapse-channels`](plugins/collapse-channels) | Collapses the channel list to the server rail and brings it back, from a header button or a shortcut |
@@ -142,8 +142,10 @@ The bundled plugins live in [`plugins/`](plugins/). CI packs the Rust plugins in
 | [`no-pending-count`](plugins/no-pending-count) | Hides the badge counts of incoming friend requests and message requests (Desktop) |
 | [`no-telemetry`](plugins/no-telemetry) | Blocks Discord's analytics events and client metrics |
 | [`no-profile-themes`](plugins/no-profile-themes) | Strips profile themes, effects, avatar decorations, and name styles |
+| [`no-unblock-to-jump`](plugins/no-unblock-to-jump) | Jumps to a blocked or ignored person's message without asking you to unblock them first (Windows x86-64, off by default) |
 | [`custom-sounds`](plugins/custom-sounds) | Silences or replaces individual Discord sounds (Desktop) |
 | [`notification-volume`](plugins/notification-volume) | Plays notification, call and other app sounds quieter (Desktop) |
+| [`one-ping-per-dm`](plugins/one-ping-per-dm) | Pings only for the first unread message of a DM, until you read it (Windows x86-64, off by default) |
 | [`scroll-speed-fix`](plugins/scroll-speed-fix) | Fixes slow mouse wheel scrolling in messages and DMs when Discord is zoomed in (Linux desktop) |
 | [`taptap`](plugins/taptap) | Double-tap a message to reply, or your own to edit |
 
@@ -260,6 +262,7 @@ Both TypeScript manifests and Rust plugin attributes accept a single target (`pl
 | `phoenix.commands` | Slash commands in the message box. |
 | `phoenix.messages` | Local-only messages and interceptors for text you send. |
 | `phoenix.settings`, `phoenix.storage`, `phoenix.log` | Settings controls, per-plugin JSON storage, and log lines. |
+| `phoenix.secrets` | Small values in the system's own secret store. |
 | `phoenix.stores` | Read-only SQL over Phoenix's local cache. |
 | `phoenix.discord` | Discord API calls in your session, plus request and response interceptors. |
 | `phoenix.fetch` | HTTP requests to other hosts. |

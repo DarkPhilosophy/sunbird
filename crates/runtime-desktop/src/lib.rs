@@ -88,6 +88,8 @@ mod icon_packs;
 mod icons;
 mod idle_timeout;
 mod js;
+#[cfg(all(windows, x86_desktop))]
+mod jump_gate;
 #[cfg(target_os = "macos")]
 mod krisp;
 mod located;
@@ -97,6 +99,7 @@ mod managed;
 mod markup;
 mod members;
 mod message;
+#[cfg(all(windows, x86_desktop))] mod message_alerts;
 #[cfg(x86_desktop)] mod message_fade;
 #[cfg(x86_desktop)] mod message_toolbar;
 mod modal;
@@ -135,6 +138,8 @@ mod slider;
 mod sound_volume;
 mod spotify;
 mod staff;
+#[cfg(windows)]
+mod start_minimized;
 mod sticker;
 mod stream;
 #[cfg(all(windows, x86_desktop))]
@@ -145,6 +150,7 @@ mod timestamps;
 #[cfg(target_os = "linux")]
 mod titlebar;
 mod toolbar;
+#[cfg(all(windows, x86_desktop))] mod typing_dots;
 mod unread_badge;
 mod user_link;
 mod user_panel;
@@ -211,6 +217,7 @@ use phoenix_runtime::{
    Picker,
    Platform,
    Plugin,
+   SecretError,
    ShortcutSpec,
    SoundSource,
    Started,
@@ -270,6 +277,9 @@ use crate::os::{
    Os,
 };
 
+#[cfg(target_os = "linux")]
+pub use safe_mode::begin as begin_safe_mode;
+
 struct Desktop;
 
 /// The slot each mounted wasm button is drawn in, by its id.
@@ -277,6 +287,13 @@ static MOUNTED: LazyLock<Mutex<HashMap<u64, MountSlot>>> = LazyLock::new(Mutex::
 
 /// The modal each open wasm page is drawn in, by the page's id.
 static PAGES: LazyLock<Mutex<HashMap<u64, u64>>> = LazyLock::new(Mutex::default);
+
+fn secret_error(err: phoenix_ui_desktop::Error) -> SecretError {
+   match err {
+      phoenix_ui_desktop::Error::Unsupported => SecretError::NotOnThisPlatform,
+      phoenix_ui_desktop::Error::Platform { message } => SecretError::Failed(message),
+   }
+}
 
 /// What a wasm plugin's `floating-panel` record draws around its nodes.
 const fn panel_chrome(look: &FloatingPanelLook) -> floating_panels::Chrome {
@@ -690,8 +707,12 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("codecs", || codecs::install(&image, &ix));
    #[cfg(all(target_os = "linux", x86_desktop))]
    feature("wheel", || wheel::install(&image, &ix));
+   #[cfg(all(windows, x86_desktop))]
+   feature("message_alerts", || message_alerts::install(&image, &ix));
    #[cfg(x86_desktop)]
    feature("message_fade", || message_fade::install(&image, &ix));
+   #[cfg(all(windows, x86_desktop))]
+   feature("typing_dots", || typing_dots::install(&image, &ix));
    #[cfg(x86_desktop)]
    feature("char_count", || char_count::install(&image, &ix));
    #[cfg(all(x86_desktop, not(target_os = "macos")))]
@@ -700,9 +721,13 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("call_idle_dm", || call_idle::install_dm(&image, &ix));
    feature("call_idle_afk", || call_idle::install_guild_afk(&image, &ix));
    feature("sound_volume", || sound_volume::install(&image, &ix));
+   #[cfg(all(windows, x86_desktop))]
+   feature("jump_gate", || jump_gate::install(&ix));
    feature("custom_sounds", || custom_sounds::install(&image, &ix));
    #[cfg(windows)]
    feature("idle_timeout", idle_timeout::windows::install);
+   #[cfg(windows)]
+   feature("start_minimized", start_minimized::install);
    feature("gpui_font", || gpui_font::install(&image, &ix));
    feature("mana_theme", || mana_theme::install(&image, &ix));
    feature("gpui_theme", || gpui_theme::install(&image, &ix));
@@ -809,6 +834,7 @@ pub fn open_gate_only(home: &Path) -> Result<(), Error> {
 
 /// Starts phoenix inside Desktop Phoenix, on what [`prepare`] hooked.
 pub fn start(home: PathBuf, bundled: Vec<Plugin>) -> Result<Started, Error> {
+   #[cfg(not(target_os = "linux"))]
    safe_mode::begin(&home);
    mana_theme::load_persisted(&home);
    // `recovery` stages plugins for the loader it installs on every OS.
@@ -1301,12 +1327,12 @@ impl Platform for Desktop {
       timeout: std::time::Duration,
    ) -> Result<phoenix_runtime::ShortcutWait, UiRefusal> {
       let armed = shortcuts::global::arm(owner, timeout).map_err(|_| UiRefusal::Failed)?;
-      Ok(Box::new(move || armed.wait()))
+      Ok((armed.id, Box::new(move || armed.wait())))
    }
 
    #[cfg(target_os = "windows")]
-   fn cancel_shortcut_recording(&self, owner: &str) {
-      shortcuts::global::cancel(owner);
+   fn cancel_shortcut_recording(&self, id: u64) {
+      shortcuts::global::end(id);
    }
 
    fn user_panels(&self) -> Result<(), UiRefusal> {
@@ -1490,7 +1516,9 @@ impl Platform for Desktop {
          Tweak::NativeTitlebar => Hold::NativeTitlebar,
          Tweak::MiddleClickAutoscroll => Hold::Autoscroll,
          Tweak::NoAnimationMessageFade => Hold::NoMessageFade,
+         Tweak::NoAnimationTypingDots => Hold::StillTypingDots,
          Tweak::RoleColors(place) => Hold::RoleColors(place),
+         Tweak::NoUnblockToJump => Hold::NoUnblockToJump,
          Tweak::CtrlEnterSend => Hold::CtrlEnterSend,
          Tweak::GifPaste => Hold::GifPaste,
          Tweak::ActiveAccountBadge => Hold::ActiveAccountBadge,
@@ -1502,6 +1530,7 @@ impl Platform for Desktop {
          Tweak::QuickReactions(count) => Hold::QuickReactions(count),
          Tweak::StreamCodecs(options) => return phoenix_runtime::codecs::take(options),
          Tweak::SoundVolume(percent) => Hold::SoundVolume(percent),
+         Tweak::SilenceAlert(message) => Hold::SilentAlert(message),
          Tweak::IdleTimeout(minutes) => Hold::IdleTimeout(minutes),
          Tweak::NoHaptics => return Err(UiRefusal::NotOnThisPlatform),
          Tweak::NoF1 => Hold::NoF1,
@@ -1599,13 +1628,22 @@ impl Platform for Desktop {
    }
 
    #[cfg(any(x86_desktop, arm64_desktop))]
-   fn insert_composer(&self, text: &str) -> Result<(), UiRefusal> {
-      composer::input::insert(self, text)
+   fn insert_composer(
+      &self,
+      target: Option<phoenix_runtime::ComposerTarget>,
+      text: &str,
+   ) -> Result<(), UiRefusal> {
+      composer::input::insert(self, target.map(|t| t.channel), text)
    }
 
    #[cfg(any(x86_desktop, arm64_desktop))]
-   fn composer_text(&self) -> Option<String> {
-      composer::input::text(self)
+   fn composer_text(&self, target: Option<phoenix_runtime::ComposerTarget>) -> Option<String> {
+      composer::input::text(self, target.map(|t| t.channel))
+   }
+
+   #[cfg(any(x86_desktop, arm64_desktop))]
+   fn composer_visible(&self, target: phoenix_runtime::ComposerTarget) -> bool {
+      composer::input::visible(self, target.channel)
    }
 
    #[cfg(any(x86_desktop, target_os = "macos"))]
@@ -1731,6 +1769,19 @@ impl Platform for Desktop {
 
    fn show_folder(&self, dir: &Path) -> Result<(), UiRefusal> {
       gpui_theme::show_dir(dir).map_err(|_| UiRefusal::Failed)
+   }
+
+   fn secret(&self, plugin: &str, name: &str) -> Result<Option<String>, SecretError> {
+      phoenix_ui_desktop::secret(plugin, name).map_err(secret_error)
+   }
+
+   fn set_secret(
+      &self,
+      plugin: &str,
+      name: &str,
+      value: Option<&str>,
+   ) -> Result<(), SecretError> {
+      phoenix_ui_desktop::set_secret(plugin, name, value).map_err(secret_error)
    }
 
    fn save_path(&self, suggested: &str) -> Result<Option<PathBuf>, UiRefusal> {
