@@ -1595,8 +1595,12 @@ unsafe extern "C" fn attach_menu_detour(
       // SAFETY: `items` is the pane's argument, forwarded.
       unsafe {
          add_to_new(items, MenuTarget::Attach, || {
-            let here = phoenix_runtime::Platform::here(&crate::Desktop);
-            here.channel?.parse().ok().map(Target::Attach)
+            crate::composer::input::drawn_channel()
+               .or_else(|| {
+                  let here = phoenix_runtime::Platform::here(&crate::Desktop);
+                  here.channel?.parse().ok()
+               })
+               .map(Target::Attach)
          });
       }
    }
