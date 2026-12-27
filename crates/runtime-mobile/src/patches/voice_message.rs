@@ -73,7 +73,7 @@ pub static WAVE: Holds = Holds::new();
 const FRAME: Duration = Duration::from_millis(67);
 /// Longer than Discord ever says nothing while a message plays.
 const SILENT: Duration = Duration::from_millis(600);
-/// How many batches may fail to arrive before a message is given up.
+/// How many batches in a row may fail to arrive before a message is given up.
 const TRIES: u32 = 15;
 
 /// How tall Discord's lowest and highest bar are.
@@ -101,7 +101,7 @@ pub struct Player {
    /// Failed to match this play to a file or to draw it. Wait for another play,
    /// not another frame.
    refused: bool,
-   /// How many batches of this play did not arrive.
+   /// How many batches in a row did not arrive.
    missed:  u32,
    /// Whether the app is in the background.
    away:    bool,
@@ -313,7 +313,9 @@ impl Player {
    /// Hears whether the last batch `arrived`. Returns whether the thread is
    /// done: nothing plays and all bars have their own look, or nothing arrives.
    fn settle(&mut self, arrived: bool) -> bool {
-      if !arrived {
+      if arrived {
+         self.missed = 0;
+      } else {
          // Some of it may have, so the next one says everything again.
          self.missed += 1;
          for row in self.rows.values_mut() {
@@ -1067,6 +1069,9 @@ mod tests {
 
       let second = Duration::from_secs(1);
       player.report("a", second, Duration::ZERO, Instant::now());
+      for arrived in [false, true].repeat(TRIES as usize) {
+         assert!(!player.settle(arrived), "only some are lost");
+      }
       assert_eq!((1..).find(|_| player.settle(false)), Some(TRIES));
       assert!(player.refused);
    }
