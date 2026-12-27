@@ -320,7 +320,8 @@ impl Patches {
             }
             let empty = Value::Obj(Vec::new());
             if slot.is_some_and(|slot| slot.kind == SlotKind::Target(Target::Attach)) {
-               // This sheet takes the keyboard's place, and its button closes it.
+               // This sheet takes the keyboard's place, and its button closes
+               // it.
                frames.extend(
                   self
                      .attach_button()

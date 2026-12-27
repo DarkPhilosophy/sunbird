@@ -497,8 +497,8 @@ pub fn render(contribution: ContributionId, id: &str) -> Option<Outcome> {
 }
 
 /// Whether the wasm action behind `contribution` shows on `on`, or in the
-/// sheet it is in, or `None` when a wasm action does not own it. A plugin that cannot be asked now is busy, to ask again, rather than
-/// taken for a no.
+/// sheet it is in, or `None` when a wasm action does not own it. A plugin that
+/// cannot be asked now is busy, to ask again, rather than taken for a no.
 pub fn visible(contribution: ContributionId, on: Option<Subject>) -> Option<Outcome> {
    let (action, on) = match owner(contribution)? {
       Owned::Action(action) => (action, on),
