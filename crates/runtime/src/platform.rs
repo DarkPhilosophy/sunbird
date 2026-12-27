@@ -259,7 +259,7 @@ pub enum Tweak {
    SilenceAlert(u64),
    StreamCodecs(crate::codecs::Preferences),
    /// `YouTube` embeds strip the ads from the player's responses. Reaches the
-   /// next embed that opens. x86-64 Windows and Linux only.
+   /// next embed that opens. Android and x86-64 Windows and Linux.
    YoutubeEmbedAds,
    /// A `YouTube` embed the video's owner keeps off other sites reopens on
    /// `youtube-nocookie.com`. x86-64 Windows and Linux only.
@@ -1185,6 +1185,15 @@ pub struct MessageFold {
    pub other: String,
 }
 
+/// Why a plugin's secret could not be read or kept.
+#[derive(Clone, Debug, flub::Error)]
+pub enum SecretError {
+   #[error("this system keeps no secrets for plugins yet")]
+   NotOnThisPlatform,
+   #[error("{0}")]
+   Failed(String),
+}
+
 /// Why a theme or font change did not happen.
 #[derive(Clone, Debug)]
 pub enum LookError {
@@ -1273,6 +1282,14 @@ pub enum Holding {
    StreamCodecs(u64),
    Tweak(u64),
    Hidden(u64),
+}
+
+/// The composer a button was pressed in. Mobile also checks the mirrored input
+/// because a new channel can replace the box before a plugin responds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ComposerTarget {
+   pub channel: u64,
+   pub input:   Option<i32>,
 }
 
 /// What the user has open.
@@ -1715,17 +1732,30 @@ pub trait Platform: Sync {
       Here::default()
    }
 
-   /// Types `text` into the message box of `channel`, or else of the open
-   /// channel.
-   fn insert_composer(&self, _channel: Option<u64>, _text: &str) -> Result<(), UiRefusal> {
+   /// Input identity on hosts that mirror a single composer.
+   fn composer_input(&self) -> Option<i32> {
+      None
+   }
+
+   /// Types `text` into the message box `target`, or else into the open
+   /// channel's.
+   fn insert_composer(
+      &self,
+      _target: Option<ComposerTarget>,
+      _text: &str,
+   ) -> Result<(), UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
    }
 
-   /// What the message box of `channel`, or else of the open channel, holds.
-   /// `None` without one to read and when it may be another account's than the
-   /// one in front.
-   fn composer_text(&self, _channel: Option<u64>) -> Option<String> {
+   /// What the requested or open channel's message box holds, or `None` without
+   /// one to read and when it may be another account's than the one in
+   /// front.
+   fn composer_text(&self, _target: Option<ComposerTarget>) -> Option<String> {
       None
+   }
+
+   fn composer_visible(&self, _target: ComposerTarget) -> bool {
+      false
    }
 
    /// Starts `gesture` on `message` as a double tap that picked it would.
@@ -1857,6 +1887,22 @@ pub trait Platform: Sync {
    /// Show an existing export directory in the file manager. Blocks.
    fn show_folder(&self, _dir: &Path) -> Result<(), UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// The secret plugin `plugin` keeps as `name` in the system's store. Blocks,
+   /// also while the system asks the user to unlock the store.
+   fn secret(&self, _plugin: &str, _name: &str) -> Result<Option<String>, SecretError> {
+      Err(SecretError::NotOnThisPlatform)
+   }
+
+   /// Keeps `value` there, or removes what was kept when `None`. Blocks.
+   fn set_secret(
+      &self,
+      _plugin: &str,
+      _name: &str,
+      _value: Option<&str>,
+   ) -> Result<(), SecretError> {
+      Err(SecretError::NotOnThisPlatform)
    }
 
    /// Native dialog called `title`, or the phone's picker, for one existing
