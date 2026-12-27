@@ -1097,8 +1097,10 @@ impl Platform for Desktop {
       stream_source::cursor_screen()
    }
 
-   #[cfg(all(x86_desktop, windows))]
    fn account_switched(&self) {
+      #[cfg(any(x86_desktop, all(target_os = "macos", target_arch = "aarch64")))]
+      role_colors::account_switched();
+      #[cfg(all(x86_desktop, windows))]
       unread_badge::active::sync_front();
    }
 
@@ -1113,8 +1115,10 @@ impl Platform for Desktop {
       let front = phoenix_runtime::store::front_account(&state.files_dir())
          .and_then(|id| id.parse().ok())
          .map_or(FrontAccount::Untracked, FrontAccount::User);
-      #[cfg(all(x86_desktop, windows))]
+      #[cfg(any(x86_desktop, all(target_os = "macos", target_arch = "aarch64")))]
       if let FrontAccount::User(user) = front {
+         role_colors::front_observed(&state.files_dir(), user);
+         #[cfg(all(x86_desktop, windows))]
          unread_badge::active::front_ready(user);
       }
       front
