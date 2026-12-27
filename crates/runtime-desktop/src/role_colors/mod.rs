@@ -42,6 +42,8 @@ mod mention_runs;
 mod mentions;
 mod voice;
 
+#[cfg(x86_desktop)] pub use voice::ready as voice_ready;
+
 #[cfg(target_arch = "aarch64")]
 use mention_runs as mentions;
 
@@ -57,11 +59,11 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    dialogs::install(image, ix);
 }
 
-pub fn ready(place: RoleColorPlace) -> bool {
+pub fn installed(place: RoleColorPlace) -> bool {
    match place {
       RoleColorPlace::Mentions => mentions::ready(),
       RoleColorPlace::MemberList => member_list::ready(),
-      RoleColorPlace::VoiceUsers => voice::ready(),
+      RoleColorPlace::VoiceUsers => voice::installed(),
       RoleColorPlace::Reactors => dialogs::REACTORS.ready(),
       RoleColorPlace::PollVoters => dialogs::VOTERS.ready(),
    }
