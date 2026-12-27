@@ -217,7 +217,8 @@ pub struct Guest {
    gif_handler:   bool,
    voice_handler: bool,
    blocking: bool,
-   /// Whether this is the `init` of a plugin that was on when Discord started.
+   /// Whether this is the `init` of a plugin that was on when Discord started,
+   /// and the user has changed none of its settings since.
    launching: bool,
    /// Time the guest has run since its tasks last all waited on the host,
    /// for the async budget. Time queued behind other plugins doesn't count.
@@ -1323,7 +1324,12 @@ impl Host {
       };
       session.run(Box::new(move |accessor, instance| {
          Box::pin(async move {
-            accessor.with(|mut access| access.get().sync_holds());
+            accessor.with(|mut access| {
+               let guest = access.get();
+               guest.sync_holds();
+               // The user is at it, whether `init` is through or not.
+               guest.launching = false;
+            });
             match instance.settings.as_ref() {
                Some(handler) => {
                   handler
@@ -1346,6 +1352,7 @@ impl Host {
       };
       session.run(Box::new(move |accessor, instance| {
          Box::pin(async move {
+            accessor.with(|mut access| access.get().launching = false);
             match instance.settings.as_ref() {
                Some(handler) => handler.call_on_press(accessor, key).await,
                None => Ok(()),
