@@ -10,7 +10,7 @@ use std::{
       PoisonError,
    },
 };
-#[cfg(x86_desktop)]
+#[cfg(any(unix, windows))]
 use std::{
    thread,
    time::Duration,
@@ -519,7 +519,7 @@ impl Image<'static> {
       }
       // SAFETY: forwarded from the caller, and `restore` holds each slot's
       // page.
-      unsafe { swap_protected(writes, page_size, &restore) }
+      unsafe { swap_protected(writes, Duration::ZERO, page_size, &restore) }
    }
 }
 
@@ -552,7 +552,7 @@ pub unsafe fn swap_words(writes: &[(usize, usize)]) -> Result<Vec<usize>, crate:
       return unsafe { swap_code(writes, page_size, &restore) };
    }
    // SAFETY: forwarded from the caller, and `restore` holds each slot's page.
-   unsafe { swap_protected(writes, page_size, &restore) }
+   unsafe { swap_protected(writes, Duration::ZERO, page_size, &restore) }
 }
 
 /// [`swap_protected`] for code pages. A signed image's `__TEXT` never takes
@@ -744,7 +744,8 @@ fn region_protection(addr: usize) -> Option<c_int> {
 }
 
 /// Swaps each `(slot, value)` pair with every page in `restore` made writable,
-/// then gives each page its protection back. A page that stays writable after
+/// a `pause` before each, then gives each page its protection back. Nothing can
+/// fail after the first swap. A page that stays writable after
 /// a failed restore is left that way, since the swap has already landed.
 ///
 /// # Safety
@@ -754,6 +755,7 @@ fn region_protection(addr: usize) -> Option<c_int> {
 #[cfg(unix)]
 unsafe fn swap_protected(
    writes: &[(usize, usize)],
+   pause: Duration,
    page_size: usize,
    restore: &[(usize, c_int)],
 ) -> Result<Vec<usize>, crate::Error> {
@@ -782,8 +784,9 @@ unsafe fn swap_protected(
    }
    let previous = writes
       .iter()
-      // SAFETY: the caller guarantees aligned slots, now writable.
       .map(|&(slot, value)| {
+         thread::sleep(pause);
+         // SAFETY: the caller guarantees aligned slots, now writable.
          unsafe { AtomicUsize::from_ptr(slot as *mut usize) }.swap(value, Ordering::AcqRel)
       })
       .collect();
@@ -910,6 +913,21 @@ impl Image<'static> {
 /// Every slot is a mapped, pointer-aligned word, and code that reads it accepts
 /// either value.
 pub unsafe fn swap_words(writes: &[(usize, usize)]) -> Result<Vec<usize>, crate::Error> {
+   // SAFETY: forwarded from the caller.
+   unsafe { swap_paced(writes, Duration::ZERO) }
+}
+
+#[cfg(all(unix, not(target_vendor = "apple")))]
+/// [`swap_words`] in the order of `writes` with a `pause` before each, after
+/// everything that can fail.
+///
+/// # Safety
+///
+/// As for [`swap_words`].
+unsafe fn swap_paced(
+   writes: &[(usize, usize)],
+   pause: Duration,
+) -> Result<Vec<usize>, crate::Error> {
    // SAFETY: sysconf has no preconditions.
    let page_size = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(4096);
    let mut pages = writes
@@ -931,7 +949,7 @@ pub unsafe fn swap_words(writes: &[(usize, usize)]) -> Result<Vec<usize>, crate:
          }
       })?;
    // SAFETY: forwarded from the caller, and `restore` holds each slot's page.
-   unsafe { swap_protected(writes, page_size, &restore) }
+   unsafe { swap_protected(writes, pause, page_size, &restore) }
 }
 
 #[cfg(all(unix, not(target_vendor = "apple")))]
@@ -1172,6 +1190,21 @@ impl Image<'static> {
 /// Every slot is a mapped, pointer-aligned word, and code that reads it accepts
 /// either value.
 pub unsafe fn swap_words(writes: &[(usize, usize)]) -> Result<Vec<usize>, crate::Error> {
+   // SAFETY: forwarded from the caller.
+   unsafe { swap_paced(writes, Duration::ZERO) }
+}
+
+#[cfg(windows)]
+/// [`swap_words`] in the order of `writes` with a `pause` before each, after
+/// everything that can fail.
+///
+/// # Safety
+///
+/// As for [`swap_words`].
+unsafe fn swap_paced(
+   writes: &[(usize, usize)],
+   pause: Duration,
+) -> Result<Vec<usize>, crate::Error> {
    let mut info = win32::SystemInfo {
       arch_or_oem: 0,
       page_size:   4096,
@@ -1221,8 +1254,9 @@ pub unsafe fn swap_words(writes: &[(usize, usize)]) -> Result<Vec<usize>, crate:
 
    let previous = writes
       .iter()
-      // SAFETY: the caller guarantees aligned, mapped slots, now writable.
       .map(|&(slot, value)| {
+         thread::sleep(pause);
+         // SAFETY: the caller guarantees aligned, mapped slots, now writable.
          unsafe { AtomicUsize::from_ptr(slot as *mut usize) }.swap(value, Ordering::AcqRel)
       })
       .collect();
@@ -1323,7 +1357,7 @@ impl Image<'static> {
    /// # Safety
    ///
    /// `detour` takes the target's arguments.
-   #[cfg(x86_desktop)]
+   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
    pub unsafe fn hook_running_call(
       &self,
       site: usize,
@@ -1343,31 +1377,36 @@ impl Image<'static> {
    ///
    /// A whole instruction is at `at`, and a thread that ran the old one can go
    /// on behind `code`.
-   #[cfg(x86_desktop)]
+   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
    unsafe fn write_running(&self, at: usize, code: &[u8]) -> Result<(), crate::Error> {
       const WAIT: [u8; 2] = [0xEB, 0xFE];
       /// Far longer than a core holds on to bytes it fetched before a write.
       const FETCHED: Duration = Duration::from_millis(1);
+      const WORD: usize = size_of::<usize>();
 
-      let old = self.read(at, code.len()).ok_or(crate::Error::Unmapped { addr: at })?;
-      if at % size_of::<usize>() == size_of::<usize>() - 1 {
+      let start = at & !(WORD - 1);
+      let head = at - start;
+      if head == WORD - 1 {
          return Err(crate::Error::Attach {
             backend: "call",
             target:  at,
             message: "its first two bytes are in two words".to_owned(),
          });
       }
-      let waiting = |code: &[u8]| [&WAIT, &code[WAIT.len()..]].concat();
-      // SAFETY: forwarded from the caller. Only the first two bytes change.
-      unsafe { self.write_code(at, &waiting(old)) }?;
-      for step in [waiting(code), code.to_vec()] {
-         thread::sleep(FETCHED);
-         // Stopping here would leave a thread in the jump for good.
-         // SAFETY: first what no thread gets to, then the first two bytes.
-         while unsafe { self.write_code(at, &step) }.is_err() {
-            thread::sleep(FETCHED);
-         }
+      let mut bytes = self
+         .read(start, (head + code.len()).next_multiple_of(WORD))
+         .ok_or(crate::Error::Unmapped { addr: at })?
+         .to_vec();
+      let mut writes = Vec::new();
+      let (first, rest) = code.split_at(WAIT.len());
+      for (from, part) in [(head, &WAIT[..]), (head + WAIT.len(), rest), (head, first)] {
+         bytes[from..from + part.len()].copy_from_slice(part);
+         let words = bytes.as_chunks().0.iter().copied();
+         writes.extend((start..).step_by(WORD).zip(words.map(usize::from_le_bytes)));
       }
+      // SAFETY: aligned words in this module. A thread runs the old call, waits
+      // at it, or runs the new one, and nothing fails while one waits.
+      unsafe { swap_paced(&writes, FETCHED) }?;
       Ok(())
    }
 
@@ -2639,6 +2678,18 @@ mod tests {
       const CALL: usize = 62;
       /// Their distances differ on both sides of that. A mix leads to an `int3`.
       const TARGETS: [usize; 2] = [0x60, 0x1_0170];
+      const CHILD: &str = "PHOENIX_HOOK_TEST_CHILD";
+
+      // In a process of its own, whose files run out below.
+      if std::env::var_os(CHILD).is_none() {
+         let name = "image::tests::a_call_is_replaced_while_threads_run_it";
+         let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+         let out = child.args([name, "--exact"]).env(CHILD, "1").output().unwrap();
+         let text = String::from_utf8_lossy(&out.stdout);
+         assert!(out.status.success() && text.contains("1 passed"), "{out:?}");
+         return;
+      }
+
       let to = |target: usize| {
          let rel = u32::try_from(target - CALL - 5).unwrap().to_le_bytes();
          [0xE8, rel[0], rel[1], rel[2], rel[3]]
@@ -2660,6 +2711,8 @@ mod tests {
          for (target, answer) in TARGETS.into_iter().zip(1..) {
             put(target, &[0xB8, answer, 0, 0, 0, 0xC3]); // mov eax, answer; ret
          }
+         let code = libc::PROT_READ | libc::PROT_EXEC;
+         assert_eq!(libc::mprotect(page.cast(), LEN, code), 0);
          let image = image_of(vec![Segment {
             addr:       page as usize,
             bytes:      Cow::Borrowed(slice::from_raw_parts(page, LEN)),
@@ -2679,13 +2732,36 @@ mod tests {
                }
             });
          }
-         for turn in 1..=200 {
-            // SAFETY: a call to the other target, which also takes nothing.
-            unsafe { image.write_running(page + CALL, &to(TARGETS[turn % 2])) }.unwrap();
-         }
+         // SAFETY: a call to the other target, which also takes nothing.
+         let replace =
+            |turn: usize| unsafe { image.write_running(page + CALL, &to(TARGETS[turn % 2])) };
+         let replaced = (1..=200).all(|turn| replace(turn).is_ok()) && call() == 1;
+
+         let out_of_files = scope.spawn(|| {
+            // SAFETY: the first byte of the call.
+            let waits = || unsafe { ((page + CALL) as *const u8).read_volatile() } == 0xEB;
+            let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            // SAFETY: a plain query, then a limit no higher than it.
+            unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) };
+            let set = |rlim_cur| unsafe {
+               libc::setrlimit(libc::RLIMIT_NOFILE, &libc::rlimit { rlim_cur, ..limit })
+            };
+            while !waits() {
+               std::hint::spin_loop();
+            }
+            set(0);
+            thread::sleep(Duration::from_millis(100));
+            let stuck = waits();
+            set(limit.rlim_cur);
+            stuck
+         });
+         let turns = (1..).take_while(|_| !out_of_files.is_finished());
+         let refused = turns.filter(|&turn| replace(turn).is_err()).count();
          done.store(true, Ordering::Relaxed);
+         assert!(replaced);
+         assert!(!out_of_files.join().unwrap(), "threads wait at the call");
+         assert!(refused > 0, "no file was opened");
       });
-      assert_eq!(call(), 1);
    }
 
    #[test]
