@@ -2,6 +2,7 @@
 
 use phoenix_runtime::{
    PluginInfo,
+   plugin_list::PluginFilter,
    repos::{
       self,
       Fetch,
@@ -31,6 +32,7 @@ use crate::settings::{
    Import,
    Press,
    Search,
+   Show,
    cards::{
       SURFACE,
       badge,
@@ -50,6 +52,7 @@ use crate::settings::{
    rows::{
       InputKind,
       button_row,
+      picked_row,
       section,
       switch_row,
       switch_widget,
@@ -170,16 +173,61 @@ fn app_icon_sections() -> Vec<Tree> {
    sections
 }
 
-pub fn plugins_sections(plugins: &[PluginInfo]) -> Vec<Tree> {
-   let mut sections = vec![search_section(Search::Plugins)];
+pub fn plugins_sections(plugins: &[PluginInfo], show: Show) -> Vec<Tree> {
+   let mut sections = vec![
+      search_section(Search::Plugins),
+      filter_section(Search::Plugins, show),
+   ];
    sections.extend(
       plugins
          .iter()
          .enumerate()
          .map(|(index, plugin)| plugin_card(index, plugin)),
    );
-   sections.push(empty_results("No plugins found", ICON_SEARCH));
+   let kept = plugins.is_empty() || plugins.iter().any(|plugin| show.keeps(Some(plugin)));
+   sections.push(no_plugins(show, kept));
    sections
+}
+
+impl Show {
+   /// What the filter sheet of `page` offers.
+   pub const fn choices(page: Search) -> &'static [Self] {
+      match page {
+         Search::Plugins => {
+            &[
+               Self::Plugins(PluginFilter::All),
+               Self::Plugins(PluginFilter::Enabled),
+               Self::Plugins(PluginFilter::Disabled),
+            ]
+         },
+         Search::Catalog => {
+            &[
+               Self::Plugins(PluginFilter::All),
+               Self::NotInstalled,
+               Self::Plugins(PluginFilter::Enabled),
+               Self::Plugins(PluginFilter::Disabled),
+            ]
+         },
+         Search::Themes => &[],
+      }
+   }
+
+   pub const fn label(self) -> &'static str {
+      match self {
+         Self::Plugins(filter) => filter.label(),
+         Self::NotInstalled => "Not Installed",
+      }
+   }
+
+   /// Whether a plugin shows, by its installed copy.
+   pub fn keeps(self, present: Option<&PluginInfo>) -> bool {
+      match self {
+         Self::Plugins(filter) => {
+            present.map_or(filter == PluginFilter::All, |plugin| filter.keeps(plugin))
+         },
+         Self::NotInstalled => present.is_none(),
+      }
+   }
 }
 
 const ICON_LINK: &str = "res://ic_mana_link_plus";
@@ -283,6 +331,33 @@ pub(super) fn search_section(search: Search) -> Tree {
       "",
       InputKind::Text,
    )])
+}
+
+/// The row under a page's search box with its filter, which opens the others.
+fn filter_section(page: Search, show: Show) -> Tree {
+   const TITLE: &str = "Filter plugins";
+   let mut row = picked_row(show.label(), Press::OpenFilter(page));
+   row.set(
+      Prop::ACCESSIBILITY_LABEL,
+      Some(text(&format!("{TITLE}, {}", show.label()))),
+   );
+   row.set(
+      Prop::ACCESSIBILITY_ID,
+      Some(text(&format!("phoenix-{TITLE}"))),
+   );
+   section("", vec![row])
+}
+
+/// The row for when no card shows: the filter left them all out, or, when it
+/// `kept` some, the search did.
+fn no_plugins(show: Show, kept: bool) -> Tree {
+   let (title, icon) = match show {
+      Show::NotInstalled if !kept => ("Every listed plugin is installed", ICON_CHECK),
+      Show::Plugins(PluginFilter::Enabled) if !kept => ("No enabled plugins", ICON_SEARCH),
+      Show::Plugins(PluginFilter::Disabled) if !kept => ("No disabled plugins", ICON_SEARCH),
+      _ => ("No plugins found", ICON_SEARCH),
+   };
+   empty_results(title, icon)
 }
 
 pub(super) fn empty_results(title: &str, icon: &str) -> Tree {
@@ -621,13 +696,12 @@ fn discord_item() -> Option<Tree> {
    None
 }
 
-/// The site's plugins as cards with their install buttons, filtered by the
-/// search box and, when `hide_installed`, leaving out the ones installed. A
-/// bundled one cannot go.
+/// The site's plugins as cards with their install buttons. A bundled one
+/// cannot go.
 fn listed_sections(
    plugins: &[PluginInfo],
    installing: &[String],
-   hide_installed: bool,
+   show: Show,
    sources: &repos::Sources,
 ) -> Vec<Tree> {
    let listed = match phoenix_runtime::update::catalog() {
@@ -646,26 +720,21 @@ fn listed_sections(
    };
    let mut sections = vec![section("From Sunbird", Vec::new())];
    sections.extend(catalog_cards(
-      &listed,
-      plugins,
-      installing,
-      hide_installed,
-      sources,
-      None,
+      &listed, plugins, installing, show, sources, None,
    ));
    sections
 }
 
-fn catalog_cards(
+pub(super) fn catalog_cards(
    listed: &[Listed],
    plugins: &[PluginInfo],
    installing: &[String],
-   hide_installed: bool,
+   show: Show,
    sources: &repos::Sources,
    repo: Option<usize>,
 ) -> Vec<Tree> {
    let mut cards = Vec::new();
-   let mut skipped_installed = false;
+   let mut kept = false;
    for (index, plugin) in listed.iter().enumerate() {
       let present = plugins.iter().find(|other| other.name == plugin.name);
       let supported =
@@ -673,10 +742,7 @@ fn catalog_cards(
       if cfg!(target_os = "android") && !supported {
          continue;
       }
-      if hide_installed && present.is_some() {
-         skipped_installed = true;
-         continue;
-      }
+      kept |= show.keeps(present);
       // The same name can appear in multiple sources. Only the source the
       // copy came from can offer to uninstall it.
       let ours = sources.get(&plugin.name) == plugin.repo.as_ref();
@@ -685,11 +751,7 @@ fn catalog_cards(
          plugin, present, installing, ours, supported, press,
       ));
    }
-   cards.push(if skipped_installed && cards.is_empty() {
-      empty_results("Every listed plugin is installed", ICON_CHECK)
-   } else {
-      empty_results("No plugins found", ICON_SEARCH)
-   });
+   cards.push(no_plugins(show, kept || cards.is_empty()));
    cards
 }
 
@@ -812,31 +874,19 @@ pub fn install_sections(
    status: Option<&(String, i64)>,
    plugins: &[PluginInfo],
    installing: &[String],
-   hide_installed: bool,
+   show: Show,
 ) -> Vec<Tree> {
    let added = repos::list();
    let mut sections = vec![
       install_controls(added.len()),
       search_section(Search::Catalog),
-      section("", vec![switch_row(
-         None,
-         "Hide installed plugins",
-         None,
-         hide_installed,
-         Press::ToggleHideInstalled,
-         None,
-      )]),
+      filter_section(Search::Catalog, show),
    ];
    if let Some((message, color)) = status {
       sections.push(line(message, *color));
    }
    let sources = repos::sources();
-   sections.extend(listed_sections(
-      plugins,
-      installing,
-      hide_installed,
-      &sources,
-   ));
+   sections.extend(listed_sections(plugins, installing, show, &sources));
    for (at, repo) in added.iter().enumerate() {
       sections.push(section(&repo.label(), Vec::new()));
       match &repo.state {
@@ -849,7 +899,7 @@ pub fn install_sections(
                listed,
                plugins,
                installing,
-               hide_installed,
+               show,
                &sources,
                Some(at),
             ));
