@@ -46,6 +46,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       .sheets
       .map(|slot| (slot, image.read_usize(slot).unwrap_or_default()));
    if names.len() != found.count || sheets.iter().any(|&(_, len)| !(15..=21).contains(&len)) {
+      log::warn!("emoji art: the names or sheets don't read, emoji stay Discord's");
       return;
    }
    // SAFETY: before Discord starts, with the image reader's slot and name

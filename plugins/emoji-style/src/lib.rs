@@ -86,15 +86,13 @@ fn show(changed: bool) {
    match set_emoji() {
       Ok(Some(look)) => {
          SHOWN.set(Some(look));
-         if changed {
-            storage::delete("discord");
-         }
-         page(None, changed);
+         let kept = !changed || storage::set("discord", "false").is_ok();
+         page(
+            (!kept).then_some("The emoji changed, but this choice could not be saved"),
+            changed,
+         );
       },
       Ok(None) => {
-         if changed {
-            storage::delete("discord");
-         }
          page(changed.then_some("No saved ZIP found"), false);
       },
       Err(err) => refused(err),
