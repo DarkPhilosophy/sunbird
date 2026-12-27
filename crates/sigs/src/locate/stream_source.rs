@@ -42,17 +42,15 @@ const OPENER: usize = 80;
 pub struct StreamControls {
    /// `go_live::open(window: &mut Window, cx: &mut App)`, which fills the
    /// state the start reads.
-   pub open:          usize,
+   pub open:   usize,
    /// Newer builds register the opener as an action with an unused first
    /// argument.
-   pub action:        bool,
+   pub action: bool,
    /// `go_live::start(source, preset, window, cx)`, when available outside
    /// the native picker.
-   pub start:         usize,
-   /// This build also has a separate native capture picker.
-   pub native_picker: bool,
+   pub start:  usize,
    /// `stop_stream_tile(key: String, cx: &mut App)`.
-   pub stop:          usize,
+   pub stop:   usize,
 }
 
 pub fn controls(ix: &Index<'_>) -> Found<StreamControls> {
@@ -65,21 +63,20 @@ pub fn controls(ix: &Index<'_>) -> Found<StreamControls> {
    };
    opener.check(ix, "go live open", open)?;
    Abi::plain(&[Ptr, Ptr]).check(ix, "stop stream tile", stop.start)?;
-   let (start, native_picker) = start_control(ix, open, &stop)?;
+   let start = start_control(ix, open, &stop)?;
    Abi::plain(&[Ptr, Scalar, Scalar, Ptr, Ptr]).check(ix, "go live start", start)?;
    Ok(StreamControls {
       open,
       action,
       start,
-      native_picker,
       stop: stop.start,
    })
 }
 
-fn start_control(ix: &Index<'_>, open: usize, stop: &Func<'_>) -> Found<(usize, bool)> {
+fn start_control(ix: &Index<'_>, open: usize, stop: &Func<'_>) -> Found<usize> {
    let picker = ix.literal(PICKER_OP);
    if picker.is_empty() {
-      return Ok((start_entry(ix)?, false));
+      return start_entry(ix);
    }
    // 101989 holds a native click through the picker path. Only the
    // separate source tile accepts a String and the optional preset.
@@ -96,7 +93,7 @@ fn start_control(ix: &Index<'_>, open: usize, stop: &Func<'_>) -> Found<(usize, 
    {
       return Err("unexpected Go Live source tile arguments".into());
    }
-   Ok((tile.start, true))
+   Ok(tile.start)
 }
 
 /// 101652 inlines the three-argument tile wrapper. Its callee on all three
@@ -307,7 +304,7 @@ fn native_picker_requires_a_separate_verified_tile() {
       let ix = Index::new(&image, Isa::X86_64 { win64: true });
       start_control(&ix, BASE, &ix.func(BASE + 1).unwrap())
    };
-   assert_eq!(check(PICKER_OP, 8, TILE_OP, 40), Ok((BASE + 27, true)));
+   assert_eq!(check(PICKER_OP, 8, TILE_OP, 40), Ok(BASE + 27));
    assert!(check(PICKER_OP, 8, b"another task", 40).is_err());
    assert!(check(PICKER_OP, 8, TILE_OP, 48).is_err());
    assert!(check(PICKER_OP, 40, TILE_OP, 40).is_err());

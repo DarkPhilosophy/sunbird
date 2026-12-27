@@ -48,6 +48,15 @@ interface account-handler {
    switched: async func(user: snowflake);
 }
 
+/// Exported by a plugin that puts things back when it goes.
+interface stopping-handler {
+   /// The user turned the plugin off or removed it. What it registered stays until it drops it or
+   /// this returns, which it has a minute for, but its native libraries are gone, and payloads an
+   /// earlier `rewrite.apply` still has queued are dropped. Turning it on again ends this early.
+   /// A reload, an update, a crash and the end of Discord don't call it.
+   stopping: async func();
+}
+
 interface log {
    enum level { debug, info, warn, error }
 
@@ -62,4 +71,35 @@ interface storage {
    set: func(key: string, json: string) -> result<_, storage-error>;
    delete: func(key: string);
    keys: func() -> list<string>;
+}
+
+/// Small values in the system's own encrypted store: the Keystore on Android, the keychain on iOS
+/// and macOS, Credential Manager on Windows, and on Linux the keyring, through `secret-tool` from
+/// libsecret. Unlike `storage`, a plain file, this keeps them out of settings backups, synced or
+/// shared files and other plugins' reach. It does not keep them from code already running as the
+/// user or inside Discord, which can ask the store itself.
+///
+/// Uninstalling a plugin leaves its secrets, as it leaves its `storage`, for the next plugin of
+/// that name and format: `delete` one once it is no longer needed.
+/// During `init`, only `get` works. On unload, queued calls are dropped. A call already at the
+/// store can finish, and later calls for the same secret in this process wait for it.
+///
+/// `name` is up to 64 letters, digits, `-` and `_`. A call waits while the system asks the user to
+/// unlock the store. None works from a handler that Discord waits for.
+interface secrets {
+   enum secret-error {
+      /// The system has no store for plugins yet.
+      not-on-this-platform,
+      bad-name,
+      bad-value,
+      /// Too many calls wait already.
+      busy,
+      /// The store refused the call, Discord is waiting, or `init` hasn't finished for a write.
+      refused,
+   }
+
+   get: async func(name: string) -> result<option<string>, secret-error>;
+   /// Keeps 1 to 1024 bytes of text without NUL, in place of what was kept as `name`.
+   set: async func(name: string, value: string) -> result<_, secret-error>;
+   delete: async func(name: string) -> result<_, secret-error>;
 }
