@@ -2853,14 +2853,15 @@ mod tests {
       false
    }
 
-   /// Has files run out while a call is replaced: whether threads still wait at
-   /// it, `at`, once a replacement failed, and whether one did.
+   /// Has files run out while the call at `at` is replaced: whether that was
+   /// seen under way, whether threads still wait there once a replacement
+   /// failed, and whether one did.
    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
    fn out_of_files<'scope>(
       scope: &'scope std::thread::Scope<'scope, '_>,
       at: usize,
       replace: &impl Fn(usize) -> Result<(), crate::Error>,
-   ) -> (bool, bool) {
+   ) -> (bool, bool, bool) {
       use std::{
          sync::{
             Arc,
@@ -2890,8 +2891,13 @@ mod tests {
          let set = |rlim_cur| unsafe {
             libc::setrlimit(libc::RLIMIT_NOFILE, &libc::rlimit { rlim_cur, ..limit })
          };
-         while !waits() && start.elapsed() < LIMIT {
+         let mut seen = waits();
+         while !seen && start.elapsed() < LIMIT {
             std::hint::spin_loop();
+            seen = waits();
+         }
+         if !seen {
+            return (false, false);
          }
          set(0);
          // The replacement under way ends, however long that takes, and the
@@ -2901,14 +2907,15 @@ mod tests {
          }
          let stuck = waits();
          set(limit.rlim_cur);
-         stuck
+         (true, stuck)
       });
       for turn in (1..).take_while(|_| !watch.is_finished()) {
          if replace(turn).is_err() {
             refused.store(true, Ordering::Release);
          }
       }
-      (watch.join().unwrap(), refused.load(Ordering::Relaxed))
+      let (seen, stuck) = watch.join().unwrap();
+      (seen, stuck, refused.load(Ordering::Relaxed))
    }
 
    /// Has the kernel know no `membarrier` for the calling thread any more.
@@ -3040,12 +3047,13 @@ mod tests {
          let (progress, answer) = (progress(), call());
 
          #[cfg(target_os = "linux")]
-         let (stuck, refused) = out_of_files(scope, page + CALL, &replace);
+         let (seen, stuck, refused) = out_of_files(scope, page + CALL, &replace);
          done.store(true, Ordering::Relaxed);
          assert!(replaced && answer == 1, "{turns} turns, then {answer}");
          assert!(progress, "a thread never ran the call");
          #[cfg(target_os = "linux")]
          {
+            assert!(seen, "no replacement was seen under way");
             assert!(!stuck, "threads wait at the call");
             assert!(refused, "no file was opened");
          }
