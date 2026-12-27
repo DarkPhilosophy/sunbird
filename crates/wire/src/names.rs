@@ -134,7 +134,7 @@ pub enum Field {
 }
 
 impl Field {
-   pub const ALL: [Self; 29] = [
+   pub const ALL: [Self; 31] = [
       Self::Id,
       Self::Error,
       Self::Method,
