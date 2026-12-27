@@ -1559,6 +1559,7 @@ impl App {
             ChannelAction {
                app: self,
                id,
+               target: MenuTarget::Attach,
                label,
             }
          })
@@ -1628,6 +1629,7 @@ impl App {
             ChannelAction {
                app: self,
                id,
+               target: MenuTarget::Channel,
                label,
             }
          })
@@ -3314,11 +3316,13 @@ impl ServerAction<'_> {
    }
 }
 
-/// A row a plugin added to the menu on a channel.
+/// A row a plugin added to the menu on a channel, or to the one of a message
+/// box's `+` button.
 pub struct ChannelAction<'app> {
-   app:   &'app App,
-   id:    u64,
-   label: String,
+   app:    &'app App,
+   id:     u64,
+   target: MenuTarget,
+   label:  String,
 }
 
 impl ChannelAction<'_> {
@@ -3330,13 +3334,13 @@ impl ChannelAction<'_> {
    /// Whether the row shows in the menu on `channel`.
    #[must_use]
    pub fn shown_on(&self, channel: Channel) -> bool {
-      phoenix_runtime::wasm_menu_asked(self.id, MenuTarget::Channel, channel.0)
+      phoenix_runtime::wasm_menu_asked(self.id, self.target, channel.0)
          .expect("the plugin answers whether its row shows")
    }
 
    /// Presses the row in the menu on `channel` and waits for the plugin to finish.
    pub fn press(&self, channel: Channel) {
-      phoenix_runtime::wasm_menu_press(self.id, None, MenuTarget::Channel, channel.0);
+      phoenix_runtime::wasm_menu_press(self.id, None, self.target, channel.0);
       self.app.settle();
    }
 
@@ -3344,7 +3348,7 @@ impl ChannelAction<'_> {
    #[must_use]
    pub fn children(&self, channel: Channel) -> Vec<String> {
       let registered = RECORDER.action_children(self.id);
-      let dynamic = phoenix_runtime::wasm_menu_children(self.id, MenuTarget::Channel, channel.0)
+      let dynamic = phoenix_runtime::wasm_menu_children(self.id, self.target, channel.0)
          .expect("the plugin answers its submenu rows")
          .into_iter()
          .map(|choice| choice.label)
@@ -3358,7 +3362,7 @@ impl ChannelAction<'_> {
 
    /// Presses submenu `row` in this action's menu on `channel` and waits.
    pub fn press_row(&self, row: u32, channel: Channel) {
-      phoenix_runtime::wasm_menu_press(self.id, Some(row), MenuTarget::Channel, channel.0);
+      phoenix_runtime::wasm_menu_press(self.id, Some(row), self.target, channel.0);
       self.app.settle();
    }
 }
