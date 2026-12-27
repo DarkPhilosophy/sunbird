@@ -123,7 +123,7 @@ pub fn rewrite_ops(batch: &[u8]) -> Action {
    let mut ops = match decode(batch) {
       Ok(ops) => ops,
       Err(err) => {
-         log::warn!("settings: undecodable batch: {err}");
+         crate::bridge::undecodable("settings", &err);
          return Action::Pass;
       },
    };
