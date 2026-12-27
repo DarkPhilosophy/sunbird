@@ -8,6 +8,9 @@
 //! The window's ID stack is as valid while painting as during layout, so a
 //! selector is matched against the names on it.
 
+#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+pub mod voice_message;
+
 use std::cell::{
    Cell,
    LazyCell,
@@ -123,8 +126,8 @@ unsafe fn paint_with<const KIND: usize>(
    {
       let mut done = false;
       // SAFETY: the caller's call, of `KIND`.
-      guard("painting a lens", || {
-         done = unsafe { super::lens::paint(KIND, &call) }
+      guard("painting a lens or a voice message", || unsafe {
+         done = super::lens::paint(KIND, &call) || (KIND == QUAD && voice_message::hold(call));
       });
       if done {
          return 0;
@@ -136,7 +139,7 @@ unsafe fn paint_with<const KIND: usize>(
          // SAFETY: `paint_quad`'s own arguments, decoded by `paints`.
          clip = unsafe { turn_marker(&mut call.x) };
          // SAFETY: as above.
-         unsafe { tell_header_icons(&call.x) };
+         unsafe { measure_quad(&call.x) };
       }
       if KIND == GLYPH && let Some(found) = FOUND.get() {
          let slot = found.paints.subject[GLYPH];
@@ -331,12 +334,14 @@ fn set(sides: &mut Floats, side: u8, value: Option<f32>) {
    }
 }
 
-/// Tells the header icons plugins hear clicks on where this quad is.
+/// The fills of header icons and the message box identify their painted bounds.
 ///
 /// # Safety
 /// `x` are the arguments of `paint_quad`.
-unsafe fn tell_header_icons(x: &[usize; 8]) {
-   if !crate::double_click::wasm_clicks() {
+unsafe fn measure_quad(x: &[usize; 8]) {
+   let icons = crate::double_click::wasm_clicks() || crate::context_menu::toolbar_secondary();
+   let composer = crate::composer::room::active();
+   if !icons && !composer {
       return;
    }
    let Some(found) = FOUND.get() else {
@@ -350,7 +355,12 @@ unsafe fn tell_header_icons(x: &[usize; 8]) {
    // SAFETY: `paint_quad`'s `&PaintQuad`, of the shape `paints` read.
    let [color, bounds] = [shape.solid(), shape.bounds]
       .map(|at| unsafe { quad.add(at).cast::<Floats>().read_unaligned() });
-   crate::double_click::quad_painted(color, bounds);
+   if icons {
+      crate::double_click::quad_painted(color, bounds);
+   }
+   if composer {
+      crate::composer::room::quad_painted(color, bounds);
+   }
 }
 
 /// A copy of a `PaintQuad`, its parts where `shape` has them.

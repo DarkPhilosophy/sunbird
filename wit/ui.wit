@@ -331,7 +331,8 @@ interface ui {
    }
 
    /// An icon a decoration draws, its shape filled with `color`. Phones draw `uri` instead
-   /// of SVG and apply `color` to content and mark icons.
+   /// of SVG and apply `color` to content and mark icons. Desktop draws `uri` at `message-reactions`.
+   /// A URI outside the plugin's image grants is omitted.
    record glyph {
       art: glyph-art,
       color: option<argb>,
@@ -541,7 +542,8 @@ interface ui {
    add-message-action: func(tag: u32, action: message-action) -> result<action, ui-error>;
    /// A button in the toolbar over a hovered message, ahead of Discord's own buttons. `action` is
    /// asked about and pressed like a row of `add-message-action`, its label the tooltip. Only Mana
-   /// icons are drawn, and `danger` and `children` are not. Desktop only.
+   /// icons are drawn. A right-click invokes the first child, if supplied, with `child = some(0)`.
+   /// No submenu is drawn. Desktop only.
    add-message-button: func(tag: u32, action: message-action) -> result<action, ui-error>;
    /// A row in the context menu on a person, a channel or a server. Desktop only.
    add-menu-action: func(tag: u32, target: menu-target, action: menu-action) -> result<action, ui-error>;
@@ -571,11 +573,13 @@ interface ui {
    /// `none` when dismissed.
    choose: async func(title: option<string>, message: option<string>, options: list<choice>) -> option<u32>;
 
-   /// The channel open on screen, which composer and header buttons act on.
+   /// The default open channel. A composer button's event identifies its own box, which may differ.
    current-place: func() -> place;
    /// Types `text` at the cursor in the open channel's message box on Desktop, and after its text
    /// on phones.
    insert-composer: func(text: string) -> result<_, ui-error>;
+   /// During a composer press, type into its box only while it remains visible.
+   insert-composer-in: func(channel: snowflake, text: string) -> result<_, ui-error>;
    /// Starts `gesture` on `message`, as a double tap that returns it does. It runs on the next input
    /// Discord's window handles, which after a shortcut is its key-up. Desktop only, and `failed`
    /// for a message Discord hasn't drawn.
