@@ -208,6 +208,9 @@ macro_rules! signature {
    (@type [$($done:tt)*] [byte $($rest:tt)*]) => {
       $crate::jvm::signature!(@type [$($done)* b"B",] [$($rest)*])
    };
+   (@type [$($done:tt)*] [char $($rest:tt)*]) => {
+      $crate::jvm::signature!(@type [$($done)* b"C",] [$($rest)*])
+   };
    (@type [$($done:tt)*] [int $($rest:tt)*]) => {
       $crate::jvm::signature!(@type [$($done)* b"I",] [$($rest)*])
    };
