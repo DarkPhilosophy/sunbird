@@ -63,6 +63,7 @@ use crate::{
       ACCOUNT,
       Host,
       RECORDER,
+      on_network,
    },
    session::{
       Paths,
@@ -1748,7 +1749,9 @@ impl App {
       };
       let sent = serde_json::to_vec(answer).expect("the answer is JSON");
       let got = match discord::watch_response("GET", &url) {
-         Some(watched) => discord::run_response_hooks(watched, 200, sent).1,
+         Some(watched) => {
+            on_network(|| discord::hook_response(watched, 200, sent)).wait().1
+         },
          None => sent,
       };
       self.settle();
