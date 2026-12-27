@@ -151,8 +151,6 @@ struct Taken {
 thread_local! {
    // The viewer branch can still need restoring after the lens is gone.
    static ZOOMED: Cell<bool> = const { Cell::new(false) };
-   // A successful byte write and a successful permission restore are independent.
-   static PROTECTION: Cell<Option<PageProtection>> = const { Cell::new(None) };
    static HOLD: RefCell<Option<Hold>> = const { RefCell::new(None) };
    static TAKEN: RefCell<Option<Taken>> = const { RefCell::new(None) };
    /// Whether the lens was laid out and waits for its picture.
@@ -424,17 +422,42 @@ fn glass(hold: &Hold) -> Option<RawAnyElement> {
    gpui::div_any(lens)
 }
 
-/// Never take a temporarily writable page as the baseline for a later write.
+// Only the permission restore can run off the UI thread. Keep the saved
+// flags until it succeeds, even when the UI queue is unavailable.
+static PROTECTION: Mutex<Option<PageProtection>> = Mutex::new(None);
+
 fn restore_protection() -> bool {
-   let Some(page) = PROTECTION.take() else {
-      return true;
-   };
-   // SAFETY: the viewer belongs to the process's main image for its lifetime.
-   if unsafe { page.retry() }.is_err() {
-      PROTECTION.set(Some(page));
+   let mut pending = PROTECTION.lock().unwrap_or_else(PoisonError::into_inner);
+   if let Some(page) = pending.as_ref()
+      // SAFETY: the viewer belongs to the main image for the process lifetime.
+      && unsafe { page.retry() }.is_err()
+   {
       return false;
    }
+   *pending = None;
    true
+}
+
+fn retry_protection(page: PageProtection) {
+   *PROTECTION.lock().unwrap_or_else(PoisonError::into_inner) = Some(page);
+   if restore_protection() {
+      return;
+   }
+   let worker = std::thread::Builder::new().spawn(|| {
+      for delay in [10, 50, 250, 1000] {
+         std::thread::sleep(std::time::Duration::from_millis(delay));
+         if restore_protection() {
+            // A press or release may have been waiting for the page.
+            recheck_hold();
+            return;
+         }
+      }
+      log::warn!("image lens: permission retries exhausted, further writes blocked");
+   });
+   if let Err(err) = worker {
+      log::warn!("image lens: could not start permission retries: {err}");
+      recheck_hold();
+   }
 }
 
 /// Use the viewer's zoomed source only during a press.
@@ -455,10 +478,8 @@ fn zoomed_source(on: bool) {
    match unsafe { state.image.write_code_byte(patch.site, byte) } {
       Ok(pending) => {
          ZOOMED.set(on);
-         PROTECTION.set(pending);
-         if !restore_protection() {
-            log::warn!("image lens: viewer page permissions still need restoring");
-            recheck_hold();
+         if let Some(page) = pending {
+            retry_protection(page);
          }
       },
       Err(err) => log::warn!("image lens: {err}"),
@@ -467,9 +488,11 @@ fn zoomed_source(on: bool) {
 
 /// Run once on the UI thread. Input also checks if the queue is unavailable.
 fn recheck_hold() {
-   redraw::with_app(Box::new(|_| {
+   if !redraw::with_app(Box::new(|_| {
       check_hold();
-   }));
+   })) {
+      log::warn!("image lens: UI recheck unavailable, will retry on input");
+   }
 }
 
 /// Whether the press still belongs to a registered lens.
@@ -485,7 +508,8 @@ fn check_hold() -> bool {
             return false;
          };
          if held.current() {
-            restore_protection();
+            drop(slot);
+            zoomed_source(true);
             return true;
          }
          drop(slot);
@@ -522,7 +546,6 @@ unsafe fn press(
       };
       let selection = SELECTION.load(Ordering::Acquire);
       drop(selected);
-      zoomed_source(true);
       HOLD.set(Some(Hold {
          id,
          selection,
@@ -530,6 +553,10 @@ unsafe fn press(
          at,
          picture: None,
       }));
+      zoomed_source(true);
+      if SOURCE.get().is_some() && !ZOOMED.get() {
+         recheck_hold();
+      }
       redraw::invalidate_or_fallback(&[Target::Lens]);
    });
 }

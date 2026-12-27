@@ -780,6 +780,14 @@ impl PageProtection {
       }
    }
 
+   // Before any write, a failed rollback is the more urgent error. Still
+   // restore every page even when one refuses.
+   fn rollback(&self, error: &mut crate::Error) {
+      if let Err(err) = self.apply().or_else(|_| self.apply()) {
+         *error = err;
+      }
+   }
+
    /// Retry just the permission change, without rewriting the instruction.
    ///
    /// # Safety
@@ -811,9 +819,9 @@ unsafe fn swap_protected(
       }
    };
    for (done, &(page, prot)) in restore.iter().enumerate() {
-      if let Err(err) = protect(page, prot | libc::PROT_WRITE).apply() {
+      if let Err(mut err) = protect(page, prot | libc::PROT_WRITE).apply() {
          for &(page, prot) in &restore[..done] {
-            let _ = protect(page, prot).apply();
+            protect(page, prot).rollback(&mut err);
          }
          return Err(err);
       }
@@ -1250,11 +1258,14 @@ unsafe fn swap_tracking(
          )
       } == 0
       {
-         let source = std::io::Error::last_os_error();
+         let mut err = crate::Error::Protect {
+            addr:   page,
+            source: std::io::Error::last_os_error(),
+         };
          for original in &restore {
-            let _ = original.apply();
+            original.rollback(&mut err);
          }
-         return Err(crate::Error::Protect { addr: page, source });
+         return Err(err);
       }
       restore.push(PageProtection {
          page,
