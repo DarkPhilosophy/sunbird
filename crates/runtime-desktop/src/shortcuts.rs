@@ -793,12 +793,7 @@ pub mod linux {
    /// Unscaled on purpose, unlike [`query_window_input`], which multiplies by
    /// the surface scale for the physical pixels a plugin asks in.
    pub fn pointer_now() -> Option<phoenix_ui_desktop::Pointer> {
-      let ([x, y], down) = input::pointer_now()?;
-      Some(phoenix_ui_desktop::Pointer {
-         x,
-         y,
-         primary_down: down,
-      })
+      input::pointer_now()
    }
 
    /// Tracks pointer, focus and buffer scale across Discord's Linux windows
@@ -836,6 +831,7 @@ pub mod linux {
       struct State {
          over:          Option<Window>,
          down:          bool,
+         missed_up:     bool,
          places:        Vec<(Window, [f32; 2])>,
          focus_seen:    bool,
          focus:         Option<Window>,
@@ -861,6 +857,7 @@ pub mod linux {
       static STATE: Mutex<State> = Mutex::new(State {
          over:          None,
          down:          false,
+         missed_up:     false,
          places:        Vec::new(),
          focus_seen:    false,
          focus:         None,
@@ -904,11 +901,16 @@ pub mod linux {
 
       /// The last position reported for the window the pointer is over, with
       /// the left button, unscaled.
-      pub fn pointer_now() -> Option<([f32; 2], bool)> {
+      pub fn pointer_now() -> Option<phoenix_ui_desktop::Pointer> {
          let state = state();
          let over = state.over?;
-         let at = state.places.iter().find(|(known, _)| *known == over)?.1;
-         Some((at, state.down))
+         let [x, y] = state.places.iter().find(|(known, _)| *known == over)?.1;
+         Some(phoenix_ui_desktop::Pointer {
+            x,
+            y,
+            primary_down:   state.down,
+            missed_release: matches!(over, Window::X11(_)) && state.missed_up,
+         })
       }
 
       pub fn keyboard_focus(surface: Option<usize>) {
@@ -1123,13 +1125,18 @@ pub mod linux {
                state.moved(window, at);
                if detail == LEFT {
                   state.down = ty == BUTTON_PRESS;
+                  state.missed_up = false;
                }
             },
             MOTION | ENTER => {
                state.over = Some(window);
                state.moved(window, at);
-               // The release is never sent once the window it was pressed in is gone.
-               state.down &= held;
+               // A hidden window can miss the release. Keep the new position for
+               // hover, but never use it as the end of the previous drag.
+               if state.down && !held {
+                  state.down = false;
+                  state.missed_up = true;
+               }
             },
             // While a button is held the window still gets the motion and the
             // release from outside it, so a drag goes on. Another grab, as for
@@ -1169,7 +1176,7 @@ pub mod linux {
          event[30] = mode;
          // SAFETY: a core event is 32 bytes.
          unsafe { input::x11_event(event.as_ptr()) };
-         input::pointer_now().map(|([x, _], down)| (x, down))
+         input::pointer_now().map(|at| (at.x, at.primary_down))
       };
       let xi2 = |kind: u16, x: i16, mode: u8, held: bool| {
          let mut event = [0_u8; 88];
@@ -1191,7 +1198,7 @@ pub mod linux {
          event[44..48].copy_from_slice(&(i32::from(x) << 16).to_ne_bytes());
          // SAFETY: the buffer holds the 36-byte XCB header and up to 13 more words.
          unsafe { input::x11_event(event.as_ptr()) };
-         input::pointer_now().map(|([x, _], down)| (x, down))
+         input::pointer_now().map(|at| (at.x, at.primary_down))
       };
       for newer in [false, true] {
          let send = |kind: u8, x, mode, held| {
@@ -1205,6 +1212,7 @@ pub mod linux {
          assert_eq!(send(8, 300, NORMAL, true), Some((10.0, true)));
          assert_eq!(send(6, 500, NORMAL, true), Some((500.0, true)));
          assert_eq!(send(5, 500, NORMAL, true), Some((500.0, false)));
+         assert!(!input::pointer_now().unwrap().missed_release);
          // The X server sends this one after a release outside the window.
          assert_eq!(send(8, 500, UNGRAB, false), None);
 
@@ -1219,6 +1227,12 @@ pub mod linux {
             assert_eq!(send(4, 10, NORMAL, false), Some((10.0, true)));
             assert_eq!(send(8, 300, NORMAL, true), Some((10.0, true)));
             assert_eq!(send(back, 20, NORMAL, false), Some((20.0, false)));
+            assert!(input::pointer_now().unwrap().missed_release);
+            assert_eq!(send(6, 40, NORMAL, false), Some((40.0, false)));
+            assert!(input::pointer_now().unwrap().missed_release);
+            assert_eq!(send(4, 50, NORMAL, false), Some((50.0, true)));
+            assert!(!input::pointer_now().unwrap().missed_release);
+            assert_eq!(send(5, 60, NORMAL, true), Some((60.0, false)));
          }
          assert_eq!(send(8, 300, NORMAL, false), None);
       }

@@ -442,7 +442,7 @@ fn add_file_filters(pick: &Pick, zenity: &mut Command, kdialog: &mut Command) {
 
 impl DesktopHost for Host {
    fn pointer() -> Option<Pointer> {
-      crate::pointer_source()
+      crate::pointer_source().filter(|at| !at.missed_release)
    }
 
    fn pointer_in_window() -> Option<(f32, f32)> {

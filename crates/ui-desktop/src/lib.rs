@@ -211,6 +211,9 @@ pub struct Pointer {
    pub x:            f32,
    pub y:            f32,
    pub primary_down: bool,
+   /// X11 reported a position after a missed release, not a drop point.
+   #[cfg(target_os = "linux")]
+   pub missed_release: bool,
 }
 
 /// The OS primitives a desktop backend provides. The defaults are what a
