@@ -67,7 +67,8 @@ fn whole_svg(svg: &str) -> bool {
    }
    let last = rest.rfind('<').map(|at| &rest[at..]);
    last.is_some_and(|tag| {
-      tag.ends_with('>') && tag.starts_with("</svg") || tag.ends_with("/>") && tag.starts_with("<svg")
+      tag.ends_with('>') && tag.starts_with("</svg")
+         || tag.ends_with("/>") && tag.starts_with("<svg")
    })
 }
 
@@ -251,7 +252,11 @@ mod tests {
          ("1f602.png", &damaged, false),
          ("1f603.png", &good[..at + 8], false),
          ("1f604.svg", b"<svg/>", true),
-         ("1f605.svg", b"<svg><path/></svg >\n<!-- by hand -->\n", true),
+         (
+            "1f605.svg",
+            b"<svg><path/></svg >\n<!-- by hand -->\n",
+            true,
+         ),
          ("1f606.svg", b"<svg><path d=", false),
          ("1f607.svg", b"<svg><path/>", false),
          ("1f608.svg", b"<svg><!-- </svg> -->", false),
