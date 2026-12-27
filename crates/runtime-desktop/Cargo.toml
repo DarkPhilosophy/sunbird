@@ -15,6 +15,7 @@ phoenix-runtime    = { features = [ "sqlite" ], workspace = true }
 phoenix-sigs       = { workspace = true }
 phoenix-themes     = { workspace = true }
 phoenix-ui-desktop = { workspace = true }
+png                = { workspace = true }
 rquickjs           = { workspace = true }
 serde              = { workspace = true }
 serde_json         = { workspace = true }

@@ -48,33 +48,27 @@ fn key(stem: &str) -> Option<String> {
    (!key.is_empty()).then_some(key)
 }
 
-/// Whether every chunk is there and undamaged, with picture data and an end.
+/// Whether the picture decodes to its end.
 fn whole_png(png: &[u8]) -> bool {
-   let mut rest = &png[8..];
-   let mut drawn = false;
-   while let Some((head, tail)) = rest.split_first_chunk::<4>() {
-      let len = u32::from_be_bytes(*head) as usize;
-      // The type and the data, which the checksum after them covers.
-      let Some((chunk, tail)) = len
-         .checked_add(4)
-         .and_then(|len| tail.split_at_checked(len))
-      else {
-         return false;
-      };
-      let Some((sum, tail)) = tail.split_first_chunk::<4>() else {
-         return false;
-      };
-      if crc32fast::hash(chunk) != u32::from_be_bytes(*sum) {
-         return false;
-      }
-      match &chunk[..4] {
-         b"IDAT" => drawn |= len > 0,
-         b"IEND" => return drawn,
-         _ => {},
-      }
-      rest = tail;
+   let decoded = || {
+      let mut reader = png::Decoder::new(Cursor::new(png)).read_info().ok()?;
+      let mut pixels = vec![0; reader.output_buffer_size()?];
+      reader.next_frame(&mut pixels).ok()
+   };
+   decoded().is_some()
+}
+
+/// Whether the text ends as an SVG does: with its root closed, and nothing but
+/// comments and spaces after that.
+fn whole_svg(svg: &str) -> bool {
+   let mut rest = svg.trim_end();
+   while let Some(at) = rest.strip_suffix("-->").and_then(|rest| rest.rfind("<!--")) {
+      rest = rest[..at].trim_end();
    }
-   false
+   let last = rest.rfind('<').map(|at| &rest[at..]);
+   last.is_some_and(|tag| {
+      tag.ends_with('>') && tag.starts_with("</svg") || tag.ends_with("/>") && tag.starts_with("<svg")
+   })
 }
 
 impl Pack {
@@ -163,11 +157,10 @@ impl Pack {
          let svg = String::from_utf8(data).ok()?;
          // A file cut short would leave a hole where Discord's picture could
          // be.
-         let whole = svg.contains("</svg>") || svg.trim_end().ends_with("/>");
-         return (svg.contains("<svg") && whole).then_some(svg);
+         return (svg.contains("<svg") && whole_svg(&svg)).then_some(svg);
       }
       // Discord expects SVG even when the artwork is a bitmap.
-      if !data.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR") || !whole_png(&data) {
+      if !data.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR") {
          return None;
       }
       for offset in [16, 20] {
@@ -175,6 +168,9 @@ impl Pack {
          if !(1..=1024).contains(&dimension) {
             return None;
          }
+      }
+      if !whole_png(&data) {
+         return None;
       }
       let mut svg = String::from(
          r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36"><image width="36" height="36" href="data:image/png;base64,"#,
@@ -233,43 +229,40 @@ mod tests {
       }
    }
 
-   fn png(chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
-      let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
-      for (kind, data) in chunks {
-         let body = [&kind[..], data].concat();
-         png.extend(u32::try_from(data.len()).unwrap().to_be_bytes());
-         png.extend(&body);
-         png.extend(crc32fast::hash(&body).to_be_bytes());
-      }
-      png
+   fn png() -> Vec<u8> {
+      let mut file = Vec::new();
+      let mut encoder = png::Encoder::new(&mut file, 8, 8);
+      encoder.set_color(png::ColorType::Rgba);
+      let mut writer = encoder.write_header().unwrap();
+      writer.write_image_data(&[127; 8 * 8 * 4]).unwrap();
+      writer.finish().unwrap();
+      file
    }
 
    #[test]
    fn corrupt_art_falls_back_without_losing_other_entries() {
-      let head: (&[u8; 4], &[u8]) = (b"IHDR", b"\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0");
-      let good = png(&[head, (b"IDAT", b"pixels"), (b"IEND", b"")]);
+      let good = png();
       let mut damaged = good.clone();
-      let at = damaged
-         .windows(6)
-         .position(|part| part == b"pixels")
-         .unwrap();
-      damaged[at] ^= 1;
-      let zip = archive(&[
-         ("1f600.png", b"not PNG"),
-         ("1f601.svg", b"<svg/>"),
-         ("1f602.png", &good),
-         ("1f603.png", &damaged),
-         ("1f604.png", &good[..good.len() - 12]),
-         ("1f605.png", &png(&[head, (b"IEND", b"")])),
-         ("1f606.svg", b"<svg><path d="),
-      ]);
-      let names = [
-         "1f600", "1f601", "1f602", "1f603", "1f604", "1f605", "1f606",
-      ]
-      .map(str::to_owned);
+      let at = good.windows(4).position(|part| part == b"IDAT").unwrap();
+      damaged[at + 8] ^= 0xFF;
+      let entries: [(&str, &[u8], bool); 10] = [
+         ("1f600.png", b"not PNG", false),
+         ("1f601.png", &good, true),
+         ("1f602.png", &damaged, false),
+         ("1f603.png", &good[..at + 8], false),
+         ("1f604.svg", b"<svg/>", true),
+         ("1f605.svg", b"<svg><path/></svg >\n<!-- by hand -->\n", true),
+         ("1f606.svg", b"<svg><path d=", false),
+         ("1f607.svg", b"<svg><path/>", false),
+         ("1f608.svg", b"<svg><!-- </svg> -->", false),
+         ("1f609.svg", b"<g></g>", false),
+      ];
+      let names = entries.map(|(file, ..)| file[..5].to_owned());
+      let zip = archive(&entries.map(|(file, data, _)| (file, data)));
       let pack = Pack::open(zip, &names).unwrap();
-      let drawn = names.map(|name| pack.picture(&name).is_some());
-      assert_eq!(drawn, [false, true, true, false, false, false, false]);
+      for (file, _, drawn) in entries {
+         assert_eq!(pack.picture(&file[..5]).is_some(), drawn, "{file}");
+      }
    }
 
    #[test]
