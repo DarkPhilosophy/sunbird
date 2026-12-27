@@ -119,15 +119,24 @@ static SOURCE: OnceLock<(ChooseFn, CodePatch)> = OnceLock::new();
 static LENS: Mutex<Option<(u64, ImageLens)>> = Mutex::new(None);
 /// Whether `LENS` holds one, read without its lock as each `Div` is laid out.
 static WANTED: AtomicBool = AtomicBool::new(false);
+/// Selecting A again after B must not resume a press from A's first turn.
+static SELECTION: AtomicUsize = AtomicUsize::new(0);
 static PRESS: RcFnVtbl = RcFnVtbl::zst(press as *const c_void);
 
 struct Hold {
    /// The registration the press was on.
-   id:      u64,
-   lens:    ImageLens,
-   at:      (f32, f32),
+   id:        u64,
+   selection: usize,
+   lens:      ImageLens,
+   at:        (f32, f32),
    /// What shows of the viewer's picture, once it was painted.
-   picture: Option<[f32; 4]>,
+   picture:   Option<[f32; 4]>,
+}
+
+impl Hold {
+   fn current(&self) -> bool {
+      self.selection == SELECTION.load(Ordering::Acquire)
+   }
 }
 
 /// The viewer's own call of `paint_image`, with a count of its picture.
@@ -223,15 +232,20 @@ unsafe extern "C" fn choose(
    height: f32,
    previous: *const c_void,
 ) -> *mut c_void {
-   #[expect(clippy::cast_possible_truncation, reason = "a factor for pixels")]
-   let zoom = HOLD.with(|hold| {
-      hold.try_borrow()
-         .ok()
-         .and_then(|held| held.as_ref().map(|h| h.lens.zoom as f32))
-         .unwrap_or(1.0)
-   });
+   let zoom = source_scale();
    // SAFETY: Discord's own arguments but for the size.
    unsafe { SOURCE.wait().0(out, item, width * zoom, height * zoom, previous) }
+}
+
+/// A registration can change before the UI task clearing its press runs.
+#[expect(clippy::cast_possible_truncation, reason = "zoom is limited to 1 through 50")]
+fn source_scale() -> f32 {
+   HOLD.with(|hold| {
+      let Ok(held) = hold.try_borrow() else {
+         return 1.0;
+      };
+      held.as_ref().filter(|h| h.current()).map_or(1.0, |h| h.lens.zoom as f32)
+   })
 }
 
 /// Keeps the picture at its whole size while a plugin has a lens for it.
@@ -271,18 +285,16 @@ pub fn set(lens: Option<(u64, ImageLens)>) -> Result<(), UiRefusal> {
          return Err(UiRefusal::NotFoundInThisBuild);
       }
    }
-   let before = std::mem::replace(
-      &mut *LENS.lock().unwrap_or_else(PoisonError::into_inner),
-      lens,
-   );
+   let mut selected = LENS.lock().unwrap_or_else(PoisonError::into_inner);
+   let before = std::mem::replace(&mut *selected, lens);
+   SELECTION.fetch_add(1, Ordering::Release);
    WANTED.store(lens.is_some(), Ordering::Release);
+   drop(selected);
    crate::mana_theme::request_apply();
    if before.is_some() {
       // A press lives on the UI thread. Where this can't get there, the next
       // input ends it.
-      crate::redraw::with_app(Box::new(|_| {
-         check_hold();
-      }));
+      recheck_hold();
    }
    Ok(())
 }
@@ -321,7 +333,7 @@ pub unsafe fn lay_out(window: usize, div: *mut u8, interactivity: *mut u8, name:
    }
    // SAFETY: the caller's live window, inside the render of the viewer's view.
    unsafe { redraw::capture(Target::Lens, window as *mut c_void) };
-   let lens = HOLD.with_borrow(|hold| glass(hold.as_ref()?));
+   let lens = HOLD.with_borrow(|hold| glass(hold.as_ref().filter(|h| h.current())?));
    LAID.set(lens.is_some());
    #[cfg(windows)]
    super::sharp::painted(false);
@@ -419,21 +431,24 @@ fn zoomed_source(on: bool) {
    }
 }
 
+/// Run once on the UI thread. Input also checks if the queue is unavailable.
+fn recheck_hold() {
+   redraw::with_app(Box::new(|_| {
+      check_hold();
+   }));
+}
+
 /// Whether the press still belongs to a registered lens.
 fn check_hold() -> bool {
-   let held = HOLD.try_with(|hold| hold.try_borrow().map(|h| h.as_ref().map(|h| h.id)));
-   let Ok(Ok(id)) = held else {
-      return false;
-   };
-   if let Some(id) = id {
-      let shown = *LENS.lock().unwrap_or_else(PoisonError::into_inner);
-      if shown.is_some_and(|(current, _)| current == id) {
-         return true;
-      }
-      HOLD.take();
-      redraw::invalidate_or_fallback(&[Target::Lens]);
+   let held = HOLD.try_with(|hold| hold.try_borrow().map(|h| h.as_ref().map(Hold::current)));
+   match held {
+      Ok(Ok(Some(true))) => return true,
+      Ok(Ok(Some(false))) => {
+         let_go();
+      },
+      Ok(Ok(None)) => zoomed_source(false),
+      _ => {},
    }
-   zoomed_source(false);
    false
 }
 
@@ -455,17 +470,24 @@ unsafe fn press(
       {
          return;
       }
-      let lens = *LENS.lock().unwrap_or_else(PoisonError::into_inner);
-      if let (Some((id, lens)), Some(at)) = (lens, press_position(event)) {
-         zoomed_source(true);
-         HOLD.set(Some(Hold {
-            id,
-            lens,
-            at,
-            picture: None,
-         }));
-         redraw::invalidate_or_fallback(&[Target::Lens]);
-      }
+      let Some(at) = press_position(event) else {
+         return;
+      };
+      let selected = LENS.lock().unwrap_or_else(PoisonError::into_inner);
+      let Some((id, lens)) = *selected else {
+         return;
+      };
+      let selection = SELECTION.load(Ordering::Acquire);
+      drop(selected);
+      zoomed_source(true);
+      HOLD.set(Some(Hold {
+         id,
+         selection,
+         lens,
+         at,
+         picture: None,
+      }));
+      redraw::invalidate_or_fallback(&[Target::Lens]);
    });
 }
 
@@ -572,8 +594,14 @@ pub fn let_go() -> bool {
       return false;
    };
    zoomed_source(false);
+   if ZOOMED.get() {
+      // Retry once even if release was the last input. A new press wins.
+      recheck_hold();
+   }
    redraw::invalidate_or_fallback(&[Target::Lens]);
-   phoenix_runtime::wasm_lens_changed(hold.id, hold.lens.zoom, hold.lens.size);
+   if hold.current() {
+      phoenix_runtime::wasm_lens_changed(hold.id, hold.lens.zoom, hold.lens.size);
+   }
    true
 }
 
@@ -624,8 +652,15 @@ pub(super) unsafe fn paint(kind: usize, call: &Call) -> bool {
       return false;
    }
    LAID.set(false);
-   let held = HOLD.with_borrow(|hold| hold.as_ref().map(|hold| (hold.at, hold.lens)));
-   if let (Some(taken), Some((at, lens))) = (TAKEN.take(), held) {
+   if let Some(taken) = TAKEN.take() {
+      let held = HOLD.with_borrow(|hold| {
+         hold.as_ref().filter(|h| h.current()).map(|h| (h.at, h.lens))
+      });
+      let Some((at, lens)) = held else {
+         // SAFETY: the lens went away after layout. Give the picture's count back.
+         unsafe { again(&taken, [0.0; 4], [0.0; 4], picture, corners, call.x[0]) };
+         return true;
+      };
       #[expect(clippy::cast_possible_truncation, reason = "a factor for pixels")]
       let all = magnified(taken.all, at, lens.zoom as f32);
       let square = [if lens.nearest { NEAREST } else { 0.0 }; 4];
@@ -695,6 +730,23 @@ mod tests {
       square:   false,
       nearest:  false,
    };
+
+   #[test]
+   fn reselecting_the_same_lens_requires_a_new_press() {
+      let selection = SELECTION.load(Ordering::Acquire);
+      let press = |selection| Hold {
+         id: 1,
+         selection,
+         lens: START,
+         at: (0.0, 0.0),
+         picture: None,
+      };
+      HOLD.set(Some(press(selection.wrapping_sub(2))));
+      assert_eq!(source_scale(), 1.0);
+      HOLD.set(Some(press(selection)));
+      assert_eq!(source_scale(), 2.0);
+      HOLD.set(None);
+   }
 
    #[test]
    fn the_point_under_the_pointer_stays() {
