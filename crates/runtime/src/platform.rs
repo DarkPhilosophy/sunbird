@@ -167,8 +167,8 @@ pub struct PanelSpec {
    pub buttons:  Vec<PanelButtonSpec>,
 }
 
-/// The wait for the shortcut [`Platform::record_shortcut`] started recording.
-pub type ShortcutWait = Box<dyn FnOnce() -> Option<ShortcutSpec> + Send>;
+/// A recording's cancellation ID and the wait for its result.
+pub type ShortcutWait = (u64, Box<dyn FnOnce() -> Option<ShortcutSpec> + Send>);
 
 pub type ChoiceWait = Box<dyn FnOnce() -> Result<Option<u32>, UiRefusal>>;
 
@@ -228,8 +228,13 @@ pub enum Tweak {
    MiddleClickAutoscroll,
    /// New and deleted messages appear and disappear without fading.
    NoAnimationMessageFade,
+   /// Draw the native typing dots in their still state on Windows x86-64.
+   NoAnimationTypingDots,
    /// Use a member or role's color in an otherwise plain label.
    RoleColors(RoleColorPlace),
+   /// Jump goes straight to a blocked or ignored person's message without
+   /// asking to unblock or unignore them. Windows x86-64 only.
+   NoUnblockToJump,
    /// In a message box Enter starts a new line and Ctrl+Enter sends.
    CtrlEnterSend,
    /// A GIF chosen in the picker goes into the message box instead of being
@@ -237,6 +242,8 @@ pub enum Tweak {
    GifPaste,
    /// Build the expanded Shift toolbar on message hover. Windows x64 only.
    ExpandedMessageToolbar,
+   /// Only include the foreground account in the Windows taskbar badge.
+   ActiveAccountBadge,
    /// A collapsed server folder shows the glyph of an open one, not its
    /// servers' icons.
    PlainFolderIcons,
@@ -246,9 +253,22 @@ pub enum Tweak {
    QuickReactions(u8),
    /// Discord's own sounds play at this percentage of their volume.
    SoundVolume(u8),
+   /// The message with this id arrives without a sound, a desktop notification
+   /// or a taskbar flash. Windows x86-64 only.
+   SilenceAlert(u64),
    StreamCodecs(crate::codecs::Preferences),
+   /// `YouTube` embeds strip the ads from the player's responses. Reaches the
+   /// next embed that opens. Android and x86-64 Windows and Linux.
+   YoutubeEmbedAds,
+   /// A `YouTube` embed the video's owner keeps off other sites reopens on
+   /// `youtube-nocookie.com`. x86-64 Windows and Linux only.
+   YoutubeEmbedUnblock,
    /// Away this many minutes without input, Discord goes idle; 0 never.
    IdleTimeout(u16),
+   /// The bars of a voice message that plays are as tall as each pitch is loud.
+   VoiceMessageSpectrum,
+   /// The wave of a voice message that plays is a line over its bars.
+   VoiceMessageWave,
 }
 
 /// What a [`Tweak::Folders`] does to server folders.
@@ -329,6 +349,8 @@ pub enum RoleColorPlace {
 /// `quick-reactions-5`.
 const QUICK_REACTIONS: &str = "quick-reactions-";
 const SOUND_VOLUME: &str = "sound-volume-";
+/// The name of [`Tweak::SilenceAlert`] before its message's id.
+const SILENCE_ALERT: &str = "silence-alert-";
 const IDLE_TIMEOUT: &str = "idle-timeout-";
 
 /// The names wasm plugins take tweaks by, in `tweaks.take`.
@@ -357,23 +379,30 @@ impl FromStr for Tweak {
          "spotify-keep-activity-when-idle" => Self::SpotifyKeepActivityWhenIdle,
          "spotify-free-listen-along" => Self::SpotifyFreeListenAlong,
          "unlock-stream-quality" => Self::UnlockStreamQuality,
+         "youtube-embed-ads" => Self::YoutubeEmbedAds,
+         "youtube-embed-unblock" => Self::YoutubeEmbedUnblock,
          "wheel-line-height" => Self::WheelLineHeight,
          "middle-click-autoscroll" => Self::MiddleClickAutoscroll,
          "no-animation-message-fade" => Self::NoAnimationMessageFade,
+         "no-animation-typing-dots" => Self::NoAnimationTypingDots,
          "role-color-mentions" => Self::RoleColors(RoleColorPlace::Mentions),
          "role-color-member-list" => Self::RoleColors(RoleColorPlace::MemberList),
          "role-color-voice-users" => Self::RoleColors(RoleColorPlace::VoiceUsers),
          "role-color-reactors" => Self::RoleColors(RoleColorPlace::Reactors),
          "role-color-poll-voters" => Self::RoleColors(RoleColorPlace::PollVoters),
+         "no-unblock-to-jump" => Self::NoUnblockToJump,
          "ctrl-enter-send" => Self::CtrlEnterSend,
          "gif-paste" => Self::GifPaste,
          "expanded-message-toolbar" => Self::ExpandedMessageToolbar,
+         "active-account-badge" => Self::ActiveAccountBadge,
          "plain-folder-icons" => Self::PlainFolderIcons,
          "folder-close-outside" => Self::Folders(FolderAct::CloseOutside),
          "folder-close-home" => Self::Folders(FolderAct::CloseOnHome),
          "folder-close-others" => Self::Folders(FolderAct::CloseOthers),
          "folder-close-selected" => Self::Folders(FolderAct::CloseSelected),
          "folder-force-open" => Self::Folders(FolderAct::ForceOpen),
+         "voice-message-spectrum" => Self::VoiceMessageSpectrum,
+         "voice-message-wave" => Self::VoiceMessageWave,
          _ => {
             if let Some(look) = name.strip_prefix(HORIZONTAL_SERVERS) {
                return look.parse().map(Self::HorizontalServers);
@@ -383,6 +412,9 @@ impl FromStr for Tweak {
             }
             if let Some(percent) = name.strip_prefix(SOUND_VOLUME) {
                return percent.parse().map(Self::SoundVolume).map_err(drop);
+            }
+            if let Some(message) = name.strip_prefix(SILENCE_ALERT) {
+               return message.parse().map(Self::SilenceAlert).map_err(drop);
             }
             if let Some(minutes) = name.strip_prefix(IDLE_TIMEOUT) {
                return minutes.parse().map(Self::IdleTimeout).map_err(drop);
@@ -450,6 +482,9 @@ pub enum Decoration {
    MessageMedia,
    /// The character count under the message box, by `limit << 32 | length`.
    ComposerCount,
+   /// Inside a message's reaction pills, each drawing the piece at its
+   /// reaction's index, by message id.
+   MessageReactions,
 }
 
 /// An icon a decoration draws, filled with `color` (32-bit ARGB). Phones show
@@ -1135,6 +1170,15 @@ pub struct MessageFold {
    pub other: String,
 }
 
+/// Why a plugin's secret could not be read or kept.
+#[derive(Clone, Debug, flub::Error)]
+pub enum SecretError {
+   #[error("this system keeps no secrets for plugins yet")]
+   NotOnThisPlatform,
+   #[error("{0}")]
+   Failed(String),
+}
+
 /// Why a theme or font change did not happen.
 #[derive(Clone, Debug)]
 pub enum LookError {
@@ -1223,6 +1267,14 @@ pub enum Holding {
    StreamCodecs(u64),
    Tweak(u64),
    Hidden(u64),
+}
+
+/// The composer a button was pressed in. Mobile also checks the mirrored input
+/// because a new channel can replace the box before a plugin responds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ComposerTarget {
+   pub channel: u64,
+   pub input:   Option<i32>,
 }
 
 /// What the user has open.
@@ -1359,6 +1411,9 @@ pub trait Platform: Sync {
    fn front_account(&self) -> FrontAccount {
       FrontAccount::Untracked
    }
+
+   /// The desktop account switcher settled on another account.
+   fn account_switched(&self) {}
 
    /// Whether a client signed in as `user` runs now, which tells the account
    /// Discord's switcher names from one it no longer runs. False where the
@@ -1582,8 +1637,8 @@ pub trait Platform: Sync {
       Err(UiRefusal::NotOnThisPlatform)
    }
 
-   /// Ends the recording plugin `owner` started, which then takes no key.
-   fn cancel_shortcut_recording(&self, _owner: &str) {}
+   /// Ends only the recording with the ID returned by `record_shortcut`.
+   fn cancel_shortcut_recording(&self, _id: u64) {}
 
    /// Whether this platform can draw wasm user panels now.
    fn user_panels(&self) -> Result<(), UiRefusal> {
@@ -1638,14 +1693,28 @@ pub trait Platform: Sync {
       Here::default()
    }
 
-   fn insert_composer(&self, _text: &str) -> Result<(), UiRefusal> {
+   /// Input identity on hosts that mirror a single composer.
+   fn composer_input(&self) -> Option<i32> {
+      None
+   }
+
+   fn insert_composer(
+      &self,
+      _target: Option<ComposerTarget>,
+      _text: &str,
+   ) -> Result<(), UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
    }
 
-   /// What the open channel's message box holds, or `None` without one to read
-   /// and when it may be another account's than the one in front.
-   fn composer_text(&self) -> Option<String> {
+   /// What the requested or open channel's message box holds, or `None` without
+   /// one to read and when it may be another account's than the one in
+   /// front.
+   fn composer_text(&self, _target: Option<ComposerTarget>) -> Option<String> {
       None
+   }
+
+   fn composer_visible(&self, _target: ComposerTarget) -> bool {
+      false
    }
 
    /// Starts `gesture` on `message` as a double tap that picked it would.
@@ -1778,6 +1847,22 @@ pub trait Platform: Sync {
    /// Show an existing export directory in the file manager. Blocks.
    fn show_folder(&self, _dir: &Path) -> Result<(), UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// The secret plugin `plugin` keeps as `name` in the system's store. Blocks,
+   /// also while the system asks the user to unlock the store.
+   fn secret(&self, _plugin: &str, _name: &str) -> Result<Option<String>, SecretError> {
+      Err(SecretError::NotOnThisPlatform)
+   }
+
+   /// Keeps `value` there, or removes what was kept when `None`. Blocks.
+   fn set_secret(
+      &self,
+      _plugin: &str,
+      _name: &str,
+      _value: Option<&str>,
+   ) -> Result<(), SecretError> {
+      Err(SecretError::NotOnThisPlatform)
    }
 
    /// Native Save As dialog. Blocks until the user chooses a path or cancels.
