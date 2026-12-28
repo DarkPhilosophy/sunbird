@@ -27,7 +27,10 @@ use phoenix_sigs::locate::{
 };
 
 #[cfg(any(x86_desktop, arm64_desktop))]
+pub mod flow;
+#[cfg(any(x86_desktop, arm64_desktop))]
 pub mod input;
+pub mod place;
 pub mod room;
 
 type RetainFn = unsafe extern "C" fn(*mut u8, usize);
@@ -440,6 +443,7 @@ pub mod buttons {
       #[cfg(any(x86_desktop, arm64_desktop))]
       if ids_hooked() {
          super::input::install(image, ix);
+         super::flow::install(image, ix);
       }
       install_tooltips(ix);
    }

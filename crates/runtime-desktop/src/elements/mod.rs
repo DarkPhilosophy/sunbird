@@ -415,6 +415,11 @@ fn padding() -> bool {
    crate::rail_row::held() && supported()
 }
 
+/// Whether the message box's row wants the layout hook.
+fn composing() -> bool {
+   crate::composer::place::lays_out() && supported()
+}
+
 /// Counts one layout of a container at `path`, its own ID last, while
 /// recording. Whether `path` is the one painted over.
 fn seen(path: &[&[u8]]) -> bool {
@@ -526,7 +531,12 @@ fn hooks(sheet: Option<&Sheet>) -> [(&'static Hook, bool); 7] {
    [
       (
          &layout::DIV,
-         sheet.is_some_and(lays_out) || inspecting() || crate::edits::clicking() || lens || row,
+         sheet.is_some_and(lays_out)
+            || inspecting()
+            || crate::edits::clicking()
+            || lens
+            || row
+            || composing(),
       ),
       // The request also reads the rem size, which painted `px` follow.
       (
@@ -726,7 +736,7 @@ struct Flushed {
    /// Whether the hooks went in for the debug shell.
    recording:  bool,
    /// Extra paints needed outside a theme.
-   paints:     (bool, bool, bool, bool, bool, bool),
+   paints:     (bool, bool, bool, bool, bool, bool, bool),
    /// Whether they went in for the body's padding.
    padding:    bool,
 }
@@ -787,6 +797,7 @@ impl Flushed {
          gradient::wanted(),
          measure_icons(),
          measure_composer(),
+         composing(),
          voicing(),
       );
       let paints_changed = std::mem::replace(&mut self.paints, paints) != paints;
