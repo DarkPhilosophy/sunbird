@@ -42,6 +42,7 @@ use crate::{
    patches::{
       ContributionId,
       Draft,
+      Fit,
       Outcome,
       Patches,
       Place,
@@ -85,6 +86,8 @@ pub enum Job {
    Suggest,
    /// Fits the message box to what is typed in it.
    ArrangeComposer,
+   /// The same, after its field measured the draft.
+   ComposerFitted(Fit),
    Pick {
       input: i32,
       name:  String,
@@ -359,6 +362,7 @@ pub fn run(job: Job) -> Vec<Op> {
       Job::Press(contribution, place, piece) => press(contribution, &place, piece),
       Job::Suggest => patches().suggested(),
       Job::ArrangeComposer => patches().arrange_composer(),
+      Job::ComposerFitted(fit) => patches().composer_fits(fit),
       Job::Pick { input, name } => patches().pick(input, &name),
       Job::Submit { input, text, frame } => commands::submit(input, &text, &frame),
       Job::InsertComposer(to, text, answer) => commands::insert_composer(to, &text, &answer),

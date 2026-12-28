@@ -2,8 +2,12 @@
 //!
 //! Every button takes its width from the text, on every line of it. So the
 //! buttons get a line of their own, under or above the box as the user picked
-//! in [`ComposerButtons`], or above it only once the text no longer fits on the
-//! line it shares with them.
+//! in [`ComposerButtons`], or stay beside its first line while the others go on
+//! under them.
+//!
+//! On Android the draft is measured in its own field, whose first line can end
+//! before the buttons. Elsewhere its width is a guess, and the buttons go above
+//! a text that does not fit beside them.
 
 use phoenix_runtime::ComposerButtons;
 use phoenix_ui_mobile::{
@@ -14,6 +18,11 @@ use phoenix_ui_mobile::{
 };
 use phoenix_wire::Value;
 
+#[cfg(target_os = "android")]
+use crate::message_field::{
+   Ask,
+   Beside,
+};
 use crate::patches::{
    Patches,
    SlotKind,
@@ -53,21 +62,39 @@ const DISCORDS_ALIGN: &str = "end";
 /// The first character of CJK, emojis and the like, as wide as they are high.
 const WIDE: char = '\u{1100}';
 
+/// The box's own padding, both sides.
+#[cfg(target_os = "android")]
+const BOX: f32 = 8.0;
+
+/// How the draft fits into its field, as the field itself tells.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Fit {
+   /// On one line with the buttons and Send.
+   Line,
+   /// On several, the first of which ends before the buttons, with this much
+   /// `under` them so Send touches neither the buttons nor a line.
+   Lines { under: f32 },
+   /// Only with the buttons on a line of their own, and the same.
+   Apart { under: f32 },
+   /// It cannot be told.
+   Unknown,
+}
+
 /// Where the message box, the buttons beside it and Send are.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Apart {
    /// The row of the box and the buttons.
-   row:      i32,
+   row:     i32,
    /// The view that holds the box in the row.
-   holder:   i32,
+   holder:  i32,
    /// The view beside the row that holds Send, or the microphone.
-   send:     Option<i32>,
+   send:    Option<i32>,
    /// The holder's margin while the buttons have a line of their own.
-   margin:   Option<[f32; 4]>,
+   margin:  Option<[f32; 4]>,
    /// Whether the buttons are at the top of the row.
-   above:    bool,
+   above:   bool,
    /// Whether they are there because the text no longer fit beside them.
-   ran_out:  bool,
+   ran_out: bool,
 }
 
 /// One thing [`Apart`] sets on a view.
@@ -126,6 +153,37 @@ fn needs_room(text: &str, room: f32, apart: bool) -> bool {
    text.contains('\n') || text_width(text) > least
 }
 
+/// The last space the first line of a draft may end at when `end` is as far as
+/// it goes. The line has something on it, and something is left for the next.
+#[cfg(any(target_os = "android", test))]
+pub fn line_end(paragraph: &[u16], end: usize) -> Option<usize> {
+   let blank = |unit: &u16| *unit == u16::from(b' ');
+   let first = paragraph.iter().position(|unit| !blank(unit))?;
+   let last = paragraph.iter().rposition(|unit| !blank(unit))?;
+   let space = paragraph.get(..end.min(last))?.iter().rposition(blank)?;
+   (space > first).then_some(space)
+}
+
+/// Whether a paragraph of `text` starts at the right, where the buttons are.
+#[cfg(any(target_os = "android", test))]
+pub fn reads_rightwards(text: &[u16]) -> bool {
+   text
+      .split(|unit| *unit == u16::from(b'\n'))
+      .any(|paragraph| {
+         char::decode_utf16(paragraph.iter().copied())
+            .flatten()
+            .find(|char| char.is_alphabetic())
+            .is_some_and(|char| {
+               matches!(char,
+                  '\u{590}'..='\u{8FF}'
+                  | '\u{FB1D}'..='\u{FDFF}'
+                  | '\u{FE70}'..='\u{FEFF}'
+                  | '\u{10800}'..='\u{10FFF}'
+                  | '\u{1E800}'..='\u{1EFFF}')
+            })
+      })
+}
+
 fn margin_op(id: i32, margin: [f32; 4]) -> Op {
    Op::Update {
       id,
@@ -169,9 +227,19 @@ impl Patches {
    }
 
    /// Queues [`Self::arrange_composer`] when what is typed calls for it.
-   pub fn composer_typed(&self) {
+   pub fn composer_typed(&mut self) {
+      self.forget_fit();
       if self.composer_stale || self.apart_for(picked()) != self.composer {
          queue(Job::ArrangeComposer);
+      }
+      self.measure_composer();
+   }
+
+   /// With the draft gone, the next one starts on one line.
+   fn forget_fit(&mut self) {
+      let empty = |(_, text): (i32, &str)| text.is_empty();
+      if self.composer_fit.is_some() && self.mirror.composer().is_none_or(empty) {
+         self.composer_fit = Some(Fit::Line);
       }
    }
 
@@ -179,7 +247,67 @@ impl Patches {
    /// Discord has it.
    fn apart_for(&self, (place, expand): (ComposerButtons, bool)) -> Option<Apart> {
       let beside = place == ComposerButtons::Beside;
-      let (input, text) = self.mirror.composer()?;
+      let (_, text) = self.mirror.composer()?;
+      let (row, holder, buttons) = self.composer_row()?;
+      let row_width = self.composer_width.unwrap_or(NARROW) - AROUND;
+      let room = row_width - ATTACH - GAP - GAP - buttons - PADDING;
+      let send = self.send_beside(row);
+      let apart = self
+         .composer
+         .is_some_and(|apart| apart.holder == holder && apart.ran_out);
+      // Room for a larger font is room for less text.
+      let room = room / self.font_scale.unwrap_or(1.0);
+      let above = place != ComposerButtons::Under;
+      let mut next = Apart {
+         row,
+         holder,
+         send,
+         margin: None,
+         above,
+         ran_out: false,
+      };
+      if beside && !expand {
+         // Discord's own row, but the buttons stay at the text's first line.
+         return Some(next);
+      }
+      let mut measured = None;
+      match self.composer_fit.filter(|_| !text.is_empty()) {
+         Some(Fit::Line) if beside => {
+            // The field reaches under the buttons and Send, where it stays
+            // when the draft goes on to more lines.
+            let over = send.map_or(0.0, |_| SEND);
+            next.send = None;
+            next.above = false;
+            next.margin = Some([DISCORDS[0], 0.0, -(over + buttons + GAP), 0.0]);
+            return Some(next);
+         },
+         Some(Fit::Lines { under }) if beside => {
+            next.margin = Some([DISCORDS[0], 0.0, -(buttons + GAP), under]);
+            return Some(next);
+         },
+         Some(Fit::Lines { under } | Fit::Apart { under }) => measured = Some(under),
+         Some(Fit::Line) => measured = Some(0.0),
+         Some(Fit::Unknown) | None => {
+            if beside && !needs_room(text, room, apart) {
+               return None;
+            }
+         },
+      }
+      let (over, under) = if above { (LINE, 0.0) } else { (0.0, LINE) };
+      // Measured, only the last line keeps clear of Send.
+      let reach = next
+         .send
+         .filter(|_| measured.is_none())
+         .map_or(0.0, |_| SEND);
+      let under = under + measured.unwrap_or(0.0);
+      next.margin = Some([-(ATTACH + GAP), over, reach - (buttons + GAP), under]);
+      next.ran_out = beside;
+      Some(next)
+   }
+   /// The row of the message box and the buttons, the view that holds the box
+   /// in it, and how wide the buttons are.
+   fn composer_row(&self) -> Option<(i32, i32, f32)> {
+      let (input, _) = self.mirror.composer()?;
       // Hiding Discord's only button there hides the view it shares with the
       // plugins' ones, which leaves no button beside the box. Two chats open at
       // once have a box and buttons each.
@@ -203,35 +331,83 @@ impl Patches {
          .filter(|id| !self.hidden_nodes.contains(id))
          .count();
       let count = f32::from(u8::try_from(shown).ok()?);
-      let buttons = count.mul_add(BUTTON + BUTTON_GAP, -BUTTON_GAP);
+      Some((row, holder, count.mul_add(BUTTON + BUTTON_GAP, -BUTTON_GAP)))
+   }
+
+   /// How wide a line of the text is while the box is placed as in `apart`, in
+   /// `row_width` and beside `buttons`.
+   #[cfg(target_os = "android")]
+   fn text_width(&self, apart: Option<Apart>, row: i32, buttons: f32) -> f32 {
       let row_width = self.composer_width.unwrap_or(NARROW) - AROUND;
-      let room = row_width - ATTACH - GAP - GAP - buttons - PADDING;
-      let apart = self
-         .composer
-         .is_some_and(|apart| apart.holder == holder && apart.ran_out);
-      // Room for a larger font is room for less text.
-      let room = room / self.font_scale.unwrap_or(1.0);
-      let above = place != ComposerButtons::Under;
-      let mut next = Apart {
-         row,
-         holder,
-         send: self.send_beside(row),
-         margin: None,
-         above,
-         ran_out: false,
-      };
-      if beside && !expand {
-         // Discord's own row, but the buttons stay at the text's first line.
-         return Some(next);
+      let mut width = row_width - ATTACH - GAP - GAP - buttons - BOX;
+      if self.send_beside(row).is_none() {
+         width += SEND;
       }
-      if beside && !needs_room(text, room, apart) {
+      let Some(Apart {
+         margin: Some([left, _, right, _]),
+         send,
+         ..
+      }) = apart
+      else {
+         return width - DISCORDS[0];
+      };
+      width + send.map_or(0.0, |_| SEND) - left - right
+   }
+
+   /// What the field of the message box is to tell of its draft.
+   #[cfg(target_os = "android")]
+   fn composer_ask(&self, (place, expand): (ComposerButtons, bool)) -> Option<Ask> {
+      let beside = place == ComposerButtons::Beside;
+      if self.composer_fit.is_none() || self.composer_width.is_none() || beside && !expand {
          return None;
       }
-      let (over, under) = if above { (LINE, 0.0) } else { (0.0, LINE) };
-      let reach = next.send.map_or(0.0, |_| SEND);
-      next.margin = Some([-(ATTACH + GAP), over, reach - (buttons + GAP), under]);
-      next.ran_out = beside;
-      Some(next)
+      let (_, text) = self
+         .mirror
+         .composer()
+         .filter(|(_, text)| !text.is_empty())?;
+      let (row, holder, buttons) = self.composer_row()?;
+      let send = self.send_beside(row);
+      let reach = send.map_or(0.0, |_| SEND);
+      let when = |margin| {
+         self.text_width(
+            Some(Apart {
+               row,
+               holder,
+               send,
+               margin: Some(margin),
+               above: true,
+               ran_out: false,
+            }),
+            row,
+            buttons,
+         )
+      };
+      let width = when([DISCORDS[0], 0.0, -(buttons + GAP), 0.0]);
+      Some(Ask {
+         text:   text.to_owned(),
+         now:    self.text_width(self.composer, row, buttons),
+         beside: beside.then_some(Beside {
+            width,
+            line: width - reach - buttons - GAP,
+            first: width - buttons - GAP,
+         }),
+         apart:  when([-(ATTACH + GAP), 0.0, -(buttons + GAP), 0.0]),
+         send:   reach,
+      })
+   }
+
+   /// Arranges the box for what its field told of the draft.
+   pub fn composer_fits(&mut self, fit: Fit) -> Vec<Op> {
+      self.composer_fit = Some(fit);
+      self.arrange_composer()
+   }
+
+   /// Has the field of the message box measured where it is now.
+   pub fn measure_composer(&self) {
+      #[cfg(target_os = "android")]
+      if self.composer_fit.is_some() {
+         crate::message_field::fit(self.composer_ask(picked()));
+      }
    }
 
    /// The view after `row`, which holds Send, unless a plugin hides it.
@@ -300,6 +476,7 @@ impl Patches {
    }
 
    fn arrange_composer_for(&mut self, picked: (ComposerButtons, bool)) -> Vec<Op> {
+      self.forget_fit();
       let next = self.apart_for(picked);
       let stale = std::mem::take(&mut self.composer_stale);
       if next == self.composer && !stale {
@@ -457,7 +634,9 @@ mod tests {
       // 108 dp are left beside two buttons on a bar 375 dp wide.
       let mut patches = typed(vec![100, 101], "thirteen here");
       assert!(patches.arrange_composer().is_empty());
-      patches.mirror.set_composer_text(13, "fourteen chars".to_owned());
+      patches
+         .mirror
+         .set_composer_text(13, "fourteen chars".to_owned());
       assert!(margin(&patches.arrange_composer()).is_some());
    }
 
@@ -481,7 +660,10 @@ mod tests {
       let mut patches = typed(vec![100], "a text that needs more than one line");
       assert!(margin(&patches.arrange_composer()).is_some());
       patches.slots[0].roots.clear();
-      assert_eq!(margin(&patches.arrange_composer()), Some([-5.0, 0.0, 0.0, 0.0]));
+      assert_eq!(
+         margin(&patches.arrange_composer()),
+         Some([-5.0, 0.0, 0.0, 0.0])
+      );
    }
 
    #[test]
@@ -802,5 +984,69 @@ mod tests {
          align_op(10, "end"),
          under
       ]);
+   }
+
+   #[test]
+   fn a_measured_draft_goes_on_under_the_buttons() {
+      let mut patches = typed_with_send("A");
+      patches.composer_fit = Some(Fit::Line);
+      let beside = (ComposerButtons::Beside, true);
+      // Under the three buttons and Send, where it stays from then on.
+      assert_eq!(patches.arrange_composer_for(beside), [margin_op(12, [
+         -5.0, 0.0, -168.0, 0.0
+      ])]);
+      patches.composer_fit = Some(Fit::Lines { under: 12.0 });
+      assert_eq!(patches.arrange_composer_for(beside), [
+         align_op(10, "start"),
+         margin_op(12, [-5.0, 0.0, -124.0, 12.0]),
+         margin_op(10, [0.0, 0.0, -SEND, 0.0]),
+      ]);
+      // Send goes on under a last line that reaches it.
+      patches.composer_fit = Some(Fit::Lines { under: 32.0 });
+      assert_eq!(patches.arrange_composer_for(beside), [margin_op(12, [
+         -5.0, 0.0, -124.0, 32.0
+      ])]);
+      // A first word that is too long goes under the buttons whole.
+      patches.composer_fit = Some(Fit::Apart { under: 0.0 });
+      assert_eq!(patches.arrange_composer_for(beside), [margin_op(12, [
+         -42.0, LINE, -124.0, 0.0
+      ])]);
+   }
+
+   #[test]
+   fn an_emptied_box_forgets_how_the_draft_fitted() {
+      let mut patches = typed_with_send("A");
+      let beside = (ComposerButtons::Beside, true);
+      patches.composer_fit = Some(Fit::Lines { under: 12.0 });
+      assert!(!patches.arrange_composer_for(beside).is_empty());
+      patches.mirror.set_composer_text(13, String::new());
+      patches.arrange_composer_for(beside);
+      assert_eq!(patches.composer, None);
+      patches.mirror.set_composer_text(13, "B".to_owned());
+      assert_eq!(patches.arrange_composer_for(beside), [margin_op(12, [
+         -5.0, 0.0, -168.0, 0.0
+      ])]);
+   }
+
+   #[test]
+   fn the_first_line_ends_at_a_space_between_words() {
+      let end = |text: &str, end| line_end(&text.encode_utf16().collect::<Vec<_>>(), end);
+      assert_eq!(end("A bcdefgv", 2), Some(1));
+      assert_eq!(end("A bcdefgv", 5), Some(1));
+      assert_eq!(end("one two three", 8), Some(7));
+      // Nothing to leave on the line, or nothing to put on the next.
+      assert_eq!(end("bcdefgv", 3), None);
+      assert_eq!(end("  bcdefgv", 5), None);
+      assert_eq!(end("A   ", 3), None);
+   }
+
+   #[test]
+   fn a_draft_that_starts_at_the_right_is_told_apart() {
+      let rightwards = |text: &str| reads_rightwards(&text.encode_utf16().collect::<Vec<_>>());
+      assert!(!rightwards("A bcd"));
+      assert!(!rightwards("1. שלום".replace("שלום", "word").as_str()));
+      assert!(rightwards("(שלום) word"));
+      assert!(rightwards("word\nسلام"));
+      assert!(!rightwards("word سلام"));
    }
 }

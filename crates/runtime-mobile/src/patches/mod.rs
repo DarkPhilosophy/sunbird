@@ -40,6 +40,19 @@ pub mod tweak;
 pub mod wasm;
 mod worker;
 
+pub use composer::Fit;
+#[cfg(target_os = "android")]
+pub use composer::{
+   line_end,
+   reads_rightwards,
+};
+
+/// Takes what the field of the message box told of its draft.
+#[cfg(target_os = "android")]
+pub fn composer_fitted(fit: Fit) {
+   worker::queue(worker::Job::ComposerFitted(fit));
+}
+
 /// Queues re-laying out the message box after its setting changes.
 pub fn arrange_composer() {
    worker::queue(worker::Job::ArrangeComposer);
@@ -521,6 +534,8 @@ struct Patches {
    composer:       Option<composer::Apart>,
    /// Discord wrote over the place it was given.
    composer_stale: bool,
+   /// How the draft fits, where the box's own field measures it.
+   composer_fit:   Option<Fit>,
    /// Node ids on which `phoenix.ui.hide` currently holds `hidden: true`
    /// (`View.GONE`). Reconciled on every batch so dynamic swaps (like
    /// `"Record Voice Message"` -> `"send"` inside the same wrapper) restore
@@ -599,12 +614,23 @@ pub fn start() {
    let spawned = thread::Builder::new()
       .name(WORKER_THREAD.to_owned())
       .spawn(move || {
+         #[cfg(target_os = "android")]
+         let mut asked = false;
          for job in receiver {
+            // Not before there is a box: at launch the main thread waits for
+            // this library, and loading a class would wait for that thread.
+            #[cfg(target_os = "android")]
+            if !asked && patches().mirror.composer().is_some() {
+               asked = true;
+               let measured = crate::message_field::start();
+               patches().composer_fit = measured.then_some(Fit::Line);
+            }
             let placed = patches().composer;
-            let applied = if matches!(job, Job::ArrangeComposer) {
+            let anew = matches!(job, Job::ArrangeComposer);
+            let applied = if anew || matches!(job, Job::ComposerFitted(_)) {
                // Worked out with the UI held still: Discord could replace the
                // draft in between, and the old one's place would go on top.
-               bridge::apply_ops_with(|| patches().arrange_composer())
+               bridge::apply_ops_with(|| run(job))
             } else {
                let ops = run(job);
                ops.is_empty() || bridge::apply_ops(ops)
@@ -612,6 +638,10 @@ pub fn start() {
             if !applied {
                log::warn!("patches: the UI update did not apply");
                patches().composer_unsent(placed);
+            }
+            let patches = patches();
+            if anew || patches.composer != placed {
+               patches.measure_composer();
             }
          }
       });
