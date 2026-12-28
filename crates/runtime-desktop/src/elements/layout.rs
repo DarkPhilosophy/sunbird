@@ -327,7 +327,13 @@ unsafe fn enter(call: &Call) -> Leave {
       && let Some((_, crate::composer::place::AROUND, _)) = unsafe { own_name(window, div) }
    {
       // SAFETY: the live `Div`, before child layout.
-      unsafe { crate::composer::place::lay_out(div) };
+      let placed = unsafe { crate::composer::place::lay_out(div) };
+      if placed.is_none() && crate::composer::place::wanted() {
+         static TOLD: std::sync::Once = std::sync::Once::new();
+         TOLD.call_once(|| {
+            log::warn!("message box: its row has other parts than known, it stays beside the text");
+         });
+      }
    }
    // SAFETY: Discord's live window and the `Div` it is laying out.
    let lit = inspecting && unsafe { inspect(window, div) };

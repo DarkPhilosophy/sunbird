@@ -283,6 +283,16 @@ fn hash(text: &[u8]) -> u64 {
    hasher.finish()
 }
 
+/// Whether `c` is punctuation of Hebrew, Arabic or Syriac, which sets the
+/// direction as a letter does. Their digits and vowel signs don't.
+const fn right_to_left_mark(c: char) -> bool {
+   matches!(
+      c,
+      '\u{5BE}' | '\u{5C0}' | '\u{5C3}' | '\u{5C6}' | '\u{5F3}' | '\u{5F4}' | '\u{608}' | '\u{60B}' | '\u{60D}'
+         | '\u{61B}'..='\u{61F}' | '\u{66D}' | '\u{6D4}' | '\u{700}'..='\u{70D}'
+   )
+}
+
 /// Whether the first line of `text` is read from the right, so that Discord
 /// sets it against the box's right edge. A direction mark says so as well as a
 /// letter.
@@ -295,7 +305,9 @@ fn from_the_right(text: &str) -> bool {
       .next()
       .and_then(|line| {
          line.chars().find(|c| {
-            c.is_alphabetic() || matches!(*c, LEFT_TO_RIGHT | RIGHT_TO_LEFT | ARABIC_LETTER)
+            c.is_alphabetic()
+               || matches!(*c, LEFT_TO_RIGHT | RIGHT_TO_LEFT | ARABIC_LETTER)
+               || right_to_left_mark(*c)
          })
       })
       .is_some_and(|c| {
@@ -612,6 +624,16 @@ mod tests {
          shared.version,
          "its lines were not beside the buttons"
       );
+   }
+
+   #[test]
+   fn punctuation_of_a_script_read_from_the_right_counts_as_its_letters_do() {
+      for text in ["\u{61F} abc", "\"\u{5D0}", "1 \u{60C}\u{627}"] {
+         assert!(from_the_right(text), "{text}");
+      }
+      for text in ["abc \u{61F}", "\u{661}\u{662} abc", "? abc", "12"] {
+         assert!(!from_the_right(text), "{text}");
+      }
    }
 
    #[test]

@@ -50,6 +50,8 @@ struct Draft {
    owner: u64,
    /// The `&Text` the first line is measured with, while it is being filled.
    first: Option<usize>,
+   /// How much narrower than the box Discord takes its lines to be.
+   less:  f32,
 }
 
 impl Draft {
@@ -86,6 +88,11 @@ impl Tagged {
          at.write_unaligned(f32::from(version).mul_add(-Self::VERSION, width));
          Self { at, width }
       }
+   }
+
+   /// What the key's width lacks while it has `version` in it.
+   fn less(version: u8) -> f32 {
+      f32::from(version) * Self::VERSION
    }
 }
 
@@ -195,6 +202,7 @@ unsafe fn draft(cache: usize, key: *mut u8) -> Option<(Draft, Tagged)> {
          taken,
          owner: editor,
          first: None,
+         less: Tagged::less(version),
       };
       Some((draft, tagged))
    }
@@ -254,6 +262,7 @@ unsafe extern "C" fn end_detour(text: usize, end: usize, start: usize) -> f32 {
    };
    let first = (start == 0).then_some(text);
    DRAFT.set(Some(Draft { first, ..draft }));
+   let x = x - draft.less;
    if first.is_some() { x + draft.taken } else { x }
 }
 
@@ -291,6 +300,7 @@ fn a_long_word_leaves_the_first_line_at_the_buttons() {
       taken: 40.0,
       owner: 0,
       first: Some(1),
+      less:  0.0,
    };
    // Ten pixels for each byte.
    #[expect(clippy::cast_precision_loss, reason = "a few characters")]

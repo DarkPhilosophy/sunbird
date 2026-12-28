@@ -97,6 +97,11 @@ pub fn wanted() -> bool {
    PLACED.load(Ordering::Acquire) != BESIDE
 }
 
+/// Tells the places apart, for what has to be painted again after a change.
+pub fn current() -> u8 {
+   PLACED.load(Ordering::Acquire)
+}
+
 /// Whether [`lay_out`] has something to do, which takes the layout hook.
 pub fn lays_out() -> bool {
    wanted() || super::room::active()

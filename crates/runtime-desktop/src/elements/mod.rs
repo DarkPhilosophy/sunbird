@@ -736,7 +736,7 @@ struct Flushed {
    /// Whether the hooks went in for the debug shell.
    recording:  bool,
    /// Extra paints needed outside a theme.
-   paints:     (bool, bool, bool, bool, bool, bool, bool),
+   paints:     (bool, bool, bool, bool, bool, bool, u8, bool),
    /// Whether they went in for the body's padding.
    padding:    bool,
 }
@@ -798,6 +798,7 @@ impl Flushed {
          measure_icons(),
          measure_composer(),
          composing(),
+         crate::composer::place::current(),
          voicing(),
       );
       let paints_changed = std::mem::replace(&mut self.paints, paints) != paints;
