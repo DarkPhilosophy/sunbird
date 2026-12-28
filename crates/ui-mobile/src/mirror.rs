@@ -228,6 +228,11 @@ impl Mirror {
       self.list_on.get(&id).map_or(&[], Vec::as_slice)
    }
 
+   /// Every node on the screen, in no order.
+   pub fn nodes(&self) -> impl Iterator<Item = i32> {
+      self.kinds.keys().copied()
+   }
+
    #[must_use]
    pub fn kids(&self, id: i32) -> &[i32] {
       self.kids.get(&id).map_or(&[], Vec::as_slice)

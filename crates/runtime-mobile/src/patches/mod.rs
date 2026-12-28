@@ -535,6 +535,14 @@ struct Patches {
 }
 
 static ROOT_ID: AtomicI32 = AtomicI32::new(0);
+/// Whether the nodes in [`PATCHES`] went with a screen Discord has replaced.
+static SCREEN_GONE: AtomicBool = AtomicBool::new(false);
+
+/// Android can replace the activity without deleting the previous view tree.
+#[cfg(target_os = "android")]
+pub fn screen_replaced() {
+   SCREEN_GONE.store(true, Ordering::Release);
+}
 
 static PATCHES: LazyLock<Mutex<Patches>> = LazyLock::new(|| {
    Mutex::new(Patches {
