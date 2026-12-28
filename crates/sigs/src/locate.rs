@@ -1020,6 +1020,21 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "voice user view",
+      families: DESKTOP,
+      run:      |ix| {
+         on_profiles_target(ix, || {
+            role_colors::voice_view(ix).map(|found| {
+               found.map_or_else(
+                  || "drawn by the row".to_owned(),
+                  |found| format!("{found:x?}"),
+               )
+            })
+         })
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "reactor name",
       families: DESKTOP,
       run:      |ix| {

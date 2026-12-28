@@ -573,9 +573,9 @@ impl Tab {
       }
    }
 
-   /// Whether the tab is listed: Themes only while a theme plugin is on.
+   /// Safe mode leaves the saved theme off for this session.
    pub(crate) fn shown(self) -> bool {
-      self != Self::Themes || crate::looks::themes_shown()
+      self != Self::Themes || !phoenix_runtime::safe_mode()
    }
 
    /// The tab, or General in place of one that is hidden.
