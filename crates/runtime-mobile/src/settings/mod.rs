@@ -167,6 +167,9 @@ enum Press {
    /// and its params: its switch, or option `option` of its select.
    ThemeParam(usize, usize, usize),
    PickTheme,
+   /// The row with the place of the message box's buttons, which opens the
+   /// sheet of all places.
+   OpenComposerButtons,
    ToggleExpandComposer,
    /// Picks the image to show as Discord's launcher icon, and goes back to
    /// Discord's own. Both rebuild the installed APK, on Android only.
@@ -217,6 +220,9 @@ enum Job {
    /// The value picked for a plugin's select setting, by its name and the
    /// setting's key: the settings can change while the sheet is open.
    Chosen(String, String, String),
+   /// The place picked for the message box's buttons, by its index in
+   /// [`pages::PLACES`].
+   ComposerButtons(usize),
    /// Something the open pages show changed.
    Refresh,
    /// Phoenix redrawn Settings for another light/dark theme.
@@ -533,6 +539,12 @@ pub fn repaint() {
 /// options.
 pub fn choose(plugin: String, key: String, value: String) {
    send(Job::Chosen(plugin, key, value));
+}
+
+/// Puts the message box's buttons at place `index` of the sheet their row
+/// opened.
+pub fn place_composer_buttons(index: usize) {
+   send(Job::ComposerButtons(index));
 }
 
 /// Rebuilds the open pages, for state that changed outside them.

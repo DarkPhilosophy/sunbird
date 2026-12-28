@@ -67,6 +67,8 @@ pub enum Answer {
       key:    String,
       values: Vec<String>,
    },
+   /// The place of the message box's buttons.
+   ComposerButtons,
 }
 
 impl Answer {
@@ -88,6 +90,11 @@ impl Answer {
          } => {
             if let Some(value) = picked(index, values) {
                crate::settings::choose(plugin, key, value);
+            }
+         },
+         Self::ComposerButtons => {
+            if let Ok(index) = usize::try_from(index) {
+               crate::settings::place_composer_buttons(index);
             }
          },
          Self::Select { page, key, values } => {
@@ -139,6 +146,16 @@ pub fn open_setting(plugin: &str, key: &str, choices: &[Choice], chosen: &str) {
          key:    key.to_owned(),
          values: choices.iter().map(|choice| choice.value.clone()).collect(),
       },
+   });
+}
+
+/// Opens the sheet of the message box's places, given like [`options`].
+pub fn open_composer_buttons<'label>(places: impl Iterator<Item = (&'label str, bool)>) {
+   queue(Job::Menu {
+      title:  None,
+      body:   None,
+      items:  options(places),
+      answer: Answer::ComposerButtons,
    });
 }
 

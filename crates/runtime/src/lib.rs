@@ -254,7 +254,7 @@ static PLATFORM: OnceLock<&'static dyn Platform> = OnceLock::new();
 /// Phoenix's Staff Settings page reads `(user.flags | flag_override) & 1`, and
 /// the platforms set that bit while this is on.
 static STAFF: AtomicBool = AtomicBool::new(false);
-/// Whether the mobile message box moves above plugin buttons when text wraps.
+static COMPOSER_BUTTONS: Mutex<ComposerButtons> = Mutex::new(ComposerButtons::Beside);
 static EXPAND_COMPOSER: AtomicBool = AtomicBool::new(true);
 #[cfg(any(target_os = "android", test))]
 static DEVELOPER_MODE: AtomicBool = AtomicBool::new(false);
@@ -910,14 +910,48 @@ pub fn set_staff_enabled(enabled: bool) {
    }
 }
 
-/// Whether the message box expands above plugin buttons when text wraps.
+/// Where the mobile message box's buttons stand once plugins add some. A place
+/// only a later build knows reads as the default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComposerButtons {
+   Under,
+   Above,
+   /// Beside the text, as Discord has them.
+   #[default]
+   #[serde(other)]
+   Beside,
+}
+
+#[must_use]
+pub fn composer_buttons() -> ComposerButtons {
+   *COMPOSER_BUTTONS
+      .lock()
+      .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Moves the message box's buttons and remembers the choice across restarts.
+pub fn set_composer_buttons(place: ComposerButtons) {
+   load_composer_buttons(place);
+   if let Some(engine) = engine() {
+      engine.save_choices();
+   }
+}
+
+fn load_composer_buttons(place: ComposerButtons) {
+   *COMPOSER_BUTTONS
+      .lock()
+      .unwrap_or_else(std::sync::PoisonError::into_inner) = place;
+}
+
+/// Whether a text that no longer fits beside the mobile message box's buttons
+/// gets the full width under them.
 #[must_use]
 pub fn expand_composer_enabled() -> bool {
    EXPAND_COMPOSER.load(Ordering::Acquire)
 }
 
-/// Turns expanding the message box above plugin buttons on or off and
-/// remembers the choice across restarts.
+/// Turns that full width on or off and remembers the choice across restarts.
 pub fn set_expand_composer_enabled(enabled: bool) {
    EXPAND_COMPOSER.store(enabled, Ordering::Release);
    if let Some(engine) = engine() {

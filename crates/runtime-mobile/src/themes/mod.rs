@@ -341,6 +341,11 @@ pub fn health() -> Health {
    }
 }
 
+/// How much larger than usual the phone shows text.
+pub fn font_scale() -> Option<f32> {
+   live::font_scale()
+}
+
 /// Restarts Discord so a change the screen could not redraw shows fully.
 /// Android starts a new process; iOS restarts the guest in place, where
 /// `AppState.restart` does nothing.

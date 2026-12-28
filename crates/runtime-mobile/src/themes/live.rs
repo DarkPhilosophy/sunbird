@@ -544,6 +544,39 @@ fn wake_by(at: Instant) {
 /// on each change, so Sunbird sees no event before the first change.
 #[cfg(target_os = "android")]
 fn night_mode() -> Option<bool> {
+   /// `Configuration.UI_MODE_NIGHT_MASK` and `UI_MODE_NIGHT_YES`.
+   const NIGHT_MASK: i32 = 0x30;
+   const NIGHT_YES: i32 = 0x20;
+
+   // SAFETY: `uiMode` is an int of the configuration, both live for the call.
+   let mode = configuration(c"uiMode", c"I", |env, configuration, field| unsafe {
+      crate::jvm::jni!(env, GetIntField, configuration, field)
+   })?;
+   Some(mode & NIGHT_MASK == NIGHT_YES)
+}
+
+/// How much larger than usual the phone shows text, as set in its settings.
+#[cfg(target_os = "android")]
+pub fn font_scale() -> Option<f32> {
+   // SAFETY: `fontScale` is a float of the configuration, both live for the
+   // call.
+   configuration(c"fontScale", c"F", |env, configuration, field| unsafe {
+      crate::jvm::jni!(env, GetFloatField, configuration, field)
+   })
+}
+
+#[cfg(not(target_os = "android"))]
+pub const fn font_scale() -> Option<f32> {
+   None
+}
+
+/// Reads field `name` of type `kind` from Android's configuration.
+#[cfg(target_os = "android")]
+fn configuration<T>(
+   name: &std::ffi::CStr,
+   kind: &std::ffi::CStr,
+   read: impl FnOnce(*mut jni_sys::JNIEnv, jni_sys::jobject, jni_sys::jfieldID) -> T,
+) -> Option<T> {
    use std::ptr;
 
    use crate::jvm::{
@@ -556,9 +589,6 @@ fn night_mode() -> Option<bool> {
 
    const RESOURCES: Class = class!(android::content::res::Resources);
    const CONFIGURATION: Class = class!(android::content::res::Configuration);
-   /// `Configuration.UI_MODE_NIGHT_MASK` and `UI_MODE_NIGHT_YES`.
-   const NIGHT_MASK: i32 = 0x30;
-   const NIGHT_YES: i32 = 0x20;
 
    let env = jvm::env()?;
    // SAFETY: `env` is this thread's, every local reference is made inside
@@ -569,7 +599,7 @@ fn night_mode() -> Option<bool> {
          jvm::clear_exception(env);
          return None;
       }
-      let mode = (|| {
+      let value = (|| {
          let app = crate::install::application(env).ok()?;
          let get = jvm::method(
             env,
@@ -597,17 +627,17 @@ fn night_mode() -> Option<bool> {
             env,
             GetFieldID,
             jni!(env, GetObjectClass, configuration),
-            c"uiMode".as_ptr(),
-            c"I".as_ptr()
+            name.as_ptr(),
+            kind.as_ptr()
          );
          if field.is_null() {
             jvm::clear_exception(env);
             return None;
          }
-         Some(jni!(env, GetIntField, configuration, field))
+         Some(read(env, configuration, field))
       })();
       jni!(env, PopLocalFrame, ptr::null_mut());
-      mode.map(|mode| mode & NIGHT_MASK == NIGHT_YES)
+      value
    }
 }
 

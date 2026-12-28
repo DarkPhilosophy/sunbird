@@ -75,6 +75,7 @@ pub use crate::js::source_error::{
 };
 use crate::{
    Chosen,
+   ComposerButtons,
    Error,
    Header,
    PluginInfo,
@@ -286,27 +287,29 @@ pub(super) const RETIRED: [(&str, &str); 2] = [
    expect(clippy::struct_excessive_bools, reason = "each flag is an independent saved setting")
 )]
 struct Choices<'a> {
-   disabled:        BTreeSet<String>,
-   enabled:         BTreeSet<String>,
-   settings:        Cow<'a, ChosenMap>,
-   staff:           bool,
-   remote_shell:    bool,
-   expand_composer: bool,
+   disabled:         BTreeSet<String>,
+   enabled:          BTreeSet<String>,
+   settings:         Cow<'a, ChosenMap>,
+   staff:            bool,
+   remote_shell:     bool,
+   composer_buttons: ComposerButtons,
+   expand_composer:  bool,
    #[cfg(any(target_os = "android", test))]
-   developer_mode:  bool,
+   developer_mode:   bool,
 }
 
 impl Default for Choices<'_> {
    fn default() -> Self {
       Self {
-         disabled:        BTreeSet::new(),
-         enabled:         BTreeSet::new(),
-         settings:        Cow::Owned(BTreeMap::new()),
-         staff:           false,
-         remote_shell:    false,
-         expand_composer: true,
+         disabled:         BTreeSet::new(),
+         enabled:          BTreeSet::new(),
+         settings:         Cow::Owned(BTreeMap::new()),
+         staff:            false,
+         remote_shell:     false,
+         composer_buttons: ComposerButtons::default(),
+         expand_composer:  true,
          #[cfg(any(target_os = "android", test))]
-         developer_mode:  false,
+         developer_mode:   false,
       }
    }
 }
@@ -965,6 +968,7 @@ impl Engine {
             settings,
             staff: crate::staff_enabled(),
             remote_shell,
+            composer_buttons: crate::composer_buttons(),
             expand_composer: crate::expand_composer_enabled(),
             #[cfg(any(target_os = "android", test))]
             developer_mode: crate::developer_mode(),
@@ -1374,6 +1378,7 @@ pub fn load_plugins(
    let dir = state.plugins_dir();
    let choices = Choices::read(&state.choices_path(), &dir)?;
    crate::STAFF.store(choices.staff, std::sync::atomic::Ordering::Release);
+   crate::load_composer_buttons(choices.composer_buttons);
    crate::EXPAND_COMPOSER.store(choices.expand_composer, std::sync::atomic::Ordering::Release);
    crate::set_remote_shell_flag(choices.remote_shell);
    #[cfg(any(target_os = "android", test))]
@@ -1479,6 +1484,27 @@ mod tests {
       let saved = serde_json::to_vec(&off).unwrap();
       let reloaded: Choices<'_> = serde_json::from_slice(&saved).unwrap();
       assert!(!reloaded.expand_composer);
+   }
+
+   #[test]
+   fn the_place_of_the_composer_buttons_round_trips() {
+      let read = |text: &str| serde_json::from_str::<Choices<'_>>(text).unwrap();
+      assert_eq!(read("{}").composer_buttons, ComposerButtons::Beside);
+      for place in [
+         ComposerButtons::Beside,
+         ComposerButtons::Under,
+         ComposerButtons::Above,
+      ] {
+         let saved = serde_json::to_string(&Choices {
+            composer_buttons: place,
+            ..Choices::default()
+         });
+         assert_eq!(read(&saved.unwrap()).composer_buttons, place);
+      }
+      // The file's other choices stay with a place of a later build.
+      let later = read(r#"{"composer_buttons": "elsewhere", "staff": true}"#);
+      assert_eq!(later.composer_buttons, ComposerButtons::Beside);
+      assert!(later.staff);
    }
 
    #[test]

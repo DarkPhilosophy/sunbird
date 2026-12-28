@@ -1,6 +1,7 @@
 //! General, Plugins, Plugin Catalog and Updater pages.
 
 use phoenix_runtime::{
+   ComposerButtons,
    PluginInfo,
    repos::{
       self,
@@ -50,6 +51,7 @@ use crate::settings::{
    rows::{
       InputKind,
       button_row,
+      picked_row,
       section,
       switch_row,
       switch_widget,
@@ -68,18 +70,41 @@ use crate::settings::{
    },
 };
 
+/// Where the message box's buttons can stand once plugins add some.
+pub const PLACES: [(&str, ComposerButtons); 3] = [
+   ("Beside the text", ComposerButtons::Beside),
+   ("Under the text", ComposerButtons::Under),
+   ("Above the text", ComposerButtons::Above),
+];
+
+fn composer_section(picked: ComposerButtons, expand: bool) -> Tree {
+   let mut rows: Vec<Tree> = PLACES
+      .iter()
+      .filter(|(_, place)| *place == picked)
+      .map(|(label, _)| picked_row(label, Press::OpenComposerButtons))
+      .collect();
+   // Under or above the text, the buttons leave it the full width anyway.
+   if picked == ComposerButtons::Beside {
+      rows.push(switch_row(
+         None,
+         "Expand long drafts",
+         Some("Use the full width below plugin buttons when your message wraps"),
+         expand,
+         Press::ToggleExpandComposer,
+         None,
+      ));
+   }
+   section("Message box with plugin buttons", rows)
+}
+
 /// The Sunbird page: general and developer switches and what this build runs.
 pub fn main_sections(plugins: &[PluginInfo]) -> Vec<Tree> {
    let enabled = plugins.iter().filter(|plugin| plugin.state.is_on()).count();
    let mut sections = vec![
-      section("General", vec![switch_row(
-         None,
-         "Expand message box",
-         Some("Move the message box above plugin buttons when text no longer fits beside them"),
+      composer_section(
+         phoenix_runtime::composer_buttons(),
          phoenix_runtime::expand_composer_enabled(),
-         Press::ToggleExpandComposer,
-         None,
-      )]),
+      ),
       debug_section(),
    ];
    #[cfg(target_os = "android")]
@@ -856,4 +881,20 @@ pub fn install_sections(
       }
    }
    sections
+}
+
+#[test]
+fn a_long_draft_can_only_expand_beside_the_buttons() {
+   for (label, place) in PLACES {
+      let section = composer_section(place, true);
+      let rows = &section.kids.last().expect("the rows' group").kids;
+      assert_eq!(
+         phoenix_ui_mobile::get_prop(&rows[0].props, Prop::ACCESSIBILITY_LABEL),
+         Some(&text(label))
+      );
+      let expands = rows
+         .iter()
+         .any(|row| row.press == Some(Press::ToggleExpandComposer));
+      assert_eq!(expands, place == ComposerButtons::Beside);
+   }
 }

@@ -27,6 +27,7 @@ use crate::settings::{
    LOG_QUEUED,
    Press,
    WORKER,
+   pages::PLACES,
    settings,
    theme::Color,
 };
@@ -55,6 +56,13 @@ pub fn act(job: &mut Job, haptics: &mut super::haptics::Haptics) {
          if offered {
             haptics.play();
             phoenix_runtime::set_setting(name, key, Chosen::Text(value.clone()));
+         }
+      },
+      Job::ComposerButtons(index) => {
+         if let Some(&(_, place)) = PLACES.get(index) {
+            haptics.play();
+            phoenix_runtime::set_composer_buttons(place);
+            crate::patches::arrange_composer();
          }
       },
       Job::PickedIcon(ref picked) => {
@@ -113,6 +121,7 @@ const fn feedback(pressed: Press) -> bool {
          | Press::Setting(..)
          | Press::OpenSelect(..)
          | Press::Choose(..)
+         | Press::OpenComposerButtons
          | Press::ToggleExpandComposer
          | Press::ToggleStaff
          | Press::ToggleRemoteShell
@@ -326,6 +335,14 @@ fn press(pressed: Press) {
          if let Err(err) = crate::picker::open(phoenix_runtime::update::SITE) {
             log::error!("opening {}: {err}", phoenix_runtime::update::SITE);
          }
+      },
+      Press::OpenComposerButtons => {
+         let picked = phoenix_runtime::composer_buttons();
+         crate::patches::menu::open_composer_buttons(
+            PLACES
+               .iter()
+               .map(|&(label, place)| (label, place == picked)),
+         );
       },
       Press::ToggleExpandComposer => {
          phoenix_runtime::set_expand_composer_enabled(!phoenix_runtime::expand_composer_enabled());

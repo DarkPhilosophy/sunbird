@@ -284,6 +284,7 @@ impl Patches {
          self.suggest(&mut extra);
       }
 
+      self.composer_overwritten(&ops);
       let settled = self.refresh_hidden();
       let slot_parents = self
          .slots

@@ -515,8 +515,12 @@ struct Patches {
    hidden_entries: Vec<(u64, String, String)>,
    /// The width of the message box's bar, once laid out.
    composer_width: Option<f32>,
-   /// The message box while it is above the buttons beside it.
-   raised:         Option<composer::Raised>,
+   /// How much larger than usual the phone shows text.
+   font_scale:     Option<f32>,
+   /// The message box while its buttons have a line of their own.
+   composer:       Option<composer::Apart>,
+   /// Discord wrote over the place it was given.
+   composer_stale: bool,
    /// Node ids on which `phoenix.ui.hide` currently holds `hidden: true`
    /// (`View.GONE`). Reconciled on every batch so dynamic swaps (like
    /// `"Record Voice Message"` -> `"send"` inside the same wrapper) restore
@@ -596,8 +600,15 @@ pub fn start() {
       .name(WORKER_THREAD.to_owned())
       .spawn(move || {
          for job in receiver {
-            let ops = run(job);
-            if !ops.is_empty() && !bridge::apply_ops(ops) {
+            let applied = if matches!(job, Job::ArrangeComposer) {
+               // Worked out with the UI held still: Discord could replace the
+               // draft in between, and the old one's place would go on top.
+               bridge::apply_ops_with(|| patches().arrange_composer())
+            } else {
+               let ops = run(job);
+               ops.is_empty() || bridge::apply_ops(ops)
+            };
+            if !applied {
                log::warn!("patches: the UI update did not apply");
             }
          }
