@@ -170,7 +170,7 @@ impl Patches {
 
    /// Queues [`Self::arrange_composer`] when what is typed calls for it.
    pub fn composer_typed(&self) {
-      if self.apart_for(picked()) != self.composer {
+      if self.composer_stale || self.apart_for(picked()) != self.composer {
          queue(Job::ArrangeComposer);
       }
    }
@@ -275,6 +275,13 @@ impl Patches {
             _ => false,
          }
       });
+   }
+
+   /// Goes back to what was `placed` before an update the bridge did not take,
+   /// so the next arrangement sends all of it again.
+   pub const fn composer_unsent(&mut self, placed: Option<Apart>) {
+      self.composer = placed;
+      self.composer_stale = true;
    }
 
    /// Redraws `target`, whose buttons leave the message box more room or less.
@@ -567,6 +574,22 @@ mod tests {
          margin(&patches.arrange_composer_for(expanding)),
          Some([-5.0, 0.0, 0.0, 0.0])
       );
+   }
+
+   #[test]
+   fn an_arrangement_that_was_not_sent_is_sent_again() {
+      let mut patches = typed_with_send("");
+      let under = (ComposerButtons::Under, true);
+      let first = patches.arrange_composer_for(under);
+      patches.composer_unsent(None);
+      assert_eq!(patches.arrange_composer_for(under), first);
+
+      let placed = patches.composer;
+      let beside = (ComposerButtons::Beside, true);
+      let back = patches.arrange_composer_for(beside);
+      assert_eq!(back.len(), 3);
+      patches.composer_unsent(placed);
+      assert_eq!(patches.arrange_composer_for(beside), back);
    }
 
    #[test]

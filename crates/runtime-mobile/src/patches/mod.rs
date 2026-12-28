@@ -600,6 +600,7 @@ pub fn start() {
       .name(WORKER_THREAD.to_owned())
       .spawn(move || {
          for job in receiver {
+            let placed = patches().composer;
             let applied = if matches!(job, Job::ArrangeComposer) {
                // Worked out with the UI held still: Discord could replace the
                // draft in between, and the old one's place would go on top.
@@ -610,6 +611,7 @@ pub fn start() {
             };
             if !applied {
                log::warn!("patches: the UI update did not apply");
+               patches().composer_unsent(placed);
             }
          }
       });
