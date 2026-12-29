@@ -1,5 +1,6 @@
-//! What the client keeps of a new message: the marks on its channel, as the last
-//! one there and one of your own as read too, and its row in the saved store.
+//! What the client keeps of a new message: the marks on its channel, as the
+//! last one there and one of your own as read too, and its row in the saved
+//! store.
 
 use std::fmt;
 
