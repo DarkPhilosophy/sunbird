@@ -87,6 +87,7 @@ pub enum Job {
    /// Fits the message box to what is typed in it.
    ArrangeComposer,
    /// The same, after its field measured this draft.
+   #[cfg_attr(not(target_os = "android"), allow(dead_code))]
    ComposerFitted(String, Fit),
    Pick {
       input: i32,

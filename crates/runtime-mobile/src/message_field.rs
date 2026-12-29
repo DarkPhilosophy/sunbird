@@ -267,11 +267,15 @@ impl Java {
       // SAFETY: as the caller's. What a `Field` has are global references.
       unsafe {
          let kept = match held {
-            Some(old) if self.holds(old.view, &wanted)? => Some(old),
             Some(old) => {
-               self.clear(&old)?;
-               self.drop_field(&old);
-               None
+               let held = self.holds(old.view, &wanted);
+               if held == Ok(true) {
+                  Some(old)
+               } else {
+                  self.let_go(&old)?;
+                  held?;
+                  None
+               }
             },
             None => None,
          };
@@ -295,11 +299,17 @@ impl Java {
          return Ok(());
       };
       // SAFETY: as the caller's. What a `Field` has are global references.
+      unsafe { self.let_go(&old) }
+   }
+
+   /// Clears `old` and drops its references, even when it could not be cleared.
+   unsafe fn let_go(self, old: &Field) -> Result<(), String> {
+      // SAFETY: as the caller's.
       unsafe {
-         self.clear(&old)?;
-         self.drop_field(&old);
+         let cleared = self.clear(old);
+         self.drop_field(old);
+         cleared
       }
-      Ok(())
    }
 
    /// Fits the `text` in `field` to `ask`.

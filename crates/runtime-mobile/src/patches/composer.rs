@@ -66,7 +66,8 @@ const WIDE: char = '\u{1100}';
 #[cfg(target_os = "android")]
 const BOX: f32 = 8.0;
 
-/// How the draft fits into its field, as the field itself tells.
+/// How the draft fits into its field, as the field itself tells on Android.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Fit {
    /// On one line with the buttons and Send.
@@ -407,6 +408,14 @@ impl Patches {
    }
 
    /// Has the field of the message box measured where it is now.
+   #[cfg_attr(
+      not(target_os = "android"),
+      expect(
+         clippy::unused_self,
+         clippy::missing_const_for_fn,
+         reason = "only Android's field tells"
+      )
+   )]
    pub fn measure_composer(&self) {
       #[cfg(target_os = "android")]
       if self.composer_fit.is_some() {
