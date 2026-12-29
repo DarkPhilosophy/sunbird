@@ -2,7 +2,7 @@ package sunbird:plugin@0.1.0;
 
 /// Needs the `http` grant.
 interface http {
-   use commands.{picked-file};
+   use file-picker.{picked-file};
    use ui.{ui-error};
 
    /// Keeps this grant in the component's imports when it only rewrites links or image URLs.

@@ -1141,6 +1141,9 @@ declare namespace Phoenix {
     readonly bridge: Bridge;
     /// New files on the user's disk. Present with `files`.
     readonly files?: Files;
+    /// Asks before opening the phone's document picker. Only with `file-picker`.
+    /// Returns null on cancel. Rejects on desktop or for files over 16 MiB or of unknown size.
+    pickFile?(): Promise<CommandFile | null>;
     /// The plugin's own native library. Present with `native` once the user accepted it.
     readonly native?: Native;
     /// `.theme.css` and `.theme.json` themes, on Desktop Phoenix and on phones.
@@ -1274,15 +1277,16 @@ declare namespace Phoenix {
   /// - `discord-read` and `discord-write` the GET half and the changing half of `discord`.
   /// - `http` `fetch` to any host, and images and links Discord draws from any host.
   /// - `files` `phoenix.files`, which writes new files where the user says.
+  /// - `file-picker` `phoenix.pickFile`, which reads a document the user chooses on a phone.
   /// - `messages` `phoenix.messages`, which reads and rewrites message and composer text.
   /// - `gateway-send` `gateway.onSend`, which changes or drops the frames the client sends.
   /// - `global-shortcuts` `ui.addGlobalShortcut` and `ui.recordShortcut`, keys pressed in any app.
-  /// - `hooks` `bridge` and the raw view tree, plus everything above except `files` and
-  ///   `global-shortcuts`.
+  /// - `hooks` `bridge` and the raw view tree, plus everything above except `files`, `file-picker`
+  ///   and `global-shortcuts`.
   /// - `native` `phoenix.native`, which loads the plugin's own native library. Not implied by
   ///   `hooks`: the user accepts it in a warning dialog first, and until then `native` is missing.
   type Permission = "gateway" | "discord" | "discord-read" | "discord-write" | "http" | "files" | "messages"
-    | "gateway-send" | "global-shortcuts" | "hooks" | "native";
+    | "file-picker" | "gateway-send" | "global-shortcuts" | "hooks" | "native";
 
   type Platform = "android" | "ios" | "windows" | "linux" | "macos";
   type PluginPlatform = "mobile" | "desktop" | Platform
@@ -1312,7 +1316,9 @@ declare namespace Phoenix {
   interface Bridge {
     /// Invokes a native Phoenix host module method by its `hh.jb` numeric IDs (see
     /// `docs/phoenix-356207.md`). Keys in `args` may be numeric `hh.jb` field IDs as strings
-    /// (e.g. `"421"`) or known Phoenix prop names.
+    /// (e.g. `"421"`) or known Phoenix prop names. Before the host connects, returns false.
+    /// Once connected, plugin calls throw if host names are unavailable. They return false for
+    /// MediaPicker or when its ID is unknown. Use `phoenix.pickFile()` to request a document.
     invoke(
       moduleId: number,
       methodId: number,
@@ -1529,6 +1535,16 @@ declare namespace Phoenix {
     readonly id: number;
     /// Phoenix `ViewKind` when Remote Debug Shell is enabled, else `null`.
     readonly kind: string | null;
+    /// The URI an `image` node was last given in Discord's UI batches, like a
+    /// `picked://` media handle, or `null`. Custom badge icon markers
+    /// (`/badge-icons/phx_u_...`) are reported as their decoded target URI.
+    /// Values written by `phoenix.ui.update`, `patchProps` or `holdProps` are
+    /// not reflected.
+    readonly uri: string | null;
+    /// The text a `text` node was last given in Discord's UI batches, or `null`.
+    /// Values written by `phoenix.ui.update`, `patchProps` or `holdProps` are not
+    /// reflected.
+    readonly text: string | null;
     readonly accessibilityId: string | null;
     readonly parent: number | null;
     readonly children: number[];
@@ -2446,6 +2462,9 @@ declare namespace Phoenix {
     /// when one is there already. Throws while another Save As is open. Desktop only, rejects
     /// elsewhere.
     saveAs(suggested: string, data: string | Uint8Array): Promise<string | null>;
+    /// On Android 10+, asks before saving up to 16 MiB in Downloads. Rejects elsewhere.
+    /// Returns null on cancel, the saved name on success, or "" if saved but the name is unknown.
+    saveToDownloads(suggested: string, data: Uint8Array): Promise<string | null>;
   }
 
   interface FetchInit {

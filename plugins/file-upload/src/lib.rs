@@ -32,7 +32,6 @@ use sunbird::plugin::{
       OptionValue,
       Outcome,
       declare_command,
-      pick_file,
    },
    discord_write::{
       Write,
@@ -40,6 +39,7 @@ use sunbird::plugin::{
       send_as,
    },
    entities::Message as ClickedMessage,
+   file_picker,
    host::{
       current_user,
       defer,
@@ -285,7 +285,7 @@ async fn pick(place: Place, host: Option<Host>) {
    let (Some(channel), Some(me)) = (place.channel, current_user()) else {
       return toast("Open a channel to send a file in");
    };
-   let file = match pick_file().await {
+   let file = match file_picker::open().await {
       Ok(Some(file)) => file,
       Ok(None) => return,
       Err(why) => return toast(&format!("Can't upload: {why}")),
@@ -528,7 +528,7 @@ struct FileUpload;
    tags: Task,
    settings: Options,
    platform: ["android", "desktop"],
-   grants: [discord_write, http, messages],
+   grants: [discord_write, http, file_picker, messages],
    description: "Uploads a file with /upload or a button to poo.wang, which keeps it itself or on \
                  Litterbox, and sends its link, which anyone who has it can open (Desktop and Android)",
    version: "1.0.0",
