@@ -6,6 +6,10 @@ use phoenix_hook::image::Image;
 use crate::{
    Found,
    index::Index,
+   locate::abi::{
+      Abi,
+      Arg,
+   },
 };
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -33,22 +37,25 @@ impl EmojiArt {
    }
 }
 
-fn index(ix: &Index<'_>, names: usize) -> Option<usize> {
+fn index(ix: &Index<'_>, names: usize) -> Found<usize> {
    // The index follows the names. The first two are five bytes each, with
    // the second image starting where the first ends in block zero.
    let bytes = ix
       .image
       .segments
       .iter()
-      .find_map(|s| s.bytes.get(names.checked_sub(s.addr)?..))?;
+      .find_map(|s| s.bytes.get(names.checked_sub(s.addr)?..))
+      .ok_or("the emoji names are in no segment")?;
    let prefix = [0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-   memchr::memmem::find_iter(&bytes[..bytes.len().min(512 << 10)], &prefix)
+   let tables = memchr::memmem::find_iter(&bytes[..bytes.len().min(512 << 10)], &prefix)
       .map(|offset| names + offset)
-      .find(|&at| {
+      .filter(|&at| {
          ix.image.read_u32(at + ROW) == Some(5)
             && ix.image.read_u32(at + ROW + 4) == Some(10)
             && ix.image.read_u32(at + ROW + 8) == ix.image.read_u32(at + 16)
       })
+      .collect();
+   crate::only(tables, "emoji index")
 }
 
 pub fn locate(ix: &Index<'_>) -> Found<EmojiArt> {
@@ -56,7 +63,7 @@ pub fn locate(ix: &Index<'_>) -> Found<EmojiArt> {
    let &[names] = hits.as_slice() else {
       return Err(format!("{} emoji name lists", hits.len()));
    };
-   let table = index(ix, names).ok_or("no emoji index")?;
+   let table = index(ix, names)?;
    let mut end = 0;
    let mut count = 0;
    while count < 16_384 {
@@ -93,6 +100,11 @@ pub fn locate(ix: &Index<'_>) -> Found<EmojiArt> {
    let &[func] = func.as_slice() else {
       return Err(format!("{} emoji readers", func.len()));
    };
+   Abi::sret(&[Arg::Ptr, Arg::Scalar]).check(ix, "the emoji reader", func)?;
+   let callers = ix.func(func)?.callers().len();
+   if !(1..=4).contains(&callers) {
+      return Err(format!("the emoji reader has {callers} callers"));
+   }
    let mut sheets = ix
       .strs()
       .iter()

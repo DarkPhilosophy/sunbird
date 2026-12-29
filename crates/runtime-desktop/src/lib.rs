@@ -1796,8 +1796,12 @@ impl Platform for Desktop {
       phoenix_ui_desktop::save_path(suggested).map_err(|_| UiRefusal::Failed)
    }
 
-   fn import_emoji(&self, plugin: &str) -> Result<Option<u32>, LookError> {
-      emoji_art::import(plugin).map_err(LookError::Failed)
+   fn import_emoji(
+      &self,
+      plugin: &str,
+      active: &dyn Fn() -> bool,
+   ) -> Result<Option<u32>, LookError> {
+      emoji_art::import(plugin, active).map_err(LookError::Failed)
    }
 
    fn set_emoji(&self, id: u64, plugin: &str) -> Result<Option<u32>, LookError> {

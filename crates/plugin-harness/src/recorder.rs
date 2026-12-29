@@ -1441,7 +1441,11 @@ impl Platform for Recorder {
       Ok(FONTS.map(str::to_owned).into())
    }
 
-   fn import_emoji(&self, plugin: &str) -> Result<Option<u32>, LookError> {
+   fn import_emoji(
+      &self,
+      plugin: &str,
+      _active: &dyn Fn() -> bool,
+   ) -> Result<Option<u32>, LookError> {
       self.asked(format!("import_emoji {plugin:?}"), Host::desktop_look)?;
       self.with(|state| {
          let count = state.emoji_pick.take().transpose()?;

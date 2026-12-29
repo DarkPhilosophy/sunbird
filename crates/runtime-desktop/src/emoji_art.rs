@@ -31,7 +31,18 @@ struct Installed {
 }
 
 static INSTALLED: OnceLock<Installed> = OnceLock::new();
-static ACTIVE: Mutex<Option<(u64, Arc<Pack>)>> = Mutex::new(None);
+static SHOWN: Mutex<Shown> = Mutex::new(Shown {
+   pack:    None,
+   blanked: false,
+});
+
+struct Shown {
+   /// The look that shows it, and the pack.
+   pack:    Option<(u64, Arc<Pack>)>,
+   /// The picker finds no sheets. Stays set when they could not be given back,
+   /// for the next release to try again.
+   blanked: bool,
+}
 
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    let found = match crate::located::get("emoji_art::locate", || emoji_art::locate(ix)) {
@@ -82,7 +93,7 @@ fn pack_path(plugin: &str) -> Result<(&'static Installed, PathBuf), String> {
    Ok((installed, home.join("emoji").join(format!("{file}.zip"))))
 }
 
-pub fn import(plugin: &str) -> Result<Option<u32>, String> {
+pub fn import(plugin: &str, active: &dyn Fn() -> bool) -> Result<Option<u32>, String> {
    let (installed, path) = pack_path(plugin)?;
    let Some(source) = phoenix_ui_desktop::pick_path(&Pick {
       title:      "Choose emoji artwork (.zip)",
@@ -94,6 +105,11 @@ pub fn import(plugin: &str) -> Result<Option<u32>, String> {
    let file = File::open(source).map_err(|_| "Could not open the chosen ZIP")?;
    let pack = Pack::read(file, &installed.names)?;
    let count = pack.count();
+   // The dialog can outlive the session that asked, and the next one of the
+   // plugin may show the ZIP kept so far.
+   if !active() {
+      return Ok(None);
+   }
    phoenix_runtime::atomic_file::replace(&path, &pack.into_bytes())
       .map_err(|_| "Could not save the emoji ZIP")?;
    Ok(Some(count))
@@ -108,38 +124,42 @@ pub fn set(id: u64, plugin: &str) -> Result<Option<u32>, String> {
    };
    let pack = Pack::read(file, &installed.names)?;
    let count = pack.count();
-   let mut active = ACTIVE.lock().unwrap_or_else(PoisonError::into_inner);
-   if active.is_none() {
+   let mut shown = SHOWN.lock().unwrap_or_else(PoisonError::into_inner);
+   if !shown.blanked {
       let blank = installed.sheets.map(|(slot, _)| (slot, 0));
       // SAFETY: aligned length words of live asset names. Each slice remains
       // valid at either length, and a missing name selects the SVG fallback.
       unsafe { phoenix_hook::image::swap_words(&blank) }
          .map_err(|_| "Could not switch the emoji picker to individual pictures")?;
+      shown.blanked = true;
    }
-   *active = Some((id, Arc::new(pack)));
-   drop(active);
+   shown.pack = Some((id, Arc::new(pack)));
+   drop(shown);
    Ok(Some(count))
 }
 
 pub fn release(id: u64) {
-   let mut active = ACTIVE.lock().unwrap_or_else(PoisonError::into_inner);
-   if active.as_ref().is_some_and(|(owner, _)| *owner == id) {
-      *active = None;
-      if let Some(installed) = INSTALLED.get() {
-         // SAFETY: restore exactly the aligned lengths changed by set.
-         if let Err(err) = unsafe { phoenix_hook::image::swap_words(&installed.sheets) } {
-            log::warn!("emoji art: could not restore sheet names: {err}");
-         }
+   let mut shown = SHOWN.lock().unwrap_or_else(PoisonError::into_inner);
+   shown.pack.take_if(|(owner, _)| *owner == id);
+   if shown.pack.is_none()
+      && shown.blanked
+      && let Some(installed) = INSTALLED.get()
+   {
+      // SAFETY: restore exactly the aligned lengths changed by set.
+      match unsafe { phoenix_hook::image::swap_words(&installed.sheets) } {
+         Ok(_) => shown.blanked = false,
+         Err(err) => log::warn!("emoji art: could not restore sheet names: {err}"),
       }
    }
-   drop(active);
+   drop(shown);
 }
 
 unsafe extern "C" fn art(out: *mut [usize; 3], ptr: *const u8, len: usize) -> *mut [usize; 3] {
    let installed = INSTALLED.wait();
-   let pack = ACTIVE
+   let pack = SHOWN
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
+      .pack
       .as_ref()
       .map(|(_, pack)| Arc::clone(pack));
    if let Some(pack) = pack

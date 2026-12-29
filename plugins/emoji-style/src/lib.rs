@@ -107,7 +107,7 @@ struct EmojiStyle;
    description: "Change how standard emoji look",
    version: "0.1.0",
    author: "DarkPhilosophy",
-   min_sunbird: "2026.12.27.1953",
+   min_sunbird: "2026.12.29.0304",
    restart: true,
 )]
 impl Plugin for EmojiStyle {

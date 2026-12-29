@@ -1896,8 +1896,13 @@ pub trait Platform: Sync {
       Err(LookError::NotOnThisPlatform)
    }
 
-   /// Asks for an emoji ZIP and keeps it for the plugin. Blocks.
-   fn import_emoji(&self, _plugin: &str) -> Result<Option<u32>, LookError> {
+   /// Asks for an emoji ZIP and keeps it for the plugin, if it is still `active`
+   /// by then. Blocks.
+   fn import_emoji(
+      &self,
+      _plugin: &str,
+      _active: &dyn Fn() -> bool,
+   ) -> Result<Option<u32>, LookError> {
       Err(LookError::NotOnThisPlatform)
    }
 

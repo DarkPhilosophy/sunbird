@@ -21,6 +21,7 @@ use crate::{
          self,
          Theme,
       },
+      files::dialog,
       imports::{
          flush,
          next_id,
@@ -153,11 +154,12 @@ impl<T: Send> appearance::HostWithStore<T> for HasSelf<Guest> {
    async fn import_emoji(
       accessor: &Accessor<T, Self>,
    ) -> Result<Option<u32>, appearance::LookError> {
-      let plugin = owner(accessor);
-      let name = plugin.name.clone();
-      off_thread(&plugin, move || Ok(platform()?.import_emoji(&name)?))
+      let picked = dialog(accessor, (), |plugin, active| {
+         Ok(platform().and_then(|platform| Ok(platform.import_emoji(plugin, active)?)))
+      });
+      picked
          .await
-         .ok_or_else(|| appearance::LookError::Failed("no thread".to_owned()))?
+         .map_err(|()| appearance::LookError::Failed("Another file dialog is open".to_owned()))?
    }
 
    async fn import_font(accessor: &Accessor<T, Self>) -> Result<bool, appearance::LookError> {

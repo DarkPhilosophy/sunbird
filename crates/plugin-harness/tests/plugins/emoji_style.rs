@@ -27,6 +27,13 @@ scenario!(keeps_the_last_good_pack_until_discord_is_selected, |app| {
    assert_eq!(app.emoji_count(), Some(42));
 
    app.setting("discord").press();
+   assert_eq!(app.restart_requests(), 0);
+   app.setting("restart").press();
+   assert_eq!(app.restart_requests(), 1);
+   app.setting("restore").press();
+   assert_eq!(app.emoji_count(), Some(42));
+
+   app.setting("discord").press();
    assert_eq!(app.emoji_count(), None);
    app.restart();
    assert_eq!(app.emoji_count(), None);

@@ -1939,6 +1939,13 @@ impl App {
       RECORDER.pick_emoji(result);
    }
 
+   /// How often the plugin had Discord restarted.
+   #[must_use]
+   pub fn restart_requests(&self) -> usize {
+      let calls = self.session.trace();
+      calls.iter().filter(|call| *call == "restart").count()
+   }
+
    /// How many pictures the active emoji look supplies, if any.
    #[must_use]
    pub fn emoji_count(&self) -> Option<u32> {
