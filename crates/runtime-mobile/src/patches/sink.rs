@@ -345,8 +345,7 @@ impl Patches {
          recolor: Vec::new(),
       };
       let mut out = mine;
-      for mut op in ops {
-         self.keep_send_hold(&mut op);
+      for op in ops {
          self.splice(op, &mut splice, &mut out);
       }
       for list_id in splice.list_updates {
@@ -641,7 +640,8 @@ impl Patches {
       clippy::too_many_lines,
       reason = "one arm per kind of op the rewriter changes, read top to bottom"
    )]
-   fn splice(&self, op: Op, splice: &mut Splice, out: &mut Vec<Op>) {
+   fn splice(&self, mut op: Op, splice: &mut Splice, out: &mut Vec<Op>) {
+      self.keep_send_hold(&mut op);
       match op {
          Op::Create {
             id,
