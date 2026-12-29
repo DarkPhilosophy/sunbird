@@ -238,12 +238,9 @@ pub(crate) fn pick(
    if file.bytes.len() > MOBILE_LIMIT {
       return Err(PickError::Unreadable);
    }
-   file.filename = mobile_name(leaf(&file.filename)).unwrap_or_else(|_| "file".to_owned());
+   let leaf = file.filename.rsplit(['/', '\\']).next().unwrap_or_default();
+   file.filename = mobile_name(leaf).unwrap_or_else(|_| "file".to_owned());
    Ok(Some(file))
-}
-
-fn leaf(name: &str) -> &str {
-   name.rsplit(['/', '\\']).next().unwrap_or_default()
 }
 
 /// Why [`open`] asked nothing.
@@ -264,11 +261,10 @@ fn open(
    // The desktop's dialog outlasts its plugin.
    Ok(chosen.filter(|_| active()).map(|chosen| {
       Picked::of(match chosen {
-         FilePick::Bytes { name, bytes } => {
-            FilePick::Bytes {
-               name: leaf(&name).to_owned(),
-               bytes,
-            }
+         // Only the leaf, whatever the document provider calls it.
+         FilePick::Bytes { mut name, bytes } => {
+            name.drain(..name.rfind('/').map_or(0, |at| at + 1));
+            FilePick::Bytes { name, bytes }
          },
          chosen => chosen,
       })

@@ -126,11 +126,18 @@ pub fn pick_for(plugin: &str, active: &dyn Fn() -> bool) -> Result<Option<Attach
 
 /// Like [`pick_for`], but tells why a file can't be read.
 pub fn open_for(plugin: &str, active: &dyn Fn() -> bool) -> Result<Option<FilePick>, UiRefusal> {
-   Ok(document_for(plugin, active, UPLOAD_LIMIT)?.map(|file| match file {
-      Ok(file) => FilePick::Bytes { name: file.filename, bytes: file.bytes },
-      // The host's own words can hold the file's path.
-      Err(Unread::Host(_)) => FilePick::Unread("the file can't be read".to_owned()),
-      Err(why @ Unread::Size(_)) => FilePick::Unread(why.to_string()),
+   Ok(document_for(plugin, active, UPLOAD_LIMIT)?.map(|file| {
+      match file {
+         Ok(file) => {
+            FilePick::Bytes {
+               name:  file.filename,
+               bytes: file.bytes,
+            }
+         },
+         // The host's own words can hold the file's path.
+         Err(Unread::Host(_)) => FilePick::Unread("the file can't be read".to_owned()),
+         Err(why @ Unread::Size(_)) => FilePick::Unread(why.to_string()),
+      }
    }))
 }
 
