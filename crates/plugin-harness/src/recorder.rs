@@ -148,6 +148,8 @@ struct State {
    file:     Option<Result<bool, UiRefusal>>,
    /// The tweaks the plugins hold.
    tweaks:   Vec<(u64, Tweak)>,
+   /// A tweak this client's build turned out to lack.
+   lacks:    Option<Tweak>,
    /// The parts of Discord the plugins keep hidden, by the host's id.
    hidden:   Vec<(u64, String)>,
    /// What sites other than Discord answer, by the start of the URL.
@@ -298,6 +300,16 @@ pub struct Recorder(Mutex<Option<State>>);
 
 pub static RECORDER: Recorder = Recorder(Mutex::new(None));
 
+/// Held by Discord's network thread while it hands the client a response.
+static NETWORK: Mutex<()> = Mutex::new(());
+
+/// Runs `hand_over` as Discord's network thread hands the client a response,
+/// so nothing a plugin sends leaves before it returns.
+pub fn on_network<R>(hand_over: impl FnOnce() -> R) -> R {
+   let _network = NETWORK.lock().unwrap_or_else(PoisonError::into_inner);
+   hand_over()
+}
+
 pub fn record(line: String) {
    RECORDER.with(|state| state.trace.push(line));
 }
@@ -333,6 +345,7 @@ impl Recorder {
             imported: Vec::new(),
             file:     None,
             tweaks:   Vec::new(),
+            lacks:    None,
             hidden:   Vec::new(),
             web:          Vec::new(),
             voice_status: BTreeMap::new(),
@@ -361,6 +374,10 @@ impl Recorder {
    /// Answers as `host`'s client from here on, refusing the calls it lacks.
    pub fn run_as(&self, host: Host) {
       self.with(|state| state.host = host);
+   }
+
+   pub fn lack(&self, tweak: Tweak) {
+      self.with(|state| state.lacks = Some(tweak));
    }
 
    pub fn on_query(&self, deliveries: [Delivery; 2]) {
@@ -786,6 +803,7 @@ impl Platform for Recorder {
          String::from_utf8_lossy(&body)
       ));
       let request = Api::parse(method, path, &body).ok_or(DiscordError::Unsupported)?;
+      drop(NETWORK.lock().unwrap_or_else(PoisonError::into_inner));
       self.with(|state| {
          state.raw.push(RawRequest {
             method: method.to_owned(),
@@ -1600,6 +1618,9 @@ impl Platform for Recorder {
          }
          MobileTweak::try_from(tweak).map(drop)
       })?;
+      if self.with(|state| state.lacks == Some(tweak)) {
+         return Err(UiRefusal::NotFoundInThisBuild);
+      }
 
       if let Tweak::StreamCodecs(options) = tweak {
          phoenix_runtime::codecs::ready();

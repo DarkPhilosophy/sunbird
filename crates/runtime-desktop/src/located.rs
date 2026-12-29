@@ -472,6 +472,11 @@ pub static VIEWER_OPENER: Locator<media_viewer::Opener> =
 #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
 pub static VIEWER_ZOOM: Locator<usize> =
    Locator::new("media_viewer::set_zoom", |ix| media_viewer::set_zoom(ix));
+#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+pub static LENS_SOURCE: Locator<media_viewer::LensSource> =
+   Locator::new("media_viewer::lens_source", |ix| {
+      media_viewer::lens_source(ix)
+   });
 pub static FAVORITE_MEDIA: Locator<FavoriteMedia> =
    Locator::new("favorite_media::favorite_media", |ix| {
       favorite_media::favorite_media(ix)
@@ -500,8 +505,9 @@ pub static FOLDER_TRANSITION: Locator<usize> =
    Locator::new("rail::folder_transition", |ix| rail::folder_transition(ix));
 pub static FOLDER_AREA: Locator<rail::FolderArea> =
    Locator::new("rail::folder_area", |ix| rail::folder_area(ix));
+// Discard misses cached when this ran after the server list entry was hooked.
 pub static RAIL_TOOLTIPS: Locator<Vec<rail::Tooltip>> =
-   Locator::new("rail::tooltips", |ix| rail::tooltips(ix));
+   Locator::new("rail::tooltips:v2", |ix| rail::tooltips(ix));
 pub static RAIL_BOXES: Locator<channel::RailBoxes> = Locator::new("channel::rail_boxes", |ix| {
    channel::rail_boxes(ix, &CHANNEL_SIDEBAR.get(ix)?)
 });
@@ -626,6 +632,8 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
       &VIEWER_ZOOM,
       #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+      &LENS_SOURCE,
+      #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
       &HIDDEN_CURSOR,
       #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
       &PICTURE,
@@ -690,6 +698,7 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &SELECTION_COPY,
       &RAIL_ITEM,
       &RAIL_FOLDERS,
+      &RAIL_TOOLTIPS,
       &DISMISS_STACK,
       &CHANNEL_SIDEBAR,
       &STREAM_QUALITY,
