@@ -36,7 +36,7 @@ use phoenix_sigs::locate::gpui::composer_input::{
 
 type Observer = unsafe fn(*const u8, *const u8, *mut c_void, *mut c_void);
 /// GPUI's `FocusId`, a slot key's two halves.
-type FocusId = [u32; 2];
+pub type FocusId = [u32; 2];
 
 /// Editors and message boxes remembered. A reused slot bumps its version, so
 /// a key a closed editor left behind never matches a live one.
@@ -201,10 +201,22 @@ fn slot(window: *const c_void) -> Option<*mut FocusId> {
 /// # Safety
 ///
 /// `window` is a live `&Window`.
-unsafe fn focused(window: *const c_void) -> Option<FocusId> {
+pub unsafe fn focused(window: *const c_void) -> Option<FocusId> {
    // SAFETY: the caller's live `Window`.
    let id = unsafe { slot(window)?.read_unaligned() };
    (id[0] != 0).then_some(id)
+}
+
+/// Gives the focus of `window` back to what had it as `id`.
+///
+/// # Safety
+///
+/// `window` is the live `&mut Window` being drawn, on GPUI's thread.
+pub unsafe fn refocus(window: *mut c_void, id: FocusId) {
+   if let Some(slot) = slot(window) {
+      // SAFETY: the caller's live `Window`.
+      unsafe { slot.write_unaligned(id) };
+   }
 }
 
 /// Whether the message box with the focus `id` shows suggestions, None when it

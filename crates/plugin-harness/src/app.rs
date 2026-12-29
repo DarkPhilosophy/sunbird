@@ -2806,6 +2806,7 @@ impl Page<'_> {
          rest.push(footer);
       }
       rest.push(&self.spec.root);
+      rest.extend(&self.spec.header);
       while let Some(node) = rest.pop() {
          found.push(node);
          rest.extend(node.children.iter().rev());
@@ -2864,6 +2865,41 @@ impl Page<'_> {
          .into_iter()
          .map(|(_, label)| label)
          .collect()
+   }
+
+   fn tiles_with_keys(&self) -> Vec<(u32, &str)> {
+      self
+         .nodes()
+         .into_iter()
+         .filter_map(|node| {
+            match &node.kind {
+               PageKind::Tile { label, .. } => Some((node.key, label.as_str())),
+               _ => None,
+            }
+         })
+         .collect()
+   }
+
+   /// The labels of its tiles, top to bottom.
+   #[must_use]
+   pub fn tiles(&self) -> Vec<&str> {
+      self
+         .tiles_with_keys()
+         .into_iter()
+         .map(|(_, label)| label)
+         .collect()
+   }
+
+   /// Presses its tile `tile`, counted from 0 as [`Page::tiles`] lists them.
+   ///
+   /// # Panics
+   ///
+   /// When it has no such tile, or the plugin is still running ten seconds
+   /// later.
+   pub fn press_tile(&self, tile: usize) {
+      let (key, _) = self.tiles_with_keys()[tile];
+      phoenix_runtime::wasm_page_event(self.id, PageEvent::Pressed(key));
+      self.app.settle();
    }
 
    /// Types `text` into its text box `input`, counted from 0 from the top.

@@ -137,6 +137,10 @@ pub fn picker_after_input(key: &'static [u8; 1], shift: bool) {
    PICKER.set(Some((key, shift)));
 }
 
+#[expect(
+   clippy::too_many_lines,
+   reason = "one step per thing that may take the input"
+)]
 unsafe fn detour(window: *mut c_void, event: *mut u8, app: *mut c_void) -> (bool, bool) {
    let original = *ORIGINAL.wait();
    let layout = KEY_DOWN.wait();
@@ -154,7 +158,12 @@ unsafe fn detour(window: *mut c_void, event: *mut u8, app: *mut c_void) -> (bool
    // SAFETY: the event this call owns.
    let lens = unsafe { crate::elements::lens::input(event) };
    #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
-   if matches!(lens, crate::elements::lens::Input::Drop) {
+   // A popover's wheel would also turn what lies under it.
+   // SAFETY: the event this call owns.
+   let turned = unsafe { crate::elements::lens::wheel(event) }
+      .is_some_and(|(at, by)| crate::popover::take_wheel(at, by));
+   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+   if turned || matches!(lens, crate::elements::lens::Input::Drop) {
       // SAFETY: this call takes ownership of the same input the original would
       // drop.
       unsafe { (DROP_EVENT.wait())(event) };
@@ -194,6 +203,16 @@ unsafe fn detour(window: *mut c_void, event: *mut u8, app: *mut c_void) -> (bool
       if bare && key == b"escape" {
          // Close the lens with the viewer, even while the mouse is down.
          crate::elements::lens::let_go();
+      }
+      if !ctrl
+         && alt == 0
+         && !extra_modifier
+         && crate::popover::take_key(key, shift != 0, held != 0)
+      {
+         // SAFETY: this call takes ownership of the same input the original
+         // would drop.
+         unsafe { (DROP_EVENT.wait())(event) };
+         return (false, true);
       }
       let enter = key == b"enter";
       copy = ctrl && alt == 0 && shift == 0 && !extra_modifier && key == b"c";

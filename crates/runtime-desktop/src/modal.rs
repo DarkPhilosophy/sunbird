@@ -7,6 +7,7 @@
 //! top of the active window — no Win32 popup windows and no `WebView2`
 //! overlays.
 
+mod gallery;
 mod panes;
 
 use std::{
@@ -4045,6 +4046,10 @@ unsafe extern "C" fn overlay_render_detour(
             if let Some(panels) = unsafe { crate::floating_panels::build(window, app) } {
                push_overlay(sret, panels);
             }
+            // SAFETY: as above.
+            if let Some(popover) = unsafe { crate::popover::build(window, app) } {
+               push_overlay(sret, popover);
+            }
          });
       }
       // Banners go here even while Settings is open and draws its own copy over
@@ -4680,6 +4685,38 @@ pub unsafe fn draw_page_body(
    build_page_body(MODAL_SYM.get()?, spec, page, width, window, app, true)
 }
 
+/// One of popover `popover`'s trees, `width` wide.
+///
+/// # Safety
+///
+/// Called during a GPUI render with its live `window` and `app` pointers.
+pub unsafe fn draw_popover_tree(
+   root: &PageNode,
+   (popover, part): (u64, Part),
+   width: f32,
+   window: *mut c_void,
+   app: *mut c_void,
+) -> Option<RawDiv> {
+   let page = page_outside_modal(popover);
+   let _scope = scope_actions(page);
+   let on_event: Arc<dyn Fn(PageEvent) + Send + Sync> =
+      Arc::new(move |event| phoenix_runtime::wasm_page_event(popover, event));
+   Tree {
+      msym: MODAL_SYM.get()?,
+      page,
+      section: HEADER_SECTION,
+      on_event: &on_event,
+      width: BodyWidth::Known(width),
+      window,
+      app,
+      compact: false,
+      interactive: true,
+      listing: Listing::Off,
+      popover: Some(part),
+   }
+   .build(root)
+}
+
 /// `root`'s nodes drawn outside a body, in a floating panel's header,
 /// reporting through `on_event` like the body's own.
 ///
@@ -4706,6 +4743,7 @@ pub unsafe fn draw_page_nodes(
       compact: true,
       interactive: true,
       listing: Listing::Off,
+      popover: None,
    }
    .build(root)
 }
@@ -5023,6 +5061,7 @@ fn build_page_body(
                compact: false,
                interactive,
                listing: Listing::Off,
+               popover: None,
             };
             if let Some(div) = tree.build(root) {
                body = push_section(body, div, frame);
@@ -5346,6 +5385,15 @@ struct Tree<'a> {
    /// Which part of a dialog the node is in, when that is laid out as one of
    /// Vencord's.
    listing:  Listing,
+   /// Which tree of a popover it is, if it is one.
+   popover:     Option<Part>,
+}
+
+/// The two trees of a popover.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+   Header,
+   Body,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -5476,6 +5524,23 @@ fn over_dialog(alpha: f32) -> [f32; 4] {
 }
 
 impl Tree<'_> {
+   /// How many pixels one of the plugin's is: a popover grows with Discord's
+   /// zoom, as its own pickers do.
+   #[cfg_attr(
+      not(x86_desktop),
+      expect(
+         clippy::missing_const_for_fn,
+         reason = "the zoom is read on the other builds"
+      )
+   )]
+   fn unit(&self) -> f32 {
+      if self.popover.is_some() {
+         crate::headers::zoom_px(1.0)
+      } else {
+         1.0
+      }
+   }
+
    fn id(&self, node: &PageNode) -> String {
       format!("sunbird-tree-{}-{}", self.page, node.key)
    }
@@ -5574,19 +5639,25 @@ impl Tree<'_> {
             {
                return self.badged_image(image, *color);
             }
-            let mut row = gpui::h_row(gap.px(), false)?;
+            let mut row = gpui::h_row(gap.px() * self.unit(), false)?;
             gpui::style_div(&mut row, |s| {
                s.set(s.at.align_items, align_items(*align));
                s.set(s.at.flex_wrap, if *wrap { FLEX_WRAP } else { FLEX_NOWRAP });
+               if self.popover.is_some() {
+                  s.length(s.at.min_size[1], gpui_px(0.0));
+               }
             });
             Some(self.children(row, node))
          },
          PageKind::Column { gap, align } => {
-            let mut column = gpui::v_stack(gap.px())?;
+            let mut column = gpui::v_stack(gap.px() * self.unit())?;
             gpui::style_div(&mut column, |s| {
                s.length(s.at.size[0], W_FULL);
                // Let text wrap in the space left by a row's trailing controls.
                s.length(s.at.min_size[0], gpui_px(0.0));
+               if self.popover.is_some() {
+                  s.length(s.at.min_size[1], gpui_px(0.0));
+               }
                s.set(s.at.align_items, align_items(*align));
             });
             Some(self.children(column, node))
@@ -5687,7 +5758,15 @@ impl Tree<'_> {
          PageKind::Icon(icon @ (IconSpec::Svg(_) | IconSpec::Mana(_))) => {
             let draw = |icon: &IconSpec, color: Option<u32>| {
                let path = crate::icons::path(icon)?;
-               let tint = argb_to_hsla(color.unwrap_or_else(col_muted));
+               let tint = match (color, self.popover) {
+                  (Some(color), _) => argb_to_hsla(color),
+                  // As bright as in Discord's own pickers.
+                  (None, Some(_)) => {
+                     let icon = crate::mana_theme::sunbird_palette().icon;
+                     crate::mana_theme::color_to_hsla(icon, None)
+                  },
+                  (None, None) => argb_to_hsla(col_muted()),
+               };
                let mut icon = gpui::svg_any(path, gpui_px(self.icon_px(icon)), tint)?;
                let mut wrap = gpui::raw_div()?;
                gpui::push_any(&mut wrap, &mut icon).then_some(wrap)
@@ -5720,10 +5799,28 @@ impl Tree<'_> {
          PageKind::Select { entries, selected } => self.select(node, entries, selected.as_deref()),
          PageKind::Tabs { entries, selected } => self.tabs(node, entries, selected.as_deref()),
          PageKind::Panes { width, height } => self.panes(node, *width, *height),
+         PageKind::Tile { .. } => self.tile(node, &self.id(node)),
+         PageKind::Gallery {
+            width,
+            height,
+            gap,
+            pad,
+            bar,
+         } => self.gallery(node, [*width, *height, *gap, *pad], *bar),
          PageKind::ContextMenu => self.with_menu(node),
          // Segmented controls, progress bars, radios, checkboxes and badges.
          _ => self.discords(node),
       }
+   }
+
+   #[expect(
+      clippy::cast_possible_truncation,
+      clippy::cast_sign_loss,
+      clippy::cast_precision_loss,
+      reason = "an icon's few pixels"
+   )]
+   fn server_icon(&self, guild: u64, size: u32) -> Option<RawDiv> {
+      crate::server_icon::div(guild, (size as f32 * self.unit()) as u32)
    }
 
    /// A control only Discord's own component draws, which the runtime only
@@ -5778,7 +5875,7 @@ impl Tree<'_> {
          #[cfg(x86_desktop)]
          PageKind::HoverRow => self.hover_row(node),
          PageKind::Markup(text) => gpui::markup_div(&*crate::markup::prepare_dialog(text)?),
-         PageKind::ServerIcon { guild, size } => crate::server_icon::div(*guild, *size),
+         PageKind::ServerIcon { guild, size } => self.server_icon(*guild, *size),
          PageKind::Slider {
             min,
             max,
@@ -6182,7 +6279,7 @@ impl Tree<'_> {
          },
          _ => None,
       };
-      own.map_or(20.0, f32::from)
+      own.map_or(20.0, f32::from) * self.unit()
    }
 
    /// An icon button drawn bare, as Vencord's info icons are: 24px in
@@ -6358,6 +6455,15 @@ impl Tree<'_> {
             let mut outer = gpui::v_stack(0.0)?;
             gpui::style_div(&mut outer, |s| s.length(s.at.size[0], W_FULL));
             return Some(push_code_box(outer, code, &id, self.page, u64::from(node.key)));
+         },
+         // A popover's headings stand between small pictures.
+         TextStyle::Heading if self.popover.is_some() => {
+            let text_color = crate::mana_theme::sunbird_palette().text;
+            let color = argb.map_or_else(
+               || crate::mana_theme::color_to_hsla(text_color, None),
+               argb_to_hsla,
+            );
+            return gpui::text_line(text, color, crate::headers::zoom_px(14.0), Some(600.0));
          },
          TextStyle::Heading => (17.0, argb),
          TextStyle::Label => (12.0, argb.or_else(|| Some(col_muted()))),
@@ -6796,6 +6902,23 @@ unsafe fn page_field(
       if changed {
          let on_change = Arc::clone(on_change);
          page_work(move || on_change(text));
+      }
+   }
+
+   #[cfg(any(x86_desktop, target_os = "macos"))]
+   if !multiline && crate::popover::wants_focus(id) {
+      // SAFETY: the render's live `window` and `app`, with nothing leasing the
+      // field.
+      unsafe {
+         let before = crate::ctrl_enter::focused(window);
+         if focus_field(app, window, &entity) {
+            crate::popover::focused(before);
+         } else {
+            // The caret observer, which knows an editor's focus, first runs
+            // for one whose text was set.
+            set_field_text(app, window, &entity, initial);
+            schedule_next_frame(window, app);
+         }
       }
    }
 

@@ -341,7 +341,14 @@ impl Tree<'_> {
       nodes: &[PageNode],
       height: f32,
    ) -> Option<RawDiv> {
-      with_bar(inner, id, nodes, height, self.window, self.app)
+      with_bar(
+         (gpui::raw_div()?, inner),
+         id,
+         nodes,
+         height,
+         self.window,
+         self.app,
+      )
    }
 
    /// The first child with a right-click menu listing the others, drawn aside
@@ -481,9 +488,10 @@ impl Tree<'_> {
    }
 }
 
-/// `inner` with the bar of its scrolling box `id` over its right edge.
-fn with_bar(
-   mut inner: RawDiv,
+/// `inner` in `outer`, with the bar of its scrolling box `id` over its right
+/// edge.
+pub(super) fn with_bar(
+   (outer, mut inner): (RawDiv, RawDiv),
    id: &str,
    nodes: &[PageNode],
    height: f32,
@@ -491,7 +499,7 @@ fn with_bar(
    app: *mut c_void,
 ) -> Option<RawDiv> {
    let thumb = scrolling::attach(&mut inner, id, nodes, height, window, app);
-   let outer = gpui::push_div(gpui::raw_div()?, inner);
+   let outer = gpui::push_div(outer, inner);
    let Some(thumb) = thumb else {
       return Some(outer);
    };
@@ -558,7 +566,7 @@ pub(super) fn fit_short_window(
       s.set(s.at.overflow_y, OVERFLOW_SCROLL);
    });
    let inner = gpui::push_div(div_with_id(msym, inner, ID), body);
-   with_bar(inner, ID, &[], height, window, app)
+   with_bar((gpui::raw_div()?, inner), ID, &[], height, window, app)
 }
 
 /// A menu's surface, as wide as a menu.
