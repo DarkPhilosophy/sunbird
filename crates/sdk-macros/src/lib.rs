@@ -52,6 +52,7 @@ enum Grant {
    Http,
    Database,
    Files,
+   FilePicker,
    Messages,
    Native,
    GatewaySend,
@@ -68,6 +69,7 @@ impl Grant {
          "http" => Ok(Self::Http),
          "database" => Ok(Self::Database),
          "files" => Ok(Self::Files),
+         "file_picker" => Ok(Self::FilePicker),
          "messages" => Ok(Self::Messages),
          "native" => Ok(Self::Native),
          "gateway_send" => Ok(Self::GatewaySend),
@@ -76,7 +78,7 @@ impl Grant {
             Err(syn::Error::new(
                ident.span(),
                "not a grant: gateway, rewrite, discord_read, discord_write, http, database, files, \
-                messages, native, gateway_send, global_shortcuts",
+                file_picker, messages, native, gateway_send, global_shortcuts",
             ))
          },
       }
@@ -91,6 +93,7 @@ impl Grant {
          Self::Http => "with-http",
          Self::Database => "with-database",
          Self::Files => "with-files",
+         Self::FilePicker => "with-file-picker",
          Self::Messages => "with-messages",
          Self::Native => "with-native",
          Self::GatewaySend => "with-gateway-send",
@@ -1111,6 +1114,9 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
    }
    if gateway_send {
       errors.push(quote!(#imports::gateway_send::SendError));
+   }
+   if has(|grant| matches!(grant, Grant::FilePicker)) {
+      errors.push(quote!(#imports::file_picker::PickError));
    }
    if has(|grant| matches!(grant, Grant::Files)) {
       errors.push(quote!(#imports::files::FileError));

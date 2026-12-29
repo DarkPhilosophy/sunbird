@@ -31,7 +31,7 @@ use crate::banner;
 pub enum PermissionError {
    #[error(
       "@permissions: {0} is not one of gateway, rewrite, gateway-send, discord, discord-read, \
-       discord-write, http, database, files, messages, global-shortcuts, hooks, native"
+       discord-write, http, database, files, file-picker, messages, global-shortcuts, hooks, native"
    )]
    Unknown(String),
 }
@@ -55,8 +55,10 @@ pub enum Permission {
    Http,
    /// A private SQLite database managed by the host.
    Database,
-   /// Create files in a new export folder, without read access.
+   /// Create new files, without read access.
    Files,
+   /// Read one file the user chooses, never a path supplied by a plugin.
+   FilePicker,
    /// Reading and rewriting message and composer text.
    Messages,
    /// Shortcuts pressed in any app, and recording one, which takes the next key
@@ -81,6 +83,7 @@ impl Permission {
          Self::Http => "Web requests",
          Self::Database => "Plugin database",
          Self::Files => "Save files",
+         Self::FilePicker => "Pick files",
          Self::Messages => "Messages",
          Self::GlobalShortcuts => "Global shortcuts",
          Self::Hooks => "Hooks",
@@ -98,7 +101,8 @@ impl Permission {
          Self::DiscordWrite => "change anything as you",
          Self::Http => "any host",
          Self::Database => "read and write its own SQLite database",
-         Self::Files => "write new files in Sunbird's exports folder",
+         Self::Files => "save new files on your device",
+         Self::FilePicker => "read files you choose on a phone",
          Self::Messages => "read and rewrite",
          Self::GlobalShortcuts => "keys pressed in any app",
          Self::Hooks => "full access",
@@ -118,6 +122,7 @@ impl fmt::Display for Permission {
          Self::Http => "http",
          Self::Database => "database",
          Self::Files => "files",
+         Self::FilePicker => "file-picker",
          Self::Messages => "messages",
          Self::GlobalShortcuts => "global-shortcuts",
          Self::Hooks => "hooks",
@@ -139,6 +144,7 @@ impl FromStr for Permission {
          "http" => Ok(Self::Http),
          "database" => Ok(Self::Database),
          "files" => Ok(Self::Files),
+         "file-picker" => Ok(Self::FilePicker),
          "messages" => Ok(Self::Messages),
          "global-shortcuts" => Ok(Self::GlobalShortcuts),
          "hooks" => Ok(Self::Hooks),
@@ -485,6 +491,7 @@ impl Permissions {
                   Permission::Native
                      | Permission::GlobalShortcuts
                      | Permission::Files
+                     | Permission::FilePicker
                      | Permission::Database
                ) && declared.contains(&Permission::Hooks))
          },
@@ -699,11 +706,20 @@ mod tests {
    }
 
    #[test]
+   fn file_access_is_separate_in_both_directions() {
+      let picker: Permissions = "// @permissions file-picker".parse().unwrap();
+      let save: Permissions = "// @permissions files".parse().unwrap();
+      assert_eq!(picker.widened(&save), [Permission::Files]);
+      assert_eq!(save.widened(&picker), [Permission::FilePicker]);
+   }
+
+   #[test]
    fn hooks_do_not_imply_separate_grants() {
       let hooks = Permissions::Declared(BTreeSet::from([Permission::Hooks]));
       assert!(hooks.allows(Permission::Http));
       for grant in [
          Permission::Files,
+         Permission::FilePicker,
          Permission::Database,
          Permission::GlobalShortcuts,
          Permission::Native,
