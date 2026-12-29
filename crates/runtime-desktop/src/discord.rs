@@ -44,6 +44,7 @@ use phoenix_runtime::{
       Observed,
       RequestAction,
       api_path,
+      hook_response,
       log_response_headers,
       observe_request,
       run_response_hooks,
@@ -1123,38 +1124,35 @@ unsafe fn streamed_poll_detour(future: *mut c_void, cx: *mut c_void) -> Streamed
    let status = i32::from(unsafe { ptr::from_ref(&result).byte_add(status).cast::<u16>().read() });
    if result.body_kind == STREAM_BODY && !result.body.vtable.is_null() {
       result.body = body_stream::wrap(result.body, in_flight, status);
-   } else if panic::catch_unwind(AssertUnwindSafe(|| {
-      run_response_hooks(in_flight, status, Vec::new())
-   }))
-   .is_err()
-   {
-      log::error!("discord desktop: streamed_poll_detour panicked");
+   } else {
+      // The hooks have no body to change, so Discord doesn't wait for them.
+      drop(hook_response(in_flight, status, Vec::new()));
    }
    result
 }
 
-/// A response body stream that collects Discord's chunks, runs the response
-/// hooks on the whole body when it ends, and yields that as one chunk. The
-/// status is already Discord's by then, so hooks change only the body.
+/// A response body stream that collects Discord's chunks, has the response
+/// hooks run on the whole body when it ends, and yields what they leave as one
+/// chunk. It is pending until then, since the thread that polls it also sends
+/// what the hooks ask Discord for. The status is already Discord's by then, so
+/// hooks change only the body.
 mod body_stream {
    use std::{
       ffi::c_void,
       mem,
-      panic::{
-         self,
-         AssertUnwindSafe,
-      },
       ptr,
       slice,
       sync::atomic::{
          AtomicPtr,
          Ordering,
       },
+      task::Context,
    };
 
    use phoenix_runtime::discord::{
+      HookedResponse,
       InFlight,
-      run_response_hooks,
+      hook_response,
    };
 
    use crate::discord::{
@@ -1188,6 +1186,8 @@ mod body_stream {
       inner:     RawPinnedFuture,
       body:      Vec<u8>,
       in_flight: Option<InFlight>,
+      /// The whole body, while the hooks run on it.
+      hooked:    Option<HookedResponse>,
       status:    i32,
       done:      bool,
    }
@@ -1207,6 +1207,7 @@ mod body_stream {
          inner,
          body: Vec::new(),
          in_flight: Some(in_flight),
+         hooked: None,
          status,
          done: false,
       });
@@ -1252,29 +1253,38 @@ mod body_stream {
          return end();
       }
       loop {
+         if let Some(hooked) = &mut wrapped.hooked {
+            // SAFETY: `poll_next` gets Discord's `&mut Context`. Discord's std
+            // declares `Context` and `Waker` as ours does, so they're laid out
+            // alike.
+            let waker = unsafe { &*cx.cast::<Context<'_>>() }.waker();
+            let Some((_, body)) = hooked.poll(waker) else {
+               return Item {
+                  tag: PENDING,
+                  ..end()
+               };
+            };
+            wrapped.hooked = None;
+            wrapped.done = true;
+            if body.is_empty() {
+               return end();
+            }
+            return Item {
+               tag:   CHUNK,
+               bytes: make_owned_bytes(body),
+            };
+         }
          // SAFETY: the inner stream is polled with Discord's own context.
          let item = unsafe { (inner_vtable(wrapped).poll_next)(wrapped.inner.data, cx) };
          match item.tag {
             CHUNK => take_chunk(&item, &mut wrapped.body),
             END => {
-               wrapped.done = true;
-               let original = mem::take(&mut wrapped.body);
-               let status = wrapped.status;
-               let hooked = wrapped.in_flight.take().and_then(|in_flight| {
-                  let body = original.clone();
-                  panic::catch_unwind(AssertUnwindSafe(|| {
-                     run_response_hooks(in_flight, status, body).1
-                  }))
-                  .ok()
-               });
-               let body = hooked.unwrap_or(original);
-               if body.is_empty() {
+               let Some(in_flight) = wrapped.in_flight.take() else {
+                  wrapped.done = true;
                   return item;
-               }
-               return Item {
-                  tag:   CHUNK,
-                  bytes: make_owned_bytes(body),
                };
+               let body = mem::take(&mut wrapped.body);
+               wrapped.hooked = Some(hook_response(in_flight, wrapped.status, body));
             },
             PENDING => return item,
             _ => {
@@ -1326,10 +1336,8 @@ mod body_stream {
       // Discord drops bodies it never reads, like a DELETE's 204, so the hooks
       // still see the response, with what arrived of its body.
       if let Some(in_flight) = wrapped.in_flight.take() {
-         let (status, body) = (wrapped.status, mem::take(&mut wrapped.body));
-         let _ = panic::catch_unwind(AssertUnwindSafe(|| {
-            run_response_hooks(in_flight, status, body)
-         }));
+         let body = mem::take(&mut wrapped.body);
+         mem::drop(hook_response(in_flight, wrapped.status, body));
       }
       let vtable = inner_vtable(&wrapped);
       // SAFETY: drops Discord's stream in place, once.
@@ -1341,6 +1349,91 @@ mod body_stream {
          // size and alignment.
          unsafe { dealloc(wrapped.inner.data.cast(), vtable.size, vtable.align) };
       }
+   }
+
+   /// A body in two chunks, answered by Free Listen Along, which makes any
+   /// account's profile a Premium one.
+   #[test]
+   fn a_body_comes_out_whole_once_its_hooks_are_done() {
+      use std::{
+         sync::Arc,
+         task::{
+            Wake,
+            Waker,
+         },
+         thread::{
+            self,
+            Thread,
+         },
+         time::{
+            Duration,
+            Instant,
+         },
+      };
+
+      const LONG: Duration = Duration::from_secs(5);
+
+      struct Unpark(Thread);
+      impl Wake for Unpark {
+         fn wake(self: Arc<Self>) {
+            self.0.unpark();
+         }
+      }
+      unsafe fn next(chunks: *mut c_void, _cx: *mut c_void) -> Item {
+         // SAFETY: the test's own chunks, the last one first.
+         let chunks = unsafe { &mut *chunks.cast::<Vec<Option<&[u8]>>>() };
+         let chunk = chunks.pop().expect("a stream that ended is not polled");
+         chunk.map_or_else(end, |chunk| {
+            Item {
+               tag:   CHUNK,
+               bytes: make_owned_bytes(chunk.to_vec()),
+            }
+         })
+      }
+      unsafe fn drop_nothing(_: *mut c_void) {}
+      static DISCORDS: Vtable = Vtable {
+         drop: drop_nothing,
+         size: 0,
+         align: 1,
+         poll_next: next,
+         size_hint,
+      };
+
+      phoenix_runtime::discord::premium_spotify(true);
+      let watched = phoenix_runtime::discord::watch_response("GET", "https://api.spotify.com/v1/me");
+      phoenix_runtime::discord::premium_spotify(false);
+      let in_flight = watched.expect("the profile is watched");
+      let mut chunks: Vec<Option<&[u8]>> = vec![None, Some(b"\"free\"}"), Some(b"{\"product\":")];
+      let inner = RawPinnedFuture {
+         data:   (&raw mut chunks).cast(),
+         vtable: (&raw const DISCORDS).cast(),
+      };
+      let stream = wrap(inner, in_flight, 200);
+      let waker = Waker::from(Arc::new(Unpark(thread::current())));
+      let mut cx = Context::from_waker(&waker);
+      let mut poll = || {
+         let started = Instant::now();
+         loop {
+            // SAFETY: the stream just made, with a context as Discord's.
+            let item = unsafe { poll_next(stream.data, (&raw mut cx).cast()) };
+            if item.tag != PENDING {
+               break item;
+            }
+            thread::park_timeout(LONG);
+            assert!(
+               started.elapsed() < LONG,
+               "the hooks wake the stream's poller"
+            );
+         }
+      };
+
+      let (whole, last) = (poll(), poll());
+      let mut body = Vec::new();
+      take_chunk(&whole, &mut body);
+      assert_eq!(body, b"{\"product\":\"premium\"}");
+      assert_eq!(last.tag, END);
+      // SAFETY: made above, dropped once.
+      unsafe { drop(stream.data) };
    }
 }
 

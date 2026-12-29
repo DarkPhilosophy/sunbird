@@ -69,6 +69,7 @@ use crate::{
       pages::PageSection,
       patches,
       profile,
+      quiet_replies,
       targets::Target,
       tree,
       wasm,
@@ -79,6 +80,8 @@ use crate::{
 pub enum Job {
    Refresh(Target),
    ConfirmDelete(i32, Place),
+   /// Turns off the ping of the reply whose switch this is.
+   QuietReply(i32),
    Evaluate(ContributionId, Place),
    Evaluated(ContributionId, Place, Outcome),
    Press(ContributionId, Place, Option<u32>),
@@ -179,6 +182,7 @@ pub enum Job {
    },
    /// Reconcile `hidden: true` across live nodes matching `self.hidden`.
    RefreshHidden,
+   ReleaseSelection(Vec<Value>),
    /// A press on custom emoji `id` in the picker, held for the `onEmojiPick`
    /// handlers.
    Emoji {
@@ -305,6 +309,7 @@ pub fn run(job: Job) -> Vec<Op> {
    match job {
       Job::Refresh(target) => patches().refreshed(target),
       Job::ConfirmDelete(id, on) => delete_confirm::answer(id, on),
+      Job::QuietReply(switch) => quiet_replies::press(switch),
       Job::Select {
          pager,
          contribution,
@@ -315,11 +320,7 @@ pub fn run(job: Job) -> Vec<Op> {
          contribution,
          height,
       } => patches().page_height(pager, contribution, height),
-      Job::Send {
-         contribution,
-         place,
-         index,
-      } => profile::send(contribution, &place, index),
+      Job::Send { contribution, place, index } => profile::send(contribution, &place, index),
       Job::Menu {
          title,
          body,
@@ -345,6 +346,10 @@ pub fn run(job: Job) -> Vec<Op> {
       Job::ClosePage(id) => pages::close(id),
       Job::PagePress { page, index } => callback(|engine| page_press(engine, page, index)),
       Job::RefreshHidden => patches().refresh_hidden(),
+      Job::ReleaseSelection(handles) => {
+         crate::picker::release(handles);
+         Vec::new()
+      },
       Job::Block {
          contribution,
          place,

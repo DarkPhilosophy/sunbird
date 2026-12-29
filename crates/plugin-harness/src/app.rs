@@ -63,6 +63,7 @@ use crate::{
       ACCOUNT,
       Host,
       RECORDER,
+      on_network,
    },
    session::{
       Paths,
@@ -1748,7 +1749,9 @@ impl App {
       };
       let sent = serde_json::to_vec(answer).expect("the answer is JSON");
       let got = match discord::watch_response("GET", &url) {
-         Some(watched) => discord::run_response_hooks(watched, 200, sent).1,
+         Some(watched) => {
+            on_network(|| discord::hook_response(watched, 200, sent)).wait().1
+         },
          None => sent,
       };
       self.settle();
@@ -1940,6 +1943,12 @@ impl App {
    #[must_use]
    pub fn emoji_count(&self) -> Option<u32> {
       RECORDER.emoji_count()
+   }
+
+   /// Has the client refuse `tweak` from here on, as a build does whose hook
+   /// was not found.
+   pub fn lack(&self, tweak: Tweak) {
+      RECORDER.lack(tweak);
    }
 
    /// The active replacement for a bundled desktop sound.
