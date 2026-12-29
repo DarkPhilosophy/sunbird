@@ -396,8 +396,12 @@ impl Patches {
       })
    }
 
-   /// Arranges the box for what its field told of the draft.
-   pub fn composer_fits(&mut self, fit: Fit) -> Vec<Op> {
+   /// Arranges the box for what its field told of `draft`, unless another was
+   /// typed since, which is measured on its own.
+   pub fn composer_fits(&mut self, draft: &str, fit: Fit) -> Vec<Op> {
+      if self.mirror.composer().is_none_or(|(_, now)| now != draft) {
+         return Vec::new();
+      }
       self.composer_fit = Some(fit);
       self.arrange_composer()
    }
@@ -472,7 +476,13 @@ impl Patches {
    /// Gives the message box and the buttons beside it a line each, or one line
    /// again.
    pub fn arrange_composer(&mut self) -> Vec<Op> {
-      self.arrange_composer_for(picked())
+      let placed = self.composer;
+      let ops = self.arrange_composer_for(picked());
+      if self.composer != placed {
+         // Its lines are another width now.
+         self.measure_composer();
+      }
+      ops
    }
 
    fn arrange_composer_for(&mut self, picked: (ComposerButtons, bool)) -> Vec<Op> {
@@ -1011,6 +1021,22 @@ mod tests {
       assert_eq!(patches.arrange_composer_for(beside), [margin_op(12, [
          -42.0, LINE, -124.0, 0.0
       ])]);
+   }
+
+   #[test]
+   fn what_an_older_draft_measured_is_not_for_the_one_typed_since() {
+      let mut patches = typed_with_send("A");
+      patches.composer_fit = Some(Fit::Line);
+      patches.arrange_composer();
+      patches.mirror.set_composer_text(13, "AB".to_owned());
+      assert!(
+         patches
+            .composer_fits("A", Fit::Lines { under: 12.0 })
+            .is_empty()
+      );
+      assert_eq!(patches.composer_fit, Some(Fit::Line));
+      patches.composer_fits("AB", Fit::Lines { under: 12.0 });
+      assert_eq!(patches.composer_fit, Some(Fit::Lines { under: 12.0 }));
    }
 
    #[test]

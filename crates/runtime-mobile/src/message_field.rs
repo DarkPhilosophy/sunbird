@@ -240,7 +240,9 @@ fn look() {
          Fit::Unknown
       },
    };
-   patches::composer_fitted(fit);
+   if let Some(ask) = ask {
+      patches::composer_fitted(ask.text, fit);
+   }
 }
 
 fn tell_once(what: &str) {
@@ -327,8 +329,12 @@ impl Java {
          }
          let row = self.int(view, c"getLineHeight")?;
          let overflows = self.overflows(view, row)?;
+         let shown = self.shown(view)? / row.max(1);
          if overflows && settled {
-            field.rows = Some(self.shown(view)? / row.max(1));
+            field.rows = Some(shown);
+         } else if field.rows.is_some_and(|rows| shown > rows) {
+            // It got more room since.
+            field.rows = None;
          }
          let draft = self.object(view, c"getText", signature!(() -> EDITABLE), &[])?;
          // Measured on a copy without our blanks, so it is the text's own
@@ -448,17 +454,45 @@ impl Java {
    }
 
    unsafe fn new_field(self, view: jobject) -> Result<Field, String> {
-      // SAFETY: as the caller's. The reference made global is a live one.
+      const NONE: Blank = Blank {
+         drawable: ptr::null_mut(),
+         span:     ptr::null_mut(),
+         end:      None,
+      };
+      let mut field = Field {
+         view:   ptr::null_mut(),
+         blanks: [NONE; 2],
+         rows:   None,
+      };
+      // SAFETY: as the caller's.
       unsafe {
-         Ok(Field {
-            view:   jni!(self.env, NewGlobalRef, view),
-            blanks: [self.new_blank()?, self.new_blank()?],
-            rows:   None,
-         })
+         if let Err(err) = self.fill(&mut field, view) {
+            self.drop_field(&field);
+            return Err(err);
+         }
       }
+      Ok(field)
    }
 
-   unsafe fn new_blank(self) -> Result<Blank, String> {
+   /// Gives `field` its references, those before the first that fails.
+   unsafe fn fill(self, field: &mut Field, view: jobject) -> Result<(), String> {
+      // SAFETY: as the caller's.
+      unsafe {
+         field.view = self.global(view)?;
+         for blank in &mut field.blanks {
+            self.fill_blank(blank)?;
+         }
+      }
+      Ok(())
+   }
+
+   /// A global reference to `object`.
+   unsafe fn global(self, object: jobject) -> Result<jobject, String> {
+      // SAFETY: as the caller's.
+      self.checked(unsafe { jni!(self.env, NewGlobalRef, object) })
+   }
+
+   unsafe fn fill_blank(self, blank: &mut Blank) -> Result<(), String> {
       // SAFETY: as the caller's. The references made global are live ones.
       unsafe {
          let drawable = self.new_object(COLOR_DRAWABLE, signature!((int) -> void), &[jvalue {
@@ -468,12 +502,10 @@ impl Java {
             jvalue { l: drawable },
             jvalue { i: ON_BASELINE },
          ])?;
-         Ok(Blank {
-            drawable: jni!(self.env, NewGlobalRef, drawable),
-            span:     jni!(self.env, NewGlobalRef, span),
-            end:      None,
-         })
+         blank.drawable = self.global(drawable)?;
+         blank.span = self.global(span)?;
       }
+      Ok(())
    }
 
    unsafe fn drop_field(self, field: &Field) {
@@ -485,7 +517,8 @@ impl Java {
          last.drawable,
          last.span,
       ] {
-         // SAFETY: the global references `new_field` made, dropped once.
+         // SAFETY: the global references `fill` made, dropped once, or null,
+         // which JNI takes.
          unsafe { jni!(self.env, DeleteGlobalRef, object) };
       }
    }

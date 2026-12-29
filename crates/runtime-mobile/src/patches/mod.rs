@@ -47,10 +47,10 @@ pub use composer::{
    reads_rightwards,
 };
 
-/// Takes what the field of the message box told of its draft.
+/// Takes what the field of the message box told of `draft`.
 #[cfg(target_os = "android")]
-pub fn composer_fitted(fit: Fit) {
-   worker::queue(worker::Job::ComposerFitted(fit));
+pub fn composer_fitted(draft: String, fit: Fit) {
+   worker::queue(worker::Job::ComposerFitted(draft, fit));
 }
 
 /// Queues re-laying out the message box after its setting changes.
@@ -59,6 +59,7 @@ pub fn arrange_composer() {
 }
 
 use std::{
+   cell::Cell,
    collections::{
       HashMap,
       HashSet,
@@ -625,23 +626,26 @@ pub fn start() {
                let measured = crate::message_field::start();
                patches().composer_fit = measured.then_some(Fit::Line);
             }
-            let placed = patches().composer;
+            let placed = Cell::new(patches().composer);
+            let undo = || patches().composer_unsent(placed.get());
             let anew = matches!(job, Job::ArrangeComposer);
-            let applied = if anew || matches!(job, Job::ComposerFitted(_)) {
+            let applied = if anew || matches!(job, Job::ComposerFitted(..)) {
                // Worked out with the UI held still: Discord could replace the
                // draft in between, and the old one's place would go on top.
-               bridge::apply_ops_with(|| run(job))
+               let build = || {
+                  placed.set(patches().composer);
+                  run(job)
+               };
+               bridge::apply_ops_or(build, undo)
             } else {
                let ops = run(job);
-               ops.is_empty() || bridge::apply_ops(ops)
+               ops.is_empty() || bridge::apply_ops_or(|| ops, undo)
             };
             if !applied {
                log::warn!("patches: the UI update did not apply");
-               patches().composer_unsent(placed);
             }
-            let patches = patches();
-            if anew || patches.composer != placed {
-               patches.measure_composer();
+            if anew {
+               patches().measure_composer();
             }
          }
       });

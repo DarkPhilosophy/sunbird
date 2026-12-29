@@ -275,9 +275,19 @@ pub fn apply_ops(ops: Vec<Op>) -> bool {
 /// Sends UI ops built while holding the UI lock, so the ids they name cannot
 /// change between building and sending.
 pub fn apply_ops_with(build: impl FnOnce() -> Vec<Op>) -> bool {
+   apply_ops_or(build, || {})
+}
+
+/// [`apply_ops_with`] that runs `undo` when the host did not take the ops,
+/// before anyone else can send some.
+pub fn apply_ops_or(build: impl FnOnce() -> Vec<Op>, undo: impl FnOnce()) -> bool {
    let _guard = UI_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
    let ops = build();
-   ops.is_empty() || send_ops(ops)
+   let applied = ops.is_empty() || send_ops(ops);
+   if !applied {
+      undo();
+   }
+   applied
 }
 
 fn send_ops(mut ops: Vec<Op>) -> bool {
