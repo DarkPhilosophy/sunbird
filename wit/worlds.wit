@@ -13,6 +13,7 @@ world base {
    import host;
    import log;
    import storage;
+   import secrets;
    import settings;
    import ui;
    import tweaks;
@@ -54,6 +55,10 @@ world with-database {
    import database;
 }
 
+world with-file-picker {
+   import file-picker;
+}
+
 world with-files {
    import files;
 }
@@ -83,6 +88,7 @@ world plugin {
    include with-http;
    include with-database;
    include with-files;
+   include with-file-picker;
    include with-messages;
    include with-native;
    include with-gateway-send;
@@ -106,6 +112,7 @@ world plugin {
    export gif-handler;
    export voice-join-handler;
    export account-handler;
+   export stopping-handler;
    export gateway-send-handler;
    export dm-list-handler;
 }

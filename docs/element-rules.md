@@ -1,5 +1,23 @@
 # Element rules
 
+## Theme folders and ZIPs
+
+In **Themes**, open the themes folder and put a folder such as `Dawn` inside it.
+Use `Dawn/theme.css` or `Dawn/theme.json`. The picker also lists `main.css`,
+`index.css`, `*.theme.css` and `*.theme.json` in that folder. Standalone
+`*.theme.css` and `*.theme.json` files still work at the top level.
+On desktop, `url("fonts/Display.ttf")` in `Dawn/theme.css` loads
+`Dawn/fonts/Display.ttf`.
+
+On desktop and mobile, import a ZIP from a file or link. Put the theme files
+together at the archive root or inside one folder. Sunbird copies them and
+their TTF, OTF and TTC fonts and PNG and JPEG images into a new folder.
+Importing again keeps both copies. ZIP imports receive no automatic updates.
+The limits
+are 256 entries, 32 MiB compressed, 64 MiB extracted and 1 MiB per theme file.
+
+## Styling elements
+
 A `.theme.css` can style Discord's elements as well as set its color tokens. Rules whose selectors name elements sit in the same file as the `:root` tokens:
 
 ```css
@@ -17,6 +35,14 @@ Phoenix has no DOM. While Discord lays out an element, its window holds the stac
 Property and at-rule names are read in any case, IDs, type names and font families as written. A theme has up to 4096 rules in each mode, one for each selector and one more for each `color` a container or `svg` rule passes to its text or icons, their blocks up to 65536 properties together, and a selector up to 1024 bytes; it reports its first 100 problems in each mode.
 
 A mistake costs what it costs in CSS: the declaration, rule or at-rule is left out and the rest loads. What is over a limit is left out the same way. Each is logged as `element rules: <file>: line <n>: <why>`. A test in `crates/themes/src/elements/mod.rs` holds the tables below to the reader.
+
+### The people in a call
+
+A call fills each person's tile with the colors of their avatar. The tiles are `#tile` in `#video-grid-tiles`, in the call and in its popped-out window, so one rule gives them all the same background:
+
+```css
+#video-grid-tiles #tile { background: #000000; }
+```
 
 ## Finding IDs
 
@@ -85,6 +111,8 @@ The debug shell records the IDs of the containers Discord lays out, and DevTools
 | `width: calc(100%)` | no | |
 | `width: 12` | no | a length has a unit; `0` alone does not need one |
 | `border-width: 1dpx` | yes | a pixel at any zoom, for hairlines |
+| `app-region: drag`, `-webkit-app-region: no-drag` | yes | on a container: a press on it moves Discord's window and a double click maximizes or restores it, as on a title bar, unless the press is on a container inside it that is `no-drag`. Discord's buttons are not `no-drag` by themselves: `#channel-header Clickable > div { app-region: no-drag; }`. Windows only; read and without effect elsewhere |
+| `app-region: none` | no | |
 | `colour: #fff` | no | unknown property |
 
 Lengths are pixels at 100% zoom: `px` are written as rems, a 16th of one, which Discord's zoom scales as it scales its own sizes; `dpx` are not.
@@ -114,3 +142,9 @@ Lengths are pixels at 100% zoom: `px` are written as rems, a 16th of one, which 
 | `@font-face` | its file is read when the theme is applied and handed to GPUI's text system on Discord's UI thread; Discord's family is mapped as fonts are looked up | `TextSystem::add_fonts`, the font lookup |
 
 What the hooks need is located as Discord starts, but a hook goes in only while a rule in effect needs it, put in and taken out as the theme is applied, on Discord's UI thread: a theme without element rules hooks nothing, and one with only `::text` rules hooks only `paint_glyph`. If a locator misses, a hook does not go in or one panics, element rules are off for the rest of the run: every hook comes out, the log and a banner say why, and the theme's tokens apply as before. Element rules run on macOS on Apple silicon, Linux on x86-64 and Windows on x86-64 only. macOS on Intel is not supported: there, as anywhere else, they stay off with a warning, and `@font-face`, which needs none of their hooks, still applies. An `svg` rule with a position in its selector reaches only GPUI's `Svg`, not Mana's own icon element or a Lottie icon.
+
+## Updates
+
+On desktop, turn on **Auto-update themes** in **Sunbird → Themes** to check HTTPS links when Discord starts. This switch is off by default and works independently of **Auto-update Sunbird on launch**. Reinstall older themes from their links once so Sunbird can remember the source.
+
+Raise `@version` with each release. Sunbird replaces a theme only when the link serves a newer version and the local file is unchanged. It keeps the user's `@param` choices and leaves separate fonts and images alone.

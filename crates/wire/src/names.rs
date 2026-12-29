@@ -17,10 +17,11 @@ pub enum Method {
    KeyboardDismiss,
    HapticsPerform,
    UpdatesRestart,
+   WebFrameOpen,
 }
 
 impl Method {
-   pub const ALL: [Self; 12] = [
+   pub const ALL: [Self; 13] = [
       Self::NetworkingRequest,
       Self::LinkingOpenUrl,
       Self::SystemOverlayToast,
@@ -33,6 +34,7 @@ impl Method {
       Self::KeyboardDismiss,
       Self::HapticsPerform,
       Self::UpdatesRestart,
+      Self::WebFrameOpen,
    ];
 
    #[must_use]
@@ -50,6 +52,7 @@ impl Method {
          Self::KeyboardDismiss => "Keyboard.dismiss",
          Self::HapticsPerform => "Haptics.perform",
          Self::UpdatesRestart => "Updates.restart",
+         Self::WebFrameOpen => "WebFrame.open",
       }
    }
 
@@ -112,6 +115,7 @@ pub enum Field {
    Handle,
    Handles,
    Name,
+   Size,
    Denied,
    Delay,
    Dark,
@@ -124,10 +128,12 @@ pub enum Field {
    WindowBackground,
    LightBarIcons,
    StatusBarLight,
+   FrameScript,
+   FrameScriptOrigins,
 }
 
 impl Field {
-   pub const ALL: [Self; 27] = [
+   pub const ALL: [Self; 30] = [
       Self::Id,
       Self::Error,
       Self::Method,
@@ -143,6 +149,7 @@ impl Field {
       Self::Handle,
       Self::Handles,
       Self::Name,
+      Self::Size,
       Self::Denied,
       Self::Delay,
       Self::Dark,
@@ -155,6 +162,8 @@ impl Field {
       Self::WindowBackground,
       Self::LightBarIcons,
       Self::StatusBarLight,
+      Self::FrameScript,
+      Self::FrameScriptOrigins,
    ];
 
    #[must_use]
@@ -175,6 +184,7 @@ impl Field {
          Self::Handle => "handle",
          Self::Handles => "handles",
          Self::Name => "name",
+         Self::Size => "size",
          Self::Denied => "denied",
          Self::Delay => "delay",
          Self::Dark => "dark",
@@ -187,6 +197,8 @@ impl Field {
          Self::WindowBackground => "windowBackground",
          Self::LightBarIcons => "lightBarIcons",
          Self::StatusBarLight => "statusBarLight",
+         Self::FrameScript => "frameScript",
+         Self::FrameScriptOrigins => "frameScriptOrigins",
       }
    }
 }
@@ -195,15 +207,17 @@ impl Field {
 #[derive(Clone, Copy)]
 pub enum Module {
    Haptics,
+   MediaPicker,
 }
 
 impl Module {
-   pub const ALL: [Self; 1] = [Self::Haptics];
+   pub const ALL: [Self; 2] = [Self::Haptics, Self::MediaPicker];
 
    #[must_use]
    pub const fn name(self) -> &'static str {
       match self {
          Self::Haptics => "Haptics",
+         Self::MediaPicker => "MediaPicker",
       }
    }
 }

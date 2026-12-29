@@ -914,7 +914,9 @@ impl<T: Send> rewrite::HostWithStore<T> for HasSelf<Guest> {
             .into_iter()
             .map(|json| {
                let id = guest.queueable(&event, &json)?;
-               Ok(crate::gateway::apply(id, json))
+               let queued = crate::gateway::apply(id, json);
+               guest.applying.push(queued.0);
+               Ok(queued)
             })
             .collect::<Vec<_>>()
       });
@@ -942,6 +944,9 @@ impl<T: Send> rewrite::HostWithStore<T> for HasSelf<Guest> {
                },
                None => applied.await.ok(),
             };
+            accessor.with(|mut access| {
+               access.get().applying.retain(|&other| other != entry);
+            });
             match applied {
                Some(Applied::Ran) => Ok(()),
                Some(Applied::Rejected) => Err(rewrite::ApplyError::Rejected),
@@ -1314,6 +1319,17 @@ impl Drop for LocalMessage {
    }
 }
 
+impl Guest {
+   fn pressed_composer(&self, channel: u64) -> Option<crate::ComposerTarget> {
+      let mut matches = self
+         .composers
+         .iter()
+         .filter(|target| target.channel == channel);
+      let first = matches.next()?;
+      matches.all(|target| target == first).then_some(*first)
+   }
+}
+
 impl messages::Host for Guest {
    fn hook_send(&mut self, tag: u32) -> wasmtime::Result<Resource<SendHook>> {
       let id = next_id();
@@ -1341,7 +1357,21 @@ impl messages::Host for Guest {
       if self.blocking {
          return None;
       }
-      crate::platform()?.composer_text()
+      crate::platform()?.composer_text(None)
+   }
+
+   fn composer_visible(&mut self, channel: u64) -> bool {
+      !self.blocking
+         && self.pressed_composer(channel).is_some_and(|target| {
+            crate::platform().is_some_and(|platform| platform.composer_visible(target))
+         })
+   }
+
+   fn composer_text_in(&mut self, channel: u64) -> Option<String> {
+      if self.blocking {
+         return None;
+      }
+      crate::platform()?.composer_text(Some(self.pressed_composer(channel)?))
    }
 
    fn show_local(
@@ -1681,6 +1711,10 @@ impl discord::Host for Guest {
       self.watch(tag, route, false, false)
    }
 
+   fn cursor_screen(&mut self) -> Option<String> {
+      crate::platform()?.cursor_screen()
+   }
+
    fn last_share(&mut self) -> Option<discord::Share> {
       let share = crate::platform()?.last_share()?;
       Some(discord::Share {
@@ -1807,6 +1841,22 @@ fn take_held(held: &mut Vec<HeldRequest>, session: &Weak<Session>, token: u64) -
       .iter()
       .position(|held| held.session.ptr_eq(session) && held.token == token)?;
    Some(held.remove(index))
+}
+
+/// Takes the requests the session at `session` holds out of `held`.
+fn drain_held(held: &mut Vec<HeldRequest>, session: *const Session) -> Vec<HeldRequest> {
+   held
+      .extract_if(.., |held| std::ptr::eq(held.session.as_ptr(), session))
+      .collect()
+}
+
+/// Lets go of what `session` still holds as it closes, since nothing else can
+/// before the deadline.
+pub(crate) fn release_held(session: &Session) {
+   let left = drain_held(&mut lock(&HELD), session);
+   for held in left {
+      held.let_go();
+   }
 }
 
 /// Drops the held requests nothing waits on anymore, and their bodies with
@@ -2630,7 +2680,7 @@ impl Guest {
          Err(
             crate::fetch::FetchError::NotHttp { .. } | crate::fetch::FetchError::Redirected { .. },
          ) => Err(http::FetchError::BadUrl),
-         Err(err) => Err(http::FetchError::Network(err.to_string())),
+         Err(err) => Err(http::FetchError::Network(err.reason())),
       }
    }
 }
@@ -2653,6 +2703,14 @@ impl<T: Send> native::HostWithStore<T> for HasSelf<Guest> {
       sha256: String,
    ) -> Result<u32, String> {
       let plugin = owner(accessor);
+      let active = accessor.with(|mut access| {
+         access.get().session.upgrade()
+            .and_then(|session| session.plugin.upgrade())
+            .is_some_and(|owner| owner.requested())
+      });
+      if !active {
+         return Err("plugin is stopping".to_owned());
+      }
       if !crate::native::allowed(&plugin.name) {
          return Err("waiting for the user to allow native code".to_owned());
       }
@@ -2821,7 +2879,7 @@ impl Guest {
       match hold {
          settings::Hold::Tweak(name) => {
             let tweak = name.parse::<Tweak>().map_err(|()| ui::UiError::NotFoundInThisBuild)?;
-            if tweak == Tweak::NoDeleteConfirm
+            if matches!(tweak, Tweak::NoDeleteConfirm | Tweak::RepliesWithoutPing)
                && !self.plugin.permissions.allows(Permission::DiscordWrite)
             {
                return Err(ui::UiError::Refused);
@@ -4047,7 +4105,17 @@ impl ui::Host for Guest {
    fn insert_composer(&mut self, text: String) -> Result<(), ui::UiError> {
       crate::platform()
          .ok_or(ui::UiError::NotOnThisPlatform)?
-         .insert_composer(&text)
+         .insert_composer(None, &text)
+         .map_err(refusal)
+   }
+
+   fn insert_composer_in(&mut self, channel: u64, text: String) -> Result<(), ui::UiError> {
+      crate::platform()
+         .ok_or(ui::UiError::NotOnThisPlatform)?
+         .insert_composer(
+            Some(self.pressed_composer(channel).ok_or(ui::UiError::Failed)?),
+            &text,
+         )
          .map_err(refusal)
    }
 
@@ -4154,11 +4222,12 @@ pub(crate) fn place_here() -> Place {
 }
 
 /// Sends a press to the plugin that mounted the button with platform id `id`.
-pub fn pressed(id: u64) {
+/// `channel` is the one of the message box it is in, where the platform knows.
+pub fn pressed(id: u64, channel: Option<u64>) {
    let setting = lock(&SETTING_KEYS).get(&id).cloned();
    match setting {
       Some((plugin, key)) => crate::press(&plugin, &key),
-      None => send_mounted(id, None, UiEvent::Press),
+      None => send_mounted(id, None, UiEvent::Press, channel),
    }
 }
 
@@ -4180,28 +4249,51 @@ pub fn press_slot(plugin: &str, slot: MountSlot) -> bool {
       let (owner, placed) = mount.placed.as_ref()?;
       (owner == plugin && *placed == slot).then_some(id)
    });
-   id.inspect(|&id| pressed(id)).is_some()
+   id.inspect(|&id| pressed(id, None)).is_some()
 }
 
 /// A press on the dropdown row of button `id` sending `toggled` to `tag`.
 pub fn menu_toggled(id: u64, tag: u32, on: bool) {
-   send_mounted(id, Some(tag), UiEvent::Toggled(on));
+   send_mounted(id, Some(tag), UiEvent::Toggled(on), None);
 }
 
-fn send_mounted(id: u64, row: Option<u32>, event: UiEvent) {
-   let Some((session, tag)) = lock(&MOUNTS)
-      .get(&id)
-      .and_then(|mount| Some((mount.session.upgrade()?, row.unwrap_or(mount.tag))))
-   else {
+fn send_mounted(id: u64, row: Option<u32>, event: UiEvent, channel: Option<u64>) {
+   let Some((session, tag, composer)) = lock(&MOUNTS).get(&id).and_then(|mount| {
+      let composer = row.is_none() && matches!(mount.placed, Some((_, MountSlot::ComposerActions)));
+      Some((mount.session.upgrade()?, row.unwrap_or(mount.tag), composer))
+   }) else {
       return;
    };
-   let place = place_here();
+   // Capture the input before consulting the selected channel. A replacement
+   // while that lookup runs must not become the target of the old press.
+   let input = if composer {
+      crate::platform().and_then(crate::Platform::composer_input)
+   } else {
+      None
+   };
+   let place = channel.map_or_else(place_here, |channel| super::commands::place(Some(channel)));
+   let target = place
+      .channel
+      .filter(|_| composer)
+      .map(|channel| crate::ComposerTarget { channel, input });
    session.run(Box::new(move |accessor, exports| {
       Box::pin(async move {
-         match exports.ui.as_ref() {
-            Some(handler) => handler.call_on_event(accessor, tag, event, place).await,
-            None => Ok(()),
+         let Some(handler) = exports.ui.as_ref() else {
+            return Ok(());
+         };
+         if let Some(target) = target {
+            accessor.with(|mut access| access.get().composers.push(target));
          }
+         let result = handler.call_on_event(accessor, tag, event, place).await;
+         if let Some(target) = target {
+            accessor.with(|mut access| {
+               let held = &mut access.get().composers;
+               if let Some(at) = held.iter().position(|item| *item == target) {
+                  held.swap_remove(at);
+               }
+            });
+         }
+         result
       })
    }));
 }
@@ -4224,6 +4316,7 @@ mod tests {
       Permissions,
       Vouched,
       button_ids,
+      drain_held,
       lock,
       remember,
       take_held,
@@ -4252,6 +4345,32 @@ mod tests {
       assert!(take_held(&mut lock(&HELD), &Weak::new(), u64::MAX - 1).is_none());
       assert!(take_held(&mut lock(&HELD), &Weak::new(), u64::MAX).is_some());
       drop(waiting);
+   }
+
+   #[test]
+   fn a_closing_session_lets_go_of_its_requests_as_earlier_hooks_left_them() {
+      let request = |token, changed| {
+         HeldRequest {
+            session: Weak::new(),
+            token,
+            body: b"edited".to_vec(),
+            changed,
+            verdict: Arc::new(Verdict::default()),
+         }
+      };
+      let mut held = vec![request(1, true), request(2, false)];
+      let verdicts = [0, 1].map(|at: usize| Arc::clone(&held[at].verdict));
+      assert!(
+         drain_held(&mut held, std::ptr::null()).is_empty(),
+         "another session's stay"
+      );
+      for left in drain_held(&mut held, Weak::new().as_ptr()) {
+         left.let_go();
+      }
+      assert!(held.is_empty());
+      let [edited, plain] = verdicts.map(|verdict| Later::held(verdict).ended());
+      assert!(matches!(edited, crate::discord::RequestAction::Replace(body) if body == b"edited"));
+      assert!(matches!(plain, crate::discord::RequestAction::Pass));
    }
 
    #[test]

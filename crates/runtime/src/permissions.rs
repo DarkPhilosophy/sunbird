@@ -31,7 +31,7 @@ use crate::banner;
 pub enum PermissionError {
    #[error(
       "@permissions: {0} is not one of gateway, rewrite, gateway-send, discord, discord-read, \
-       discord-write, http, database, files, messages, global-shortcuts, hooks, native"
+       discord-write, http, database, files, file-picker, messages, global-shortcuts, hooks, native"
    )]
    Unknown(String),
 }
@@ -55,8 +55,10 @@ pub enum Permission {
    Http,
    /// A private SQLite database managed by the host.
    Database,
-   /// Create files in a new export folder, without read access.
+   /// Create new files, without read access.
    Files,
+   /// Read one file the user chooses, never a path supplied by a plugin.
+   FilePicker,
    /// Reading and rewriting message and composer text.
    Messages,
    /// Shortcuts pressed in any app, and recording one, which takes the next key
@@ -81,6 +83,7 @@ impl Permission {
          Self::Http => "Web requests",
          Self::Database => "Plugin database",
          Self::Files => "Save files",
+         Self::FilePicker => "Pick files",
          Self::Messages => "Messages",
          Self::GlobalShortcuts => "Global shortcuts",
          Self::Hooks => "Hooks",
@@ -98,7 +101,8 @@ impl Permission {
          Self::DiscordWrite => "change anything as you",
          Self::Http => "any host",
          Self::Database => "read and write its own SQLite database",
-         Self::Files => "write new files in Sunbird's exports folder",
+         Self::Files => "save new files on your device",
+         Self::FilePicker => "read files you choose on a phone",
          Self::Messages => "read and rewrite",
          Self::GlobalShortcuts => "keys pressed in any app",
          Self::Hooks => "full access",
@@ -118,6 +122,7 @@ impl fmt::Display for Permission {
          Self::Http => "http",
          Self::Database => "database",
          Self::Files => "files",
+         Self::FilePicker => "file-picker",
          Self::Messages => "messages",
          Self::GlobalShortcuts => "global-shortcuts",
          Self::Hooks => "hooks",
@@ -139,6 +144,7 @@ impl FromStr for Permission {
          "http" => Ok(Self::Http),
          "database" => Ok(Self::Database),
          "files" => Ok(Self::Files),
+         "file-picker" => Ok(Self::FilePicker),
          "messages" => Ok(Self::Messages),
          "global-shortcuts" => Ok(Self::GlobalShortcuts),
          "hooks" => Ok(Self::Hooks),
@@ -485,6 +491,7 @@ impl Permissions {
                   Permission::Native
                      | Permission::GlobalShortcuts
                      | Permission::Files
+                     | Permission::FilePicker
                      | Permission::Database
                ) && declared.contains(&Permission::Hooks))
          },
@@ -516,22 +523,44 @@ impl Permissions {
    /// `res://ic_mana_id` and inline SVG paths load nothing.
    #[must_use]
    pub fn image(&self, uri: &str) -> bool {
-      // URL parsers drop leading C0 controls and spaces, and tabs and
-      // newlines anywhere in a URL, so `\u{1}h\nttps://` is still a web
-      // image, and its hosts are read from the same cleaned string.
-      let cleaned = uri
-         .trim_start_matches(|c: char| c <= ' ' || c.is_whitespace())
-         .replace(['\t', '\n', '\r'], "");
-      let lower = cleaned.to_ascii_lowercase();
-      if !["http:", "https:", "//"]
-         .iter()
-         .any(|scheme| lower.starts_with(scheme))
-      {
+      // Only the scan for embedded links copies a suffix per scheme.
+      const MAX_SCAN: usize = 4 << 10;
+      if self.points_anywhere() {
          return true;
       }
+      // URL parsers ignore leading C0 controls and spaces, and tabs and
+      // newlines anywhere. Borrow ordinary image and data URIs unchanged.
+      let uri = uri.trim_start_matches(|c: char| c <= ' ' || c.is_whitespace());
+      let cleaned;
+      let uri = if uri.contains(['\t', '\n', '\r']) {
+         cleaned = uri.replace(['\t', '\n', '\r'], "");
+         &cleaned
+      } else {
+         uri
+      };
+      let rest = if uri.starts_with("//") {
+         uri
+      } else if let Some((scheme, rest)) = uri.split_once(':')
+         && (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+      {
+         rest
+      } else {
+         return true;
+      };
+      let hosts = readings(rest);
+      if hosts.is_empty() || self.refused(&hosts).is_some() {
+         return false;
+      }
+      // A plain CDN path needs no link map, however long its query.
+      if !rest.contains(':') && !rest.contains(BADGE) {
+         return true;
+      }
+      if rest.len() > MAX_SCAN {
+         return false;
+      }
       let mut links = Links::default();
-      links.plain(&cleaned);
-      !links.0.is_empty() && links.0.values().all(|found| self.refused(found).is_none())
+      links.plain(rest);
+      links.0.values().all(|found| self.refused(found).is_none())
    }
 
    /// Whether the plugin may open `url` in the browser: Discord's own links,
@@ -631,6 +660,8 @@ mod tests {
       assert!(!none.image("h\nttps://example.org/cover.png"));
       assert!(!none.image("ht\ttp://example.org/cover.png"));
       assert!(!none.image("/\r\n/example.org/cover.png"));
+      assert!(!none.image("//example.org/icon.png#https://discord.com/"));
+      assert!(none.image("/\r\n/cdn.discordapp.com/icon.png"));
       // They also drop leading C0 controls and spaces.
       assert!(!none.image("\u{1}https://example.org/cover.png"));
       assert!(!none.image("\u{1f} //example.org/cover.png"));
@@ -640,6 +671,20 @@ mod tests {
       let http = Permissions::Declared(BTreeSet::from([Permission::Http]));
       assert!(http.image("https://example.org/cover.png"));
       assert!(http.image("h\nttps://example.org/cover.png"));
+   }
+
+   #[test]
+   fn long_cdn_images_skip_the_embedded_link_scan() {
+      let run = format!("https://discord.com/{}", "https:".repeat(700));
+      let own = format!(
+         "https://cdn.discordapp.com/icons/1/2.png?{}",
+         "a".repeat(8 << 10)
+      );
+      let none = Permissions::Declared(BTreeSet::new());
+      assert!(!none.image(&run));
+      assert!(none.image(&own));
+      let http = Permissions::Declared(BTreeSet::from([Permission::Http]));
+      assert!(http.image(&run));
    }
 
    #[test]
@@ -661,11 +706,20 @@ mod tests {
    }
 
    #[test]
+   fn file_access_is_separate_in_both_directions() {
+      let picker: Permissions = "// @permissions file-picker".parse().unwrap();
+      let save: Permissions = "// @permissions files".parse().unwrap();
+      assert_eq!(picker.widened(&save), [Permission::Files]);
+      assert_eq!(save.widened(&picker), [Permission::FilePicker]);
+   }
+
+   #[test]
    fn hooks_do_not_imply_separate_grants() {
       let hooks = Permissions::Declared(BTreeSet::from([Permission::Hooks]));
       assert!(hooks.allows(Permission::Http));
       for grant in [
          Permission::Files,
+         Permission::FilePicker,
          Permission::Database,
          Permission::GlobalShortcuts,
          Permission::Native,

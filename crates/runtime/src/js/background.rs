@@ -27,15 +27,18 @@ use rquickjs::{
 };
 
 use crate::{
+   arguments::Attachment,
    discord,
    fetch,
    js::{
       Engine,
       Registry,
+      commands::file_object,
       http::response_object,
       saw,
    },
    permissions::Links,
+   platform::SecretError,
    store,
 };
 
@@ -64,6 +67,7 @@ impl Engine {
                }
                response_object(&ctx, &response).map(|object| Ok(object.into_value()))
             },
+            Settlement::Picked(Ok(Some(file))) => file_object(&ctx, &file).map(Ok),
             Settlement::Bool(Ok(value)) => Ok(Ok(Value::new_bool(ctx.clone(), value))),
             Settlement::Int(Ok(number)) => Ok(Ok(Value::new_int(ctx.clone(), number))),
             Settlement::Bool(Err(err)) | Settlement::Int(Err(err)) => Ok(Err(err)),
@@ -77,28 +81,30 @@ impl Engine {
                   .map(Ok)
             },
             Settlement::Json(Ok(Some(json))) => ctx.json_parse(json).map(Ok),
-            Settlement::Json(Ok(None)) | Settlement::Saved(Ok(None)) => {
-               Ok(Ok(Value::new_null(ctx.clone())))
+            Settlement::Json(Ok(None))
+            | Settlement::Picked(Ok(None))
+            | Settlement::Saved(Ok(None))
+            | Settlement::Secret(Ok(None)) => Ok(Ok(Value::new_null(ctx.clone()))),
+            Settlement::Saved(Ok(Some(text))) | Settlement::Secret(Ok(Some(text))) => {
+               rquickjs::String::from_str(ctx.clone(), &text).map(|text| Ok(text.into_value()))
             },
-            Settlement::Saved(Ok(Some(name))) => {
-               rquickjs::String::from_str(ctx.clone(), &name).map(|name| Ok(name.into_value()))
-            },
-            Settlement::Saved(Err(err)) => Ok(Err(err.to_owned())),
-            Settlement::Fetch(Err(err)) => Ok(Err(err.to_string())),
+            Settlement::Picked(Err(err)) | Settlement::Saved(Err(err)) => Ok(Err(err.to_owned())),
+            Settlement::Secret(Err(err)) => Ok(Err(err.to_string())),
+            Settlement::Fetch(Err(err)) => Ok(Err(err.reason())),
             Settlement::Unit(Ok(())) => Ok(Ok(Value::new_undefined(ctx.clone()))),
             Settlement::Discord(Err(err))
             | Settlement::Text(Err(err))
             | Settlement::Unit(Err(err)) => Ok(Err(err.to_string())),
             Settlement::Rows(Err(err)) | Settlement::Json(Err(err)) => Ok(Err(err.to_string())),
          };
-         let outcome = value.and_then(|value| {
-            match value {
-               Ok(value) => resolve.call::<_, ()>((value,)),
-               Err(message) => {
-                  reject.call::<_, ()>((Exception::from_message(ctx.clone(), &message)?,))
-               },
-            }
-         });
+         // Conversion can exhaust the JS heap. Reject with the existing exception, not a new one.
+         let outcome = match value {
+            Ok(Ok(value)) => resolve.call::<_, ()>((value,)),
+            Ok(Err(message)) => Exception::from_message(ctx.clone(), &message)
+               .and_then(|error| reject.call::<_, ()>((error,))),
+            Err(err) if err.is_exception() => reject.call::<_, ()>((ctx.catch(),)),
+            Err(_) => reject.call::<_, ()>(()),
+         };
          if let Err(err) = outcome.catch(&ctx) {
             log::error!("settling promise {id}: {err}");
          }
@@ -111,6 +117,7 @@ pub enum Settlement {
    Bool(Result<bool, String>),
    Fetch(Result<fetch::Response, fetch::FetchError>),
    Discord(Result<fetch::Response, discord::DiscordError>),
+   Picked(Result<Option<Attachment>, &'static str>),
    Text(Result<String, discord::DiscordError>),
    /// Resolves `undefined`.
    Unit(Result<(), discord::DiscordError>),
@@ -119,6 +126,8 @@ pub enum Settlement {
    Json(Result<Option<String>, store::StoreError>),
    /// The name a file was saved under, `null` when the user cancelled.
    Saved(Result<Option<String>, &'static str>),
+   /// `null` for a secret that isn't kept.
+   Secret(Result<Option<String>, SecretError>),
 }
 
 /// Runs `work` on its own thread and returns a promise it settles.
@@ -231,5 +240,39 @@ fn settle_due() {
          },
          None => TIMER_WAKE.wait(timers).unwrap_or_else(PoisonError::into_inner),
       };
+   }
+}
+
+#[cfg(test)]
+mod tests {
+   use phoenix_sigs::registry::GatewayRegistry;
+   use rquickjs::{
+      Persistent,
+      promise::PromiseState,
+   };
+
+   use super::{
+      Attachment,
+      Engine,
+      Settlement,
+      pending,
+   };
+
+   #[test]
+   fn a_file_that_does_not_fit_the_heap_rejects_the_promise() {
+      let engine = Engine::new(&GatewayRegistry::default()).unwrap();
+      let (promise, id) = engine.with(|ctx| {
+         let (promise, id) = pending(&ctx, "picker").unwrap();
+         (Persistent::save(&ctx, promise), id)
+      });
+      engine.runtime.set_memory_limit(1024 * 1024);
+      engine.settle(id, Settlement::Picked(Ok(Some(Attachment {
+         filename:     "file.bin".into(),
+         content_type: "application/octet-stream".into(),
+         bytes:        vec![0; 2 * 1024 * 1024],
+      }))));
+      engine.with(|ctx| {
+         assert_eq!(promise.restore(&ctx).unwrap().state(), PromiseState::Rejected);
+      });
    }
 }

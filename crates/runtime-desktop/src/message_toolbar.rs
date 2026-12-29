@@ -33,6 +33,112 @@ use crate::{
    },
 };
 
+/// Only the presentation of the hovered row changes. Discord still
+/// computes each action's visibility from the row and the other options.
+#[cfg(windows)]
+pub mod expanded {
+   use super::{
+      AtomicBool,
+      Image,
+      OnceLock,
+      Ordering,
+   };
+
+   /// Windows x64: result slot, row state, Shift, Copy ID, no bookmark.
+   type Layout = unsafe extern "C" fn(*mut u8, *const u8, u8, u8, u8) -> *mut u8;
+   static ORIGINAL: OnceLock<Layout> = OnceLock::new();
+   static ENABLED: AtomicBool = AtomicBool::new(false);
+
+   pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+      let target = crate::located::get("message_toolbar::expanded_layout", || {
+         phoenix_sigs::locate::message_toolbar::expanded_layout(ix)
+      });
+      let at = match target {
+         Ok(at) => at,
+         Err(error) => {
+            log::warn!("expanded message toolbar: {error}");
+            return;
+         },
+      };
+      // SAFETY: prepare runs before the UI threads. The locator checks
+      // the Win64 result slot, Shift test and single stack argument.
+      if let Some(original) = unsafe {
+         crate::hook::<Layout>(
+            image,
+            at,
+            layout as *const () as usize,
+            "expanded message toolbar",
+         )
+      } {
+         let _ = ORIGINAL.set(original);
+      }
+   }
+
+   pub fn ready() -> bool {
+      ORIGINAL.get().is_some()
+   }
+
+   pub fn enable(on: bool) {
+      ENABLED.store(on, Ordering::Release);
+   }
+
+   unsafe extern "C" fn layout(
+      out: *mut u8,
+      state: *const u8,
+      shift: u8,
+      copy_id: u8,
+      no_bookmark: u8,
+   ) -> *mut u8 {
+      let shift = if ENABLED.load(Ordering::Acquire) {
+         1
+      } else {
+         shift
+      };
+      // SAFETY: the original builder receives the live arguments with
+      // only its boolean layout selector overridden.
+      unsafe { ORIGINAL.wait()(out, state, shift, copy_id, no_bookmark) }
+   }
+
+   #[cfg(test)]
+   mod tests {
+      use super::*;
+
+      unsafe extern "C" fn record(
+         out: *mut u8,
+         state: *const u8,
+         shift: u8,
+         copy_id: u8,
+         no_bookmark: u8,
+      ) -> *mut u8 {
+         // SAFETY: the test passes one readable byte and a four-byte output.
+         unsafe {
+            out.cast::<[u8; 4]>()
+               .write([state.read(), shift, copy_id, no_bookmark]);
+         };
+         out
+      }
+
+      #[test]
+      fn expanded_message_toolbar_preserves_the_other_arguments_and_releases() {
+         assert!(ORIGINAL.set(record).is_ok());
+         for (on, shift, expected) in [
+            (false, 0, 0),
+            (true, 0, 1),
+            (true, 1, 1),
+            (false, 1, 1),
+            (false, 0, 0),
+         ] {
+            enable(on);
+            let mut out = [0; 4];
+            // SAFETY: record uses both pointers only during this call.
+            let result = unsafe { layout(out.as_mut_ptr(), &42, shift, 0, 1) };
+            assert_eq!(result, out.as_mut_ptr());
+            assert_eq!(out, [42, expected, 0, 1]);
+         }
+      }
+   }
+}
+
 type Node = *mut c_void;
 /// `cx`, whose fields the locator decodes.
 type Context = *const *const *const u8;
@@ -70,6 +176,7 @@ const REPLY: u8 = 1;
 const PLUGIN: u64 = 1 << 63;
 
 struct Calls {
+   style:      Option<gpui::NodeStyleFn>,
    found:      MessageToolbar,
    button:     Button,
    child_node: ChildNodeFn,
@@ -110,6 +217,9 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    // SAFETY: decoded from Discord's own calls of these shapes.
    let calls = CALLS.get_or_init(|| unsafe {
       Calls {
+         style: crate::located::NODE_STYLE.get(ix).ok().map(|at| {
+            std::mem::transmute::<usize, gpui::NodeStyleFn>(at)
+         }),
          button: if found.inlined {
             Button::Direct(std::mem::transmute::<usize, DirectFn>(found.button))
          } else {
@@ -237,6 +347,14 @@ unsafe extern "C" fn react_detour(node: Node, shown: usize, cx: Context) -> Node
                )
             },
          };
+         // The tooltip and the button have different hitboxes. Measure the
+         // button itself just like a clickable header icon.
+         if let (Some(token), Some(get)) = (button.secondary, calls.style)
+            && !built.is_null()
+            && let Some(style) = gpui::Style::of_node(get, built)
+         {
+            style.mark_icon(crate::double_click::toolbar_fill(message, token));
+         }
          row = (calls.child_node)(row, built);
       }
       BUILDING.set(None);

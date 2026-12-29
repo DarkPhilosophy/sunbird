@@ -42,7 +42,7 @@ use crate::permissions::Permissions;
 
 pub mod account;
 pub mod arguments;
-mod atomic_file;
+pub mod atomic_file;
 pub mod capabilities;
 pub mod codecs;
 pub mod console;
@@ -68,12 +68,21 @@ mod plugin_registry;
 pub mod presence;
 pub mod remote;
 pub mod repos;
+mod secrets;
 mod settings;
 pub mod store;
 pub mod timestamps;
 pub mod traffic;
 pub mod update;
 pub mod wasm;
+
+/// Document-start filter for `YouTube` embeds. Desktop also parses inline player data.
+#[cfg(any(target_os = "android", all(x86_desktop, any(windows, target_os = "linux"))))]
+pub const YOUTUBE_EMBED_ADS: &str = if cfg!(target_os = "android") {
+   concat!(include_str!("youtube.js"), "(false);")
+} else {
+   concat!(include_str!("youtube.js"), "(true);")
+};
 
 pub use platform::{
    Align,
@@ -84,6 +93,7 @@ pub use platform::{
    CommandOutcome,
    CommandRefusal,
    Completion,
+   ComposerTarget,
    Decoration,
    DecorationHit,
    DialogSize,
@@ -132,6 +142,7 @@ pub use platform::{
    RoleColorPlace,
    RowAlign,
    RowLook,
+   SecretError,
    SelectEntry,
    Share,
    ShareSource,
@@ -245,6 +256,8 @@ static PLATFORM: OnceLock<&'static dyn Platform> = OnceLock::new();
 static STAFF: AtomicBool = AtomicBool::new(false);
 /// Whether the mobile message box moves above plugin buttons when text wraps.
 static EXPAND_COMPOSER: AtomicBool = AtomicBool::new(true);
+#[cfg(any(target_os = "android", test))]
+static DEVELOPER_MODE: AtomicBool = AtomicBool::new(false);
 
 /// Keeps every plugin off for this start without saving that over the user's
 /// choices. Set by the platform before [`start`].
@@ -595,32 +608,29 @@ pub fn intercept_response(
    path: String,
    status: i32,
    body: Vec<u8>,
-   done: std::sync::mpsc::Sender<(i32, Vec<u8>)>,
+   done: discord::Deliver,
 ) {
    let (wasm, matched) = matched
       .into_iter()
       .partition::<Vec<u64>, _>(|id| *id & wasm::OWNED != 0);
-   let done = if wasm.is_empty() {
+   let done: discord::Deliver = if wasm.is_empty() {
       done
    } else {
-      let (js_done, js_result) = std::sync::mpsc::channel::<(i32, Vec<u8>)>();
       let (method, path) = (method.clone(), path.clone());
-      wasm::session::detach(move || {
-         let Ok((status, body)) = js_result.recv() else {
-            return;
-         };
-         let _ = done.send(wasm::imports::intercept_response(
-            &wasm, &method, &path, status, body,
-         ));
-      });
-      js_done
+      Box::new(move |status, body| {
+         wasm::session::response_job(move || {
+            let (status, body) =
+               wasm::imports::intercept_response(&wasm, &method, &path, status, body);
+            done(status, body);
+         });
+      })
    };
    if matched.is_empty() {
-      let _ = done.send((status, body));
+      done(status, body);
    } else if let Some(engine) = engine() {
       engine.intercept_response(matched, method, path, status, body, done);
    } else {
-      let _ = done.send((status, body));
+      done(status, body);
    }
 }
 
@@ -821,7 +831,7 @@ pub fn wasm_tab_opened(tab: u64, user: u64) {
 
 /// Sends a press to the wasm button or shortcut the platform holds as `id`.
 pub fn wasm_button_pressed(id: u64) {
-   wasm::imports::pressed(id);
+   wasm::imports::pressed(id, None);
 }
 
 /// The mount slots wasm plugin `plugin` has a button in.
@@ -910,6 +920,18 @@ pub fn set_expand_composer_enabled(enabled: bool) {
    if let Some(engine) = engine() {
       engine.save_choices();
    }
+}
+
+#[cfg(any(target_os = "android", test))]
+#[must_use]
+pub fn developer_mode() -> bool {
+   DEVELOPER_MODE.load(Ordering::Acquire)
+}
+
+#[cfg(any(target_os = "android", test))]
+pub fn set_developer_mode(enabled: bool) {
+   DEVELOPER_MODE.store(enabled, Ordering::Release);
+   save_choices();
 }
 
 /// Whether the localhost debug shell (`127.0.0.1:4242`) is enabled.
@@ -1243,8 +1265,11 @@ fn save_source_locked(
       return Err(error);
    }
    plugins_changed();
-   if let Some(host) = wasm_owner(name) {
-      host.unload(name);
+   let owned = wasm_owner(name).is_some();
+   if let Some(host) = wasm::host() {
+      host.replace(name);
+   }
+   if owned {
       let component = dir.join(format!("{name}.wasm"));
       match std::fs::remove_file(&component) {
          Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
@@ -1311,6 +1336,12 @@ fn remove_installed(name: &str) -> Result<Uninstalled, Error> {
       repos::record(name, None);
       let Some(prepared) = prepared else {
          host.unload(name);
+         // Or it would come back with its old switch and settings once
+         // installed anew.
+         if let Some(engine) = engine() {
+            engine.forget_settings(name);
+            engine.save_choices();
+         }
          return Ok(Uninstalled::Removed);
       };
       host.activate_bundled(name, prepared, state.storage_path(name));

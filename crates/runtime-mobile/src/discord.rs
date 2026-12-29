@@ -385,7 +385,7 @@ impl Held {
    /// on the guest's calls, which [`bridge::invoke`] does not run. Runs off
    /// the guest's thread.
    fn send(self, place: &Arc<Place>) {
-      let action = settled(&self.later, place);
+      let action = settled(self.later, place);
       place.leave();
       let sent = match acted(self.call, self.keys, self.asker, &self.url, action) {
          Action::Pass => bridge::invoke(&self.frame),
@@ -411,9 +411,9 @@ impl Wake for Unpark {
    }
 }
 
-/// The hooks' action on a held request once they settle, or as the client
-/// wrote it when they never do.
-fn settled(later: &Later, place: &Arc<Place>) -> RequestAction {
+/// The hooks' action on a held request once they settle, or what it goes out
+/// as at its deadline when they never do.
+fn settled(later: Later, place: &Arc<Place>) -> RequestAction {
    let waker = Waker::from(Arc::new(Unpark {
       thread: thread::current(),
       place:  Arc::clone(place),
@@ -424,7 +424,7 @@ fn settled(later: &Later, place: &Arc<Place>) -> RequestAction {
          return action;
       }
       if Instant::now() >= deadline {
-         return RequestAction::Pass;
+         return later.ended();
       }
       thread::park_timeout(Duration::from_secs(1));
    }

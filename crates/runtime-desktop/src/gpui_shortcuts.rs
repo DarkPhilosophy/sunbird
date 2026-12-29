@@ -1,5 +1,7 @@
 //! Intercepts GPUI's translated key-down events for plugin shortcuts.
 
+#[cfg(all(windows, x86_desktop))]
+use std::cell::Cell;
 use std::{
    ffi::c_void,
    mem,
@@ -66,6 +68,16 @@ pub fn original() -> Option<Dispatch> {
 /// `window` and `app` are the live `&mut Window` and `&mut App` of a GPUI
 /// listener running on the UI thread.
 pub unsafe fn press(window: *mut c_void, app: *mut c_void, key: &'static [u8; 1]) -> bool {
+   // SAFETY: the caller provides the dispatcher's live window and app.
+   unsafe { press_modified(window, app, key, false) }
+}
+
+unsafe fn press_modified(
+   window: *mut c_void,
+   app: *mut c_void,
+   key: &'static [u8; 1],
+   shift: bool,
+) -> bool {
    /// `Option<String>::None`: a capacity past `isize::MAX`.
    const NONE: usize = 1 << 63;
    let (Some(&original), Some(layout)) = (ORIGINAL.get(), KEY_DOWN.get()) else {
@@ -81,6 +93,7 @@ pub unsafe fn press(window: *mut c_void, app: *mut c_void, key: &'static [u8; 1]
    put(layout.key + 8, key.as_ptr().addr());
    put(layout.key + 16, 1);
    put(layout.key_char, NONE);
+   event[layout.shift] = u8::from(shift);
    event[if cfg!(target_os = "macos") {
       layout.platform
    } else {
@@ -107,6 +120,21 @@ fn alt_gr() -> bool {
 /// GPUI holds that frame's mouse listeners, and the redraw panics.
 pub fn press_after_input(keys: &'static [&'static [u8; 1]]) {
    *AFTER.lock().unwrap_or_else(PoisonError::into_inner) = keys;
+}
+
+#[cfg(all(windows, x86_desktop))]
+thread_local! {
+   static PICKER: Cell<Option<(&'static [u8; 1], bool)>> = const { Cell::new(None) };
+}
+
+/// Queues the picker on this UI thread, including Shift for upload.
+#[cfg(all(windows, x86_desktop))]
+#[expect(
+   clippy::trivially_copy_pass_by_ref,
+   reason = "GPUI stores the static pointer to the key byte"
+)]
+pub fn picker_after_input(key: &'static [u8; 1], shift: bool) {
+   PICKER.set(Some((key, shift)));
 }
 
 unsafe fn detour(window: *mut c_void, event: *mut u8, app: *mut c_void) -> (bool, bool) {
@@ -152,17 +180,19 @@ unsafe fn detour(window: *mut c_void, event: *mut u8, app: *mut c_void) -> (bool
          (control == 1, platform != 0)
       };
       let bare = !ctrl && alt == 0 && shift == 0 && !extra_modifier;
-      // SAFETY: the key string owns len live bytes until the event is dropped.
-      let enter =
-         len == 5 && !ptr.is_null() && unsafe { std::slice::from_raw_parts(ptr, len) } == b"enter";
-      // SAFETY: as above.
-      copy = ctrl
-         && alt == 0
-         && shift == 0
-         && !extra_modifier
-         && len == 1
-         && !ptr.is_null()
-         && unsafe { ptr.read() } == b'c';
+      let key = if !ptr.is_null() && (1..=32).contains(&len) {
+         // SAFETY: the key string owns len live bytes until the event is dropped.
+         unsafe { std::slice::from_raw_parts(ptr, len) }
+      } else {
+         &[]
+      };
+      #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+      if bare && key == b"escape" {
+         // Close the lens with the viewer, even while the mouse is down.
+         crate::elements::lens::let_go();
+      }
+      let enter = key == b"enter";
+      copy = ctrl && alt == 0 && shift == 0 && !extra_modifier && key == b"c";
       if bare && enter && crate::modal::submit_on_enter(app) {
          // SAFETY: this call takes ownership of the same input the original would drop.
          unsafe { (DROP_EVENT.wait())(event) };
@@ -183,22 +213,20 @@ unsafe fn detour(window: *mut c_void, event: *mut u8, app: *mut c_void) -> (bool
          // SAFETY: forwards the host's live window, owned event, and app.
          return unsafe { original(window, event, app) };
       }
-      if (ctrl || alt == 1) && !extra_modifier && !alt_gr()
-         && (1..=32).contains(&len) && !ptr.is_null()
+      if (ctrl || alt == 1)
+         && !extra_modifier
+         && !alt_gr()
+         && !key.is_empty()
+         && let Ok(key) = std::str::from_utf8(key)
+         && shortcuts::take(key, Modifiers {
+            ctrl,
+            shift: shift == 1,
+            alt: alt == 1,
+         }, held != 0)
       {
-         // SAFETY: the key string owns len live bytes until the event is dropped.
-         let key = unsafe { std::slice::from_raw_parts(ptr, len) };
-         if std::str::from_utf8(key).is_ok_and(|key| {
-            shortcuts::take(key, Modifiers {
-               ctrl,
-               shift: shift == 1,
-               alt: alt == 1,
-            }, held != 0)
-         }) {
-            // SAFETY: this call takes ownership of the same input the original would drop.
-            unsafe { (DROP_EVENT.wait())(event) };
-            return (false, true);
-         }
+         // SAFETY: this call takes ownership of the same input the original would drop.
+         unsafe { (DROP_EVENT.wait())(event) };
+         return (false, true);
       }
    }
    // SAFETY: forwards the host's live window, owned event, and app unchanged.
@@ -216,6 +244,11 @@ unsafe fn detour(window: *mut c_void, event: *mut u8, app: *mut c_void) -> (bool
    for key in after {
       // SAFETY: this dispatcher's window and app stay live until it returns.
       unsafe { press(window, app, key) };
+   }
+   #[cfg(all(windows, x86_desktop))]
+   if let Some((key, shift)) = PICKER.take() {
+      // SAFETY: the listener returned and both arguments are live.
+      unsafe { press_modified(window, app, key, shift) };
    }
    crate::double_click::pane::run_queued(window, app.cast());
    result

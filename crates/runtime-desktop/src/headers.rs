@@ -315,6 +315,12 @@ pub fn zoom_px(px: f32) -> f32 {
    )
 }
 
+/// `px` as is, on a build where Discord's zoom isn't located.
+#[cfg(not(x86_desktop))]
+pub const fn zoom_px(px: f32) -> f32 {
+   px
+}
+
 /// `Some(Hsla)` as the name producers take the name's color: a `u32` tag, then
 /// the color.
 #[repr(C)]
@@ -708,10 +714,19 @@ fn resolver() -> &'static mpsc::Sender<u64> {
    })
 }
 
-/// Messages whose header rendered while `message-header` decorators were on,
-/// so their decorations draw there and not under the content.
-static WITH_HEADER: LazyLock<RwLock<BoundedCache<()>>> =
-   LazyLock::new(|| RwLock::new(BoundedCache::new(MAX_AUTHORS)));
+std::thread_local! {
+   /// Whether the row this thread renders drew its header while
+   /// `message-header` decorators were on, so their decorations draw there and
+   /// not under the content. A message can lose its header later, when older
+   /// ones by its author load above it.
+   static WITH_HEADER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Sets whether the row this thread renders drew its header, for
+/// [`has_header`], and returns what it was, which the row around it needs back.
+pub fn set_header(drawn: bool) -> bool {
+   WITH_HEADER.replace(drawn)
+}
 
 /// Whether a wasm plugin draws on messages where their header takes it.
 fn wasm_in_headers() -> bool {
@@ -724,12 +739,10 @@ fn active() -> bool {
    HEADERS.active() || wasm_in_headers()
 }
 
-/// Whether `message_id`'s header rendered, which takes its `message-header`
-/// decorations.
-pub fn has_header(message_id: u64) -> bool {
-   WITH_HEADER
-      .read()
-      .is_ok_and(|seen| seen.contains_key(message_id))
+/// Whether the row this thread renders drew its header, which takes its
+/// `message-header` decorations.
+pub fn has_header() -> bool {
+   WITH_HEADER.get()
 }
 
 /// What the header decorations drew for `message_id`'s author, then what
@@ -747,10 +760,8 @@ fn drawn_for_message(message_id: u64) -> Vec<RenderedAccessory> {
       Vec::new()
    };
    if wasm_in_headers() {
-      if !has_header(message_id)
-         && let Ok(mut seen) = WITH_HEADER.write()
-      {
-         seen.insert(message_id, ());
+      if message_id == accessories::current_rendering_message_id() {
+         set_header(true);
       }
       drawn.extend(accessories::header_items(message_id));
    }

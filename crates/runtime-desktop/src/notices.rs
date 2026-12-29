@@ -129,6 +129,8 @@ struct Shown {
    /// Set when it first shows, so a banner waiting behind the shown ones keeps
    /// its whole duration.
    until:  Option<Instant>,
+   /// Offers an update. One such banner is kept.
+   update: bool,
 }
 
 static READY: AtomicBool = AtomicBool::new(false);
@@ -178,6 +180,15 @@ pub fn wait_ready(wait: Duration) {
 /// Shows `notice` and returns its ID, or `None` when banners cannot be drawn
 /// on this build.
 pub fn show(notice: Notice) -> Option<u64> {
+   add(notice, false)
+}
+
+/// [`show`] for a notice that offers an update, in place of the last one.
+pub fn show_update(notice: Notice) -> Option<u64> {
+   add(notice, true)
+}
+
+fn add(notice: Notice, update: bool) -> Option<u64> {
    static NEXT: AtomicU64 = AtomicU64::new(1);
 
    if !READY.load(Ordering::Acquire) {
@@ -186,10 +197,12 @@ pub fn show(notice: Notice) -> Option<u64> {
    let id = NEXT.fetch_add(1, Ordering::Relaxed);
    {
       let mut shown = shown();
+      shown.retain(|shown| !update || !shown.update);
       shown.push(Shown {
          id,
          notice: Arc::new(notice),
          until: None,
+         update,
       });
       let extra = shown.len().saturating_sub(MAX_KEPT);
       shown.drain(..extra);
@@ -243,6 +256,12 @@ fn expire(native_animation: bool) {
 
 pub fn dismiss(id: u64) {
    shown().retain(|shown| shown.id != id);
+   crate::modal::refresh_overlays();
+}
+
+/// Drops the banner that offers an update, once the update was taken elsewhere.
+pub fn dismiss_update() {
+   shown().retain(|shown| !shown.update);
    crate::modal::refresh_overlays();
 }
 
@@ -360,7 +379,7 @@ unsafe fn close_press(
 #[derive(Clone, Copy)]
 struct Swipe {
    id:     u64,
-   grab:   f32,
+   grab:   phoenix_ui_desktop::Pointer,
    offset: f32,
 }
 
@@ -407,7 +426,7 @@ unsafe fn swipe_press(
          let id = data as u64;
          *swipe() = Some(Swipe {
             id,
-            grab: at.x,
+            grab: at,
             offset: 0.0,
          });
          SWIPED_ID.store(id, Ordering::Release);
@@ -431,15 +450,15 @@ fn step_swipe() -> Option<Swipe> {
       clear_swipe(&mut swipe);
       return None;
    }
-   let pointer = phoenix_ui_desktop::pointer();
+   let pointer = live.grab.during_drag();
    if let Some(at) = pointer.filter(|at| at.primary_down) {
-      live.offset = (at.x - live.grab).max(0.0);
+      live.offset = (at.x - live.grab.x).max(0.0);
       return Some(*live);
    }
    // Use the release position when the OS still gives one (fast flicks between
    // frames), falling back to the last held frame when `None` (Wayland outside
    // the window).
-   let offset = pointer.map_or(live.offset, |at| (at.x - live.grab).max(0.0));
+   let offset = pointer.map_or(live.offset, |at| (at.x - live.grab.x).max(0.0));
    clear_swipe(&mut swipe);
    drop(swipe);
    if offset >= SWIPE_CLOSE {
@@ -714,4 +733,28 @@ pub unsafe fn build(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
       }
    }
    Some(stack)
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   #[test]
+   fn one_update_notice_shows_until_it_is_taken() {
+      READY.store(true, Ordering::Release);
+      let notice = || {
+         Notice {
+            duration: None,
+            ..Notice::plain("Sunbird", "Sunbird update available", None)
+         }
+      };
+      let other = show(notice()).unwrap();
+      let first = show_update(notice()).unwrap();
+      let second = show_update(notice()).unwrap();
+      assert!(!is_shown(first) && is_shown(second));
+      dismiss_update();
+      assert!(!is_shown(second) && is_shown(other));
+      READY.store(false, Ordering::Release);
+      dismiss(other);
+   }
 }

@@ -572,6 +572,8 @@ type ModalChildDivFn =
    unsafe extern "C" fn(*mut RawModal, *mut RawModal, *mut RawDiv) -> *mut RawModal;
 type ModalFooterBtnFn =
    unsafe extern "C" fn(*mut RawModal, *mut RawModal, *mut RawButton) -> *mut RawModal;
+type DeferredIntoAnyFn =
+   unsafe extern "C" fn(*mut RawAnyElement, *mut RawDeferred) -> *mut RawAnyElement;
 type DivIdFn = unsafe extern "C" fn(*mut RawDiv, *mut RawDiv, *const u8, usize) -> *mut RawDiv;
 
 type CxNewFieldFn =
@@ -646,6 +648,17 @@ type ScaleFadeIntoAnyFn = unsafe extern "C" fn(
    *const c_void,
 ) -> *mut RawAnyElement;
 
+/// GPUI's `Deferred`, drawn after everything that isn't, lowest priority first.
+#[repr(C)]
+struct RawDeferred {
+   child:    RawAnyElement,
+   priority: usize,
+}
+
+/// Over what Discord defers within a page, such as the unread messages bar at
+/// 2, and under its menus, tooltips and dialogs, which start at 0x400.
+const OVERLAY_PRIORITY: usize = 0x3FF;
+
 struct ScaleFadeSymbols {
    into_any:   ScaleFadeIntoAnyFn,
    caller_loc: *const c_void,
@@ -659,6 +672,7 @@ struct ModalSymbols {
    modal_child_div:     ModalChildDivFn,
    modal_footer_button: ModalFooterBtnFn,
    div_id:              DivIdFn,
+   deferred_into_any:   Option<DeferredIntoAnyFn>,
    layout:              ModalLayout,
 }
 
@@ -3297,6 +3311,7 @@ pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) {
       let modal_footer_button = sret_wrap(found.modal_footer_button)?;
       DIV_ID.store(found.div_id, Ordering::Release);
       let div_id = sret_wrap(found.div_id)?;
+      let deferred_into_any = found.deferred_into_any.map(sret_wrap).transpose()?;
       // SAFETY: resolved and layout-verified against Discord.
       Ok(unsafe {
          ModalSymbols {
@@ -3308,6 +3323,8 @@ pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) {
                modal_footer_button,
             ),
             div_id:              std::mem::transmute::<usize, DivIdFn>(div_id),
+            deferred_into_any:   deferred_into_any
+               .map(|func| std::mem::transmute::<usize, DeferredIntoAnyFn>(func)),
             layout:              found.layout,
          }
       })
@@ -3988,10 +4005,20 @@ fn push_overlay(sret: *mut RawVecAny, div: RawDiv) {
    };
    let mut any = MaybeUninit::<RawAnyElement>::uninit();
    gpui::write_any(div, any.as_mut_ptr());
-   // SAFETY: `any` was initialized by `div_into_any` and `vec_push_any`
-   // appends to Discord's `Vec<AnyElement>` the way its own builders do.
+   // SAFETY: `any` was initialized by `div_into_any`, `deferred_into_any` moves
+   // it into the element it initializes, and `vec_push_any` appends to
+   // Discord's `Vec<AnyElement>` the way its own builders do.
    unsafe {
       let mut any = any.assume_init();
+      if let Some(deferred_into_any) = msym.deferred_into_any {
+         let mut deferred = RawDeferred {
+            child:    any,
+            priority: OVERLAY_PRIORITY,
+         };
+         let mut out = MaybeUninit::<RawAnyElement>::uninit();
+         deferred_into_any(out.as_mut_ptr(), &raw mut deferred);
+         any = out.assume_init();
+      }
       msym
          .vec_push_any
          .push(sret.cast(), (&raw mut any).cast());
@@ -4157,8 +4184,8 @@ const CODE_PLACEHOLDER: &str = "// Plugin JavaScript source...";
 const SETTING_ROWS: u8 = 8;
 
 fn set_mono_font(s: &Style, font_px: f32, line_px: f32) {
-   s.length(s.at.font_size, gpui_px(font_px));
-   s.length(s.at.line_height, gpui_px(line_px));
+   s.length(s.at.font_size, gpui::at_zoom(font_px));
+   s.length(s.at.line_height, gpui::at_zoom(line_px));
    s.shared_string(s.at.font_family, SharedString::from_static(MONO_FONT));
    s.set(s.at.white_space, WHITE_SPACE_NOWRAP);
 }
@@ -4271,8 +4298,8 @@ fn plain_text_div(text: &str, argb: Option<u32>, font_px: f32) -> Option<RawDiv>
 fn plain_div(mut any: RawAnyElement, argb: Option<u32>, font_px: f32) -> Option<RawDiv> {
    let mut d = gpui::raw_div()?;
    gpui::style_div(&mut d, |s| {
-      s.length(s.at.font_size, gpui_px(font_px));
-      s.length(s.at.line_height, gpui_px(font_px + 5.0));
+      s.length(s.at.font_size, gpui::at_zoom(font_px));
+      s.length(s.at.line_height, gpui::at_zoom(font_px + 5.0));
       if let Some(argb) = argb {
          s.hsla(s.at.text_color, argb_to_hsla(argb));
       }
@@ -5270,6 +5297,12 @@ fn icon_button(
       (Some(BtnSize::Medium), false) => (16.0, 9.0, 18.0, 14.0),
       (Some(BtnSize::Medium), true) => (10.0, 9.0, 18.0, 14.0),
    };
+   // A panel's header keeps one size.
+   let zoom = if size.is_some() {
+      crate::headers::zoom_px(1.0)
+   } else {
+      1.0
+   };
    gpui::style_div(&mut row, |s| {
       if size.is_some() && style == ButtonStyle::Pill && path.is_none() {
          const JUSTIFY_CENTER: u8 = 4;
@@ -5306,7 +5339,7 @@ fn icon_button(
    });
    match path {
       Some(path) => {
-         let mut glyph = gpui::svg_any(path, gpui_px(glyph_px), text)?;
+         let mut glyph = gpui::svg_any(path, gpui_px(glyph_px * zoom), text)?;
          if !gpui::push_any(&mut row, &mut glyph) {
             return None;
          }
@@ -5314,7 +5347,7 @@ fn icon_button(
       None if size.is_some() && style != ButtonStyle::Pill => return None,
       None => {},
    }
-   if !icon_only && let Some(line) = gpui::text_line(label, text, label_px, Some(500.0)) {
+   if !icon_only && let Some(line) = gpui::text_line(label, text, label_px * zoom, Some(500.0)) {
       row = gpui::push_div(row, line);
    }
    // Its own press: a panel that drags anywhere would otherwise follow the
@@ -6014,7 +6047,7 @@ impl Tree<'_> {
          let mut line = gpui::text_line(
             &entry.label,
             if picked { brand } else { muted },
-            16.0,
+            crate::headers::zoom_px(16.0),
             Some(500.0),
          )?;
          #[cfg(not(x86_desktop))]
@@ -6129,7 +6162,9 @@ impl Tree<'_> {
       }
       if !node.children.is_empty() {
          row = self.children(row, node);
-      } else if let Some(line) = gpui::text_line(label, text, 14.0, Some(500.0)) {
+      } else if let Some(line) =
+         gpui::text_line(label, text, crate::headers::zoom_px(14.0), Some(500.0))
+      {
          row = gpui::push_div(row, line);
       }
       crate::floating_panels::leave_press_to_control(&mut row);

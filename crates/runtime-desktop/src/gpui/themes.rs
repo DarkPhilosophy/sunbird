@@ -1,4 +1,4 @@
-//! The Themes tab: the themes folder's files with a switch each, and the
+//! The Themes tab offers a custom color and installed themes, with
 //! buttons that import, edit, delete and reveal them. One theme shows at a time, as
 //! `themes.json` keeps one, so turning one on turns the others off. A theme
 //! with `@param` tags gets a gear, whose dialog saves what is picked in
@@ -32,16 +32,12 @@ use phoenix_runtime::{
    SelectEntry,
    Space,
    TextStyle,
-   fetch::{
-      self,
-      Request,
-   },
 };
 use phoenix_themes::{
    Param,
    ParamKind,
    Picked,
-   ThemeSpec,
+   archive,
    import::{
       self,
       MAX_THEME_BYTES,
@@ -50,7 +46,6 @@ use phoenix_themes::{
       parse_hex,
       to_hex,
    },
-   read_contained_theme,
 };
 use serde_json::Value;
 
@@ -77,7 +72,11 @@ use crate::{
       self,
       Owner,
    },
-   mana_theme,
+   mana_theme::{
+      self,
+      CUSTOM_COLOR,
+   },
+   theme_links,
 };
 
 /// What the last action did, shown above the themes until the next one.
@@ -162,7 +161,7 @@ fn delete(file: String) {
             })
          }
       };
-      let deleted = import::delete(&looks::themes_dir(), &file);
+      let deleted = theme_links::delete(&looks::themes_dir(), &file);
       drop(opening);
       if forgot.is_err() {
          save_soon();
@@ -179,10 +178,15 @@ fn delete(file: String) {
    });
 }
 
-/// Checks `bytes` imported as `name` and saves them into the themes folder.
-fn save(name: &str, bytes: &[u8]) -> Result<String, String> {
+/// Checks `bytes` imported as `name`, from `url` if they came from a link,
+/// and saves them into the themes folder.
+fn save(name: &str, bytes: &[u8], url: Option<&str>) -> Result<String, String> {
+   if archive::is_zip(name, bytes) {
+      return archive::install(&looks::themes_dir(), name, bytes);
+   }
    let theme = import::prepare(name, bytes).map_err(|err| format!("Not imported: {err}"))?;
-   let replaced = import::save(&looks::themes_dir(), &theme).map_err(|err| err.to_string())?;
+   let replaced =
+      theme_links::save(&looks::themes_dir(), &theme, url).map_err(|err| err.to_string())?;
    let verb = if replaced { "Updated" } else { "Imported" };
    Ok(format!("{verb} {}", theme.file))
 }
@@ -194,28 +198,33 @@ fn import_local(name: &str, bytes: &[u8], base_dir: Option<&std::path::Path>) ->
       let hint = name.trim_end_matches(".json");
       icon_packs::install_from_dir(hint, bytes, base_dir).map(|pack| format!("Imported {pack}"))
    } else {
-      save(name, bytes)
+      save(name, bytes, None)
    }
 }
 
 pub(super) fn import_file() {
    std::thread::spawn(|| {
-      let Some(path) = phoenix_ui_desktop::pick_path(&phoenix_ui_desktop::Pick::ANY) else {
+      let Some(path) = phoenix_ui_desktop::pick_path(&phoenix_ui_desktop::Pick::THEME) else {
          return;
       };
       let name = path
          .file_name()
          .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
       // One byte past the cap is enough to refuse it without reading it all.
+      let limit = if archive::is_zip(&name, &[]) {
+         archive::MAX_ZIP_BYTES
+      } else {
+         MAX_THEME_BYTES
+      };
       let mut bytes = Vec::new();
       let read = std::fs::File::open(&path).and_then(|file| {
          file
-            .take(MAX_THEME_BYTES as u64 + 1)
+            .take(limit as u64 + 1)
             .read_to_end(&mut bytes)
       });
       let result = match read {
-         Ok(_) if bytes.len() > MAX_THEME_BYTES => {
-            Err(format!("{name} is larger than {MAX_THEME_BYTES} bytes"))
+         Ok(_) if bytes.len() > limit => {
+            Err(format!("{name} is larger than {limit} bytes"))
          },
          Ok(_) => import_local(&name, &bytes, path.parent()),
          Err(err) => Err(format!("Reading {name}: {err}")),
@@ -234,27 +243,11 @@ pub(super) fn import_url() {
 }
 
 fn download(url: &str) -> Result<String, String> {
-   if !url.starts_with("https://") && !fetch::local_http(url) {
-      return Err("Links must use https, or http on the local network".to_owned());
-   }
-   let request = Request {
-      url:              url.to_owned(),
-      method:           "GET".to_owned(),
-      headers:          Vec::new(),
-      body:             None,
-      follow_redirects: false,
-   };
-   let response = fetch::send_within(request, |next| {
-      next.starts_with("https://") || fetch::local_http(next)
-   })
-   .map_err(|err| format!("Downloading: {err}"))?;
-   if !(200..300).contains(&response.status) {
-      return Err(format!("Downloading: HTTP {}", response.status));
-   }
-   if phoenix_themes::icon_packs::is_manifest(&response.body) {
-      icon_packs::install_from_url(url, &response.body).map(|pack| format!("Imported {pack}"))
+   let body = theme_links::download(url)?;
+   if phoenix_themes::icon_packs::is_manifest(&body) {
+      icon_packs::install_from_url(url, &body).map(|pack| format!("Imported {pack}"))
    } else {
-      save(url, &response.body)
+      save(url, &body, Some(url))
    }
 }
 
@@ -320,11 +313,10 @@ pub(super) fn confirm_delete(file: &str) {
 }
 
 /// The theme watcher applies what the editor saves to the theme in effect.
-pub(super) fn edit(file: String) {
-   if !phoenix_themes::valid_theme_file(&file) {
+pub(super) fn edit(file: &str) {
+   let Some(path) = phoenix_themes::theme_path(&looks::themes_dir(), file) else {
       return;
-   }
-   let path = looks::themes_dir().join(file);
+   };
    std::thread::spawn(move || gpui_theme::edit_file(&path));
 }
 
@@ -344,6 +336,8 @@ struct Settings {
    title:  String,
    params: Vec<Param>,
    picked: Picked,
+   /// Reset replaces the native picker's color and invalidates queued drags.
+   color_revision: u64,
 }
 
 static SETTINGS: Mutex<Option<Settings>> = Mutex::new(None);
@@ -382,9 +376,7 @@ pub(super) fn open_settings(file: String) {
             "Theme settings need Discord's dialogs, which this build doesn't have".to_owned(),
          ));
       }
-      let read = read_contained_theme(&looks::themes_dir(), &file)
-         .and_then(|raw| ThemeSpec::parse_file(&file, &raw));
-      let spec = match read {
+      let spec = match mana_theme::read_theme_file(&looks::themes_dir(), &file) {
          Ok(spec) if !spec.meta.params.is_empty() => spec,
          Ok(_) => return report(Err(format!("{file} has no settings"))),
          Err(err) => return report(Err(format!("Reading {file}: {err}"))),
@@ -393,7 +385,7 @@ pub(super) fn open_settings(file: String) {
       let opening = OPENING.lock().unwrap_or_else(PoisonError::into_inner);
       // Delete holds the lock until the file is gone: a file still here
       // means delete comes later and closes this dialog.
-      if !looks::themes_dir().join(&file).is_file() {
+      if file != CUSTOM_COLOR && !looks::themes_dir().join(&file).is_file() {
          return report(Err(format!("{file} was deleted")));
       }
       // A pick not saved yet, or being saved, is newer than `themes.json`.
@@ -406,6 +398,7 @@ pub(super) fn open_settings(file: String) {
          shown: 0,
          tree,
          picked: unsaved.unwrap_or_else(|| mana_theme::theme_settings(&file)),
+         color_revision: 0,
          title: if spec.meta.name.is_empty() {
             file.clone()
          } else {
@@ -471,9 +464,9 @@ fn change(tree: u64, event: Option<PageEvent>) {
    let changed = if let Some(event) = event {
       pick(settings, event)
    } else {
-      let had = !settings.picked.is_empty();
+      settings.color_revision += 1;
       settings.picked.clear();
-      had
+      true
    };
    if !changed {
       return;
@@ -496,13 +489,13 @@ fn change(tree: u64, event: Option<PageEvent>) {
 /// picks nothing new, as text that isn't a value yet.
 fn pick(settings: &mut Settings, event: PageEvent) -> bool {
    let (key, value) = match event {
-      PageEvent::Typed(key, text) => (key, Value::String(text)),
       PageEvent::Toggled(key, on) => (key, Value::Bool(on)),
-      // A theme's numbers are sliders, so no pair reports here.
-      PageEvent::Pressed(_)
-      | PageEvent::Picked { .. }
-      | PageEvent::Dragged { .. }
-      | PageEvent::Dismissed => return false,
+      other => {
+         let Some((key, text)) = input(other, settings.color_revision) else {
+            return false;
+         };
+         (key, Value::String(text))
+      },
    };
    let Some(param) = (key / KEYS)
       .checked_sub(1)
@@ -680,9 +673,12 @@ fn dialog(settings: &Settings) -> crate::modal::PageModalSpec {
       align: Align::Stretch,
    });
    for (index, param) in (1..).zip(&settings.params) {
-      root
-         .children
-         .push(setting(index * KEYS, param, &param.value(&settings.picked)));
+      root.children.push(setting(
+         index * KEYS,
+         param,
+         &param.value(&settings.picked),
+         settings.color_revision,
+      ));
    }
    let tree = settings.tree;
    let on_event: Arc<dyn Fn(PageEvent) + Send + Sync> =
@@ -723,7 +719,7 @@ fn dialog(settings: &Settings) -> crate::modal::PageModalSpec {
 }
 
 /// `param`'s label and control, its nodes keyed from `key`.
-fn setting(key: u32, param: &Param, value: &Value) -> PageNode {
+fn setting(key: u32, param: &Param, value: &Value, revision: u64) -> PageNode {
    let control = match &param.kind {
       ParamKind::Switch { .. } => {
          // A switch row carries its own label.
@@ -753,7 +749,7 @@ fn setting(key: u32, param: &Param, value: &Value) -> PageNode {
          )
       },
       ParamKind::Color { default } => {
-         color(key, value.as_str().unwrap_or_default().to_owned(), *default)
+         color(key, value.as_str().unwrap_or_default().to_owned(), *default, revision)
       },
       ParamKind::Select { options } => {
          let entries = options
@@ -789,8 +785,23 @@ pub(super) const fn slider(key: u32, value: f64, min: f64, max: f64, step: f64) 
    })
 }
 
-pub(super) fn color(key: u32, hex: String, default: [u8; 3]) -> PageNode {
+/// Both settings pages store a picker change just like a completed hex field.
+pub(super) fn input(event: PageEvent, current: u64) -> Option<(u32, String)> {
+   match event {
+      PageEvent::Typed(key, text) => Some((key, text)),
+      PageEvent::Picked { node, color, revision } if revision == current => {
+         Some((node, format!("#{color:06x}")))
+      },
+      _ => None,
+   }
+}
+
+pub(super) fn color(key: u32, hex: String, default: [u8; 3], revision: u64) -> PageNode {
    let [r, g, b] = parse_hex(&hex).unwrap_or(default);
+   let color = u32::from_be_bytes([0, r, g, b]);
+   if drawn(PageControl::ColorPicker) {
+      return node(key + 1, PageKind::ColorPicker { color, revision });
+   }
    let mut row = node(key + 2, PageKind::Row {
       gap:   Space::Sm,
       align: Align::Center,
@@ -800,7 +811,7 @@ pub(super) fn color(key: u32, hex: String, default: [u8; 3]) -> PageNode {
    if drawn(PageControl::Badge) {
       row.children.push(node(key + 3, PageKind::Badge {
          text:  hex.clone(),
-         color: Some(u32::from_be_bytes([0, r, g, b])),
+         color: Some(color),
       }));
    }
    row.children.push(field(key + 1, hex, to_hex(default)));
@@ -877,20 +888,18 @@ pub(super) fn render_tab(b: &Builder, root: RawDiv) -> RawDiv {
    let supported = mana_theme::is_supported();
    let root = b.push_div(root, toolbar(b, supported));
    let active = looks::active_file();
-   let cards = gpui_theme::list(&looks::themes_dir())
-      .into_iter()
+   let custom = ThemeFile {
+      file:        CUSTOM_COLOR.to_owned(),
+      name:        CUSTOM_COLOR.to_owned(),
+      description: Some("Use the gear to pick a color for light and dark mode.".to_owned()),
+      author:      None,
+      settings:    true,
+   };
+   let cards = std::iter::once(custom)
+      .chain(gpui_theme::list(&looks::themes_dir()))
       .map(|theme| card(b, theme, active.as_deref(), supported))
       .collect();
-   let root = b.push_div(
-      root,
-      grid(
-         b,
-         "Themes",
-         cards,
-         "Import a .theme.css file or link, or put one in the themes folder.",
-         None,
-      ),
-   );
+   let root = b.push_div(root, grid(b, "Themes", cards, "", None));
    let showing = icon_packs::showing();
    let packs = icon_packs::packs()
       .into_iter()
@@ -932,7 +941,7 @@ fn toolbar(b: &Builder, supported: bool) -> RawDiv {
       (
          "sunbird-theme-import-file",
          "FileUp",
-         "Install from File",
+         "Install from File or ZIP",
          Action::ImportThemeFile,
       ),
       (
@@ -948,6 +957,17 @@ fn toolbar(b: &Builder, supported: bool) -> RawDiv {
    }
    row = b.push_div(row, actions);
    bar = b.push_div(bar, row);
+   bar = b.push_div(bar, b.divider());
+   bar = b.push_div(
+      bar,
+      b.switch_row(
+         "sunbird-theme-updates",
+         "Auto-update themes",
+         Some("Check HTTPS links when Discord starts. Locally edited themes stay unchanged."),
+         crate::config::load().update_themes,
+         Action::SetThemeUpdates,
+      ),
+   );
 
    let notice = NOTICE
       .lock()
@@ -976,12 +996,13 @@ fn toolbar(b: &Builder, supported: bool) -> RawDiv {
 /// A theme's name, description, author and file, with its delete button and
 /// switch.
 fn card(b: &Builder, theme: ThemeFile, active: Option<&str>, supported: bool) -> RawDiv {
+   let builtin = theme.file == CUSTOM_COLOR;
    let mut desc = theme.description.unwrap_or_default();
    for part in theme
       .author
       .map(|author| format!("by {author}"))
       .into_iter()
-      .chain([theme.file.clone()])
+      .chain((!builtin).then(|| theme.file.clone()))
    {
       if !desc.is_empty() {
          desc.push_str(" · ");
@@ -1001,25 +1022,27 @@ fn card(b: &Builder, theme: ThemeFile, active: Option<&str>, supported: bool) ->
    {
       b.push_any(&mut controls, &mut gear);
    }
-   for (what, svg, label, color, action) in [
-      (
-         "edit",
-         PENCIL_SVG,
-         "Edit",
-         b.theme.muted,
-         Action::EditTheme(theme.file.clone()),
-      ),
-      (
-         "delete",
-         TRASH_SVG,
-         "Delete",
-         b.theme.danger,
-         Action::DeleteTheme(theme.file.clone()),
-      ),
-   ] {
-      let id = format!("sunbird-theme-{what}-{}", theme.file);
-      if let Some(mut icon) = b.tinted_icon_button(&id, svg, label, label, color, action) {
-         b.push_any(&mut controls, &mut icon);
+   if !builtin {
+      for (what, svg, label, color, action) in [
+         (
+            "edit",
+            PENCIL_SVG,
+            "Edit",
+            b.theme.muted,
+            Action::EditTheme(theme.file.clone()),
+         ),
+         (
+            "delete",
+            TRASH_SVG,
+            "Delete",
+            b.theme.danger,
+            Action::DeleteTheme(theme.file.clone()),
+         ),
+      ] {
+         let id = format!("sunbird-theme-{what}-{}", theme.file);
+         if let Some(mut icon) = b.tinted_icon_button(&id, svg, label, label, color, action) {
+            b.push_any(&mut controls, &mut icon);
+         }
       }
    }
    if supported {
@@ -1212,6 +1235,17 @@ mod tests {
       written,
       written_decimals,
    };
+
+   #[test]
+   fn a_reset_ignores_queued_colors_and_the_next_pick_keeps_leading_zeroes() {
+      let event = |revision| super::PageEvent::Picked {
+         node: 9,
+         color: 0x00_0A_BC,
+         revision,
+      };
+      assert_eq!(super::input(event(0), 1), None);
+      assert_eq!(super::input(event(1), 1), Some((9, "#000abc".to_owned())));
+   }
 
    #[test]
    fn fields_write_huge_and_tiny_numbers_short() {

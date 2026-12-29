@@ -295,6 +295,12 @@ impl Settings {
             ops
          },
          Job::Log => self.log_ops(),
+         #[cfg(target_os = "android")]
+         Job::Press(Press::ToggleDeveloperMode) => {
+            self.rerender_all(Some(Press::ToggleDeveloperMode))
+         },
+         #[cfg(target_os = "android")]
+         Job::Press(Press::InstallDiscord(_) | Press::Submit(Field::DiscordVersion)) => Vec::new(),
          Job::ThemeChanged => self.theme_changed(),
          Job::Press(Press::Submit(Field::Eval)) => {
             let mut ops = self.log_ops();
@@ -310,6 +316,8 @@ impl Settings {
             | Press::ImportList
             | Press::PickTheme
             | Press::PickIcon
+            | Press::PickAppIcon
+            | Press::RestoreAppIcon
             | Press::OpenSite
             | Press::Measure
             | Press::CheckUpdates
@@ -748,5 +756,42 @@ impl Settings {
       let mut ops = self.navigator_ops();
       ops.push(Op::Delete { ids: page.ids });
       ops
+   }
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+   use crate::settings::{
+      rows::switch_row,
+      settings,
+   };
+
+   #[test]
+   fn a_pressed_switch_shows_while_no_motion_is_known() {
+      let row = |on| switch_row(None, "Title", None, on, Press::OpenConsole, None);
+      for on in [true, false] {
+         let (old, mut new) = (row(!on), row(on));
+         assert!(same_shape(&old, &new));
+         let mut state = settings();
+         let mut ops = Vec::new();
+         state.patch(&old, &mut new, &mut ops);
+         assert!(state.motion.is_empty());
+         let changed = ops
+            .iter()
+            .map(|op| {
+               let Op::Update { props, .. } = op else {
+                  panic!("{op:?}");
+               };
+               props.iter().map(|&(key, _)| key).collect()
+            })
+            .collect::<Vec<Vec<Prop>>>();
+         // The row's state, the track's colors and the knob's place.
+         assert_eq!(changed, [
+            vec![Prop::ACCESSIBILITY_CHECKED],
+            vec![prop!("background"), prop!("borderColor")],
+            vec![prop!("translateX")],
+         ]);
+      }
    }
 }

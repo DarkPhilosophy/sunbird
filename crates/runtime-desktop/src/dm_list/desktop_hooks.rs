@@ -55,6 +55,7 @@ use crate::{
       RawAnyElement,
       RcFnVtbl,
    },
+   headers::zoom_px,
 };
 
 const ALIGN_CENTER: u8 = 4;
@@ -145,7 +146,7 @@ enum HoveredRow {
 struct DragState {
    owner:        u64,
    source:       DragSource,
-   grab_screen:  Option<(f32, f32)>,
+   grab_screen:  Option<phoenix_ui_desktop::Pointer>,
    grab_window:  Option<(f32, f32)>,
    active:       bool,
    target:       Option<DropTarget>,
@@ -437,7 +438,7 @@ unsafe extern "C" fn row_height_detour(
       && index + 1 < total_len
    {
       match row_at(index, top_count) {
-         Some(VirtualRow::Category { .. }) => return CATEGORY_HEADER_HEIGHT,
+         Some(VirtualRow::Category { .. }) => return zoom_px(CATEGORY_HEADER_HEIGHT),
          Some(VirtualRow::CollapsedEmpty) => return 0.0,
          // SAFETY: the native header's own height, at its own index.
          Some(VirtualRow::DmHeader { .. }) => {
@@ -527,13 +528,13 @@ pub fn step_drag() -> bool {
    if !DRAG_TRACKING.load(Ordering::Acquire) {
       return false;
    }
-   let pointer = phoenix_ui_desktop::pointer();
    let mut guard = drag_lock();
    let Some(state) = guard.as_mut() else {
       drop(guard);
       DRAG_TRACKING.store(false, Ordering::Release);
       return false;
    };
+   let pointer = state.grab_screen.and_then(phoenix_ui_desktop::Pointer::during_drag);
    if !pointer.is_some_and(|at| at.primary_down) {
       let finished = guard.take();
       drop(guard);
@@ -547,7 +548,7 @@ pub fn step_drag() -> bool {
       && state
          .grab_screen
          .zip(pointer)
-         .is_some_and(|((gx, gy), at)| (at.x - gx).hypot(at.y - gy) >= DRAG_THRESHOLD_PX);
+         .is_some_and(|(grab, at)| (at.x - grab.x).hypot(at.y - grab.y) >= DRAG_THRESHOLD_PX);
    if activated {
       state.active = true;
    }
@@ -858,9 +859,9 @@ fn write_category_header(
 
    gpui::style_div(&mut row, |s| {
       s.length(s.at.size[0], gpui::W_FULL);
-      s.length(s.at.size[1], gpui::gpui_px(CATEGORY_HEADER_HEIGHT));
+      s.length(s.at.size[1], gpui::at_zoom(CATEGORY_HEADER_HEIGHT));
       s.set(s.at.align_items, ALIGN_CENTER);
-      s.pad_xy(10.0, 2.0);
+      s.pad_xy(zoom_px(10.0), zoom_px(2.0));
       s.lengths(&s.at.corner_radii, gpui::gpui_px(4.0));
       if is_source {
          s.float(s.at.opacity, 0.45);
@@ -889,8 +890,8 @@ fn write_category_header(
       return false;
    };
    gpui::style_div(&mut label, |s| {
-      s.length(s.at.font_size, gpui::gpui_px(11.5));
-      s.length(s.at.line_height, gpui::gpui_px(16.0));
+      s.length(s.at.font_size, gpui::at_zoom(11.5));
+      s.length(s.at.line_height, gpui::at_zoom(16.0));
       s.hsla(s.at.text_color, text_hsla);
       s.float(s.at.flex_shrink, 1.0);
       s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
@@ -1063,7 +1064,7 @@ fn compute_drop_target(
 }
 
 fn begin_drag(owner: u64, source: DragSource) {
-   let grab_screen = phoenix_ui_desktop::pointer().map(|at| (at.x, at.y));
+   let grab_screen = phoenix_ui_desktop::pointer();
    *drag_lock() = Some(DragState {
       owner,
       source,
@@ -1208,6 +1209,15 @@ unsafe fn row_move(
          DRAG_TRACKING.store(false, Ordering::Release);
          return;
       };
+      // A later press may deliver a move before step_drag finishes this one.
+      #[cfg(target_os = "linux")]
+      if state
+         .grab_screen
+         .and_then(phoenix_ui_desktop::Pointer::during_drag)
+         .is_none()
+      {
+         return;
+      }
       let (gx, gy) = *state.grab_window.get_or_insert((x, y));
       let mut changed = if !state.active && (x - gx).hypot(y - gy) >= DRAG_THRESHOLD_PX {
          state.active = true;

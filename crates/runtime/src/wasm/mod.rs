@@ -28,6 +28,7 @@ pub mod json;
 pub mod pages;
 pub mod picks;
 pub mod regex;
+mod secrets;
 pub mod session;
 pub mod tabs;
 
@@ -166,12 +167,13 @@ impl Manifest {
 }
 
 /// One interface a plugin may import, and the grant that allows it.
-const GRANTED: [(&str, Option<Permission>); 27] = [
+const GRANTED: &[(&str, Option<Permission>)] = &[
    ("types", None),
    ("entities", None),
    ("host", None),
    ("log", None),
    ("storage", None),
+   ("secrets", None),
    ("settings", None),
    ("ui", None),
    ("tweaks", None),
@@ -188,6 +190,7 @@ const GRANTED: [(&str, Option<Permission>); 27] = [
    ("http", Some(Permission::Http)),
    ("database", Some(Permission::Database)),
    ("files", Some(Permission::Files)),
+   ("file-picker", Some(Permission::FilePicker)),
    ("messages", Some(Permission::Messages)),
    ("native", Some(Permission::Native)),
    ("gateway-send", Some(Permission::GatewaySend)),
@@ -201,7 +204,12 @@ pub struct Guest {
    plugin:   Arc<Shared>,
    /// The session that owns this store, which registrations hold.
    session:  Weak<Session>,
+   /// A fresh allocation per session. Taken before the stopping handler runs.
+   secret_owner: Option<Arc<str>>,
    table:    ResourceTable,
+   /// Gateway entries awaiting acknowledgement in this store only.
+   applying: Vec<u64>,
+   recording: Option<u64>,
    /// What each held switch holds, by setting key.
    holds:    BTreeMap<String, imports::Held>,
    /// The shortcuts the platform listens for, by setting key.
@@ -216,14 +224,16 @@ pub struct Guest {
    /// the call may use.
    cpu_at:   Duration,
    allowed:  Duration,
-   /// Why `init` refused, which the executor turns into the failed state.
-   refused:  Option<String>,
+   /// `None` until `init` returns. The executor turns a refusal into the failed state.
+   init:     Option<Result<(), String>>,
    /// While `on-request` runs on a request that can be held: the token the
    /// plugin asked to hold it under, if it did.
    hold:     imports::HoldAsk,
    /// While `message-clicked` runs: where the click landed.
    clicked:       bindings::sunbird::plugin::ui::ClickSpot,
    clicked_piece: Option<bindings::sunbird::plugin::ui::ClickedPiece>,
+   /// One entry per in-flight composer press. Async handlers can overlap.
+   composers:     Vec<crate::ComposerTarget>,
 }
 
 /// A plugin's state that outlives its store across restarts.
@@ -297,6 +307,7 @@ pub struct Exports {
    gif:           Option<handlers::gif_handler::Guest>,
    voice:         Option<handlers::voice_join_handler::Guest>,
    account:       Option<handlers::account_handler::Guest>,
+   stopping:      Option<handlers::stopping_handler::Guest>,
    gateway_send:  Option<handlers::gateway_send_handler::Guest>,
    dm_list:       Option<handlers::dm_list_handler::Guest>,
 }
@@ -338,6 +349,7 @@ impl Exports {
          gif:           optional!(gif_handler),
          voice:         optional!(voice_join_handler),
          account:       optional!(account_handler),
+         stopping:      optional!(stopping_handler),
          gateway_send:  optional!(gateway_send_handler),
          dm_list:       optional!(dm_list_handler),
       })
@@ -447,6 +459,9 @@ pub struct Host {
    plugins: Mutex<BTreeMap<String, Arc<Plugin>>>,
    /// The components the patcher bundled, which a Discord update carries over.
    bundled: Mutex<BTreeMap<String, Source>>,
+   /// The sessions of plugins turned off or removed whose last call still
+   /// runs, by plugin.
+   leaving: Mutex<BTreeMap<String, Arc<Session>>>,
    clock:   Clock,
    cache:   PathBuf,
 }
@@ -549,10 +564,15 @@ pub fn start(home: &Path) -> Result<&'static Host, WasmError> {
          linker,
          plugins: Mutex::new(BTreeMap::new()),
          bundled: Mutex::new(BTreeMap::new()),
+         leaving: Mutex::new(BTreeMap::new()),
          clock,
          cache,
       }
    }))
+}
+
+fn forget_secrets(name: &str) {
+   crate::console::redact(crate::console::Owner::Wasm(name.to_owned()), []);
 }
 
 fn hash(value: &impl std::hash::Hash) -> u64 {
@@ -886,6 +906,7 @@ impl Host {
          previous.stop(Lifecycle::Off);
          crate::native::cancel_questions(name);
       }
+      self.cut_short(name);
       let Some(pre) = pre else {
          return false;
       };
@@ -902,7 +923,10 @@ impl Host {
       let guest = Guest {
          plugin:   Arc::clone(&plugin.shared),
          session:  Arc::downgrade(&session),
+         secret_owner: Some(crate::secrets::owner(crate::update::Format::Wasm, &plugin.shared.name)),
          table:    ResourceTable::new(),
+         applying: Vec::new(),
+         recording: None,
          holds:    BTreeMap::new(),
          keys:     BTreeMap::new(),
          gif_handler:   false,
@@ -911,10 +935,11 @@ impl Host {
          burst:    Duration::ZERO,
          cpu_at:   Duration::ZERO,
          allowed:  Duration::ZERO,
-         refused:  None,
+         init:     None,
          hold:     imports::HoldAsk::Closed,
          clicked:       bindings::sunbird::plugin::ui::ClickSpot::Message,
          clicked_piece: None,
+         composers:     Vec::new(),
       };
       let mut store = session::store(&self.engine, guest);
       session::arm(&mut store, INSTANTIATE_BUDGET);
@@ -948,9 +973,7 @@ impl Host {
       session.run(Box::new(move |accessor, instance| {
          Box::pin(async move {
             let started = instance.lifecycle.call_init(accessor).await?;
-            if let Err(message) = started {
-               accessor.with(|mut access| access.get().refused = Some(message));
-            }
+            accessor.with(|mut access| access.get().init = Some(started));
             Ok(())
          })
       }));
@@ -1081,7 +1104,7 @@ impl Host {
          return Err(crate::ToggleError::Unsupported);
       }
       if !enabled {
-         plugin.stop(Lifecycle::Off);
+         self.leave(&plugin);
          return Ok(());
       }
       let token = token();
@@ -1092,6 +1115,7 @@ impl Host {
          }
          *state = Lifecycle::Starting { token, traps: 0 };
       }
+      self.cut_short(name);
       self.restart(&plugin, token);
       Ok(())
    }
@@ -1105,8 +1129,16 @@ impl Host {
       choices_path: &Path,
       bundled: BTreeMap<String, Vec<u8>>,
    ) -> Vec<String> {
+      // Client Theme moved to the desktop Themes tab. Old copies would
+      // clear the user's saved theme when they start.
+      let retired = |name: &str| {
+         name == "client-theme" || crate::js::RETIRED.iter().any(|(old, _)| *old == name)
+      };
       let mut found = BTreeMap::new();
       for (name, bytes) in bundled {
+         if retired(&name) {
+            continue;
+         }
          let source = self.store_bundled(&bytes);
          lock(&self.bundled).insert(name.clone(), source.clone());
          found.insert(name, Ok((source, bytes)));
@@ -1121,7 +1153,7 @@ impl Host {
             .file_stem()
             .and_then(|stem| stem.to_str())
             .filter(|_| path.extension().is_some_and(|ext| ext == "wasm"))
-            .filter(|name| !crate::js::RETIRED.iter().any(|(old, _)| old == name))
+            .filter(|name| !retired(name))
             .map(str::to_owned)
          else {
             continue;
@@ -1200,12 +1232,77 @@ impl Host {
       (enabled, disabled)
    }
 
+   /// Removes a plugin after its last call.
    pub fn unload(&self, name: &str) {
       let plugin = lock(&self.plugins).remove(name);
       if let Some(plugin) = plugin {
-         plugin.stop(Lifecycle::Off);
-         crate::console::redact(crate::console::Owner::Wasm(name.to_owned()), []);
+         self.leave(&plugin);
+         self.forget_if_gone(name);
       }
+   }
+
+   /// Removes a plugin at once, or ends the last call of a removed one, for
+   /// the JS plugin that took its place.
+   pub fn replace(&self, name: &str) {
+      let plugin = lock(&self.plugins).remove(name);
+      if let Some(plugin) = plugin {
+         plugin.stop(Lifecycle::Off);
+      }
+      self.cut_short(name);
+      self.forget_if_gone(name);
+   }
+
+   /// Turns `plugin` off as the user asked, after its last call.
+   fn leave(&self, plugin: &Plugin) {
+      let session = {
+         let mut state = lock(&plugin.state);
+         match std::mem::replace(&mut *state, Lifecycle::Off) {
+            Lifecycle::Running { session, .. } => {
+               lock(&self.leaving).insert(plugin.shared.name.clone(), Arc::clone(&session));
+               Some(session)
+            },
+            _ => None,
+         }
+      };
+      if let Some(session) = session {
+         session.finish();
+      }
+      crate::native::unload(&plugin.shared.name);
+   }
+
+   /// Ends the last call of the plugin `name` if it still runs.
+   fn cut_short(&self, name: &str) {
+      let leaving = lock(&self.leaving).remove(name);
+      if let Some(leaving) = leaving {
+         leaving.close();
+      }
+   }
+
+   /// Closes `session` after its last call. A removed plugin's secrets are
+   /// scrubbed from its log lines until then.
+   fn left(&self, session: &Arc<Session>) {
+      let name = &session.shared.name;
+      {
+         let mut leaving = lock(&self.leaving);
+         if !leaving
+            .get(name)
+            .is_some_and(|now| Arc::ptr_eq(now, session))
+         {
+            return;
+         }
+         leaving.remove(name);
+      }
+      session.close();
+      self.forget_if_gone(name);
+   }
+
+   fn forget_if_gone(&self, name: &str) {
+      // A replacement must not register its secrets between the check and the clear.
+      let plugins = lock(&self.plugins);
+      if !plugins.contains_key(name) && !lock(&self.leaving).contains_key(name) {
+         forget_secrets(name);
+      }
+      drop(plugins);
    }
 
    pub fn set_setting(&self, name: &str, key: &str, value: Chosen) {
@@ -1438,8 +1535,16 @@ impl Plugin {
 #[derive(Default)]
 pub struct Choices {
    /// `None` when the user never toggled it, so its default applies.
-   pub(super) enabled: Option<bool>,
+   pub enabled: Option<bool>,
    chosen:             BTreeMap<String, Chosen>,
+}
+
+impl Choices {
+   /// A saved setting, before the plugin applies its defaults.
+   #[must_use]
+   pub fn setting(&self, key: &str) -> Option<&Chosen> {
+      self.chosen.get(key)
+   }
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -1634,6 +1739,20 @@ mod platform_tests {
       bytes.push(u8::try_from(section.len()).unwrap());
       bytes.extend(section);
       bytes
+   }
+
+   #[test]
+   fn old_client_theme_is_skipped_on_disk_and_in_bundles() {
+      let dir = std::env::temp_dir().join(format!("sunbird-retired-{}", std::process::id()));
+      std::fs::create_dir_all(&dir).unwrap();
+      let host = start(&dir).unwrap();
+      let bytes = foreign_component("retired");
+      std::fs::write(dir.join("client-theme.wasm"), &bytes).unwrap();
+      let bundled = BTreeMap::from([("client-theme".to_owned(), bytes)]);
+      host.load_installed(&dir, &dir.join("plugins.json"), bundled);
+      assert!(host.plugin("client-theme").is_none());
+      assert!(host.bundled("client-theme").is_none());
+      let _ = std::fs::remove_dir_all(dir);
    }
 
    #[test]
