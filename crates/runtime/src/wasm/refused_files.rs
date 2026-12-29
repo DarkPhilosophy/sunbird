@@ -1,5 +1,5 @@
-//! `file-picker.on-refused-files`: files the user adds to a message that Discord
-//! refuses, offered to wasm plugins.
+//! `file-picker.on-refused-files`: files the user adds to a message that
+//! Discord refuses, offered to wasm plugins.
 
 use std::sync::{
    Arc,

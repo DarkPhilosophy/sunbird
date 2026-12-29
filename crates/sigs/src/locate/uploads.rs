@@ -1,4 +1,4 @@
-//! Where Discord takes files into a message, for `commands.on-refused-files`.
+//! Where Discord takes files into a message, for `file-picker.on-refused-files`.
 //!
 //! A drop, a paste and the file dialog all hand their files to one function,
 //! which stages them or returns the error its callers show. It reports a

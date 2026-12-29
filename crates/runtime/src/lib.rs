@@ -793,8 +793,9 @@ pub fn wasm_voice_join(channel: u64) -> bool {
 
 pub use wasm::refused_files::TakenFiles;
 
-/// Asks the wasm plugins hooked with `file-picker.on-refused-files` whether they
-/// take files of `sizes` that Discord refuses for being over `limit` bytes.
+/// Asks the wasm plugins hooked with `file-picker.on-refused-files` whether
+/// they take files of `sizes` that Discord refuses for being over `limit`
+/// bytes.
 ///
 /// Blocks on each plugin in turn, and opens what `files` gives once one takes
 /// them. `None` leaves them to Discord, also when one can't be opened.
