@@ -123,14 +123,14 @@ pub fn table() -> Option<&'static Table> {
    TABLE.get()
 }
 
-/// Tells [`wait`] that [`load`] ended.
+/// Tells [`wait_loaded`] that [`load`] ended.
 pub fn settled() {
    *SETTLED.0.lock().unwrap_or_else(PoisonError::into_inner) = true;
    SETTLED.1.notify_all();
 }
 
 /// Waits up to `timeout` for [`load`] to end. Whether the numbers are read.
-pub fn wait(timeout: Duration) -> bool {
+pub fn wait_loaded(timeout: Duration) -> bool {
    drop(
       SETTLED
          .1
