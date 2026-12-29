@@ -121,6 +121,7 @@ pub enum Field {
    Handle,
    Handles,
    Name,
+   Size,
    Denied,
    Delay,
    Dark,
@@ -142,7 +143,7 @@ pub enum Field {
 }
 
 impl Field {
-   pub const ALL: [Self; 33] = [
+   pub const ALL: [Self; 34] = [
       Self::Id,
       Self::Error,
       Self::Method,
@@ -158,6 +159,7 @@ impl Field {
       Self::Handle,
       Self::Handles,
       Self::Name,
+      Self::Size,
       Self::Denied,
       Self::Delay,
       Self::Dark,
@@ -196,6 +198,7 @@ impl Field {
          Self::Handle => "handle",
          Self::Handles => "handles",
          Self::Name => "name",
+         Self::Size => "size",
          Self::Denied => "denied",
          Self::Delay => "delay",
          Self::Dark => "dark",
@@ -222,15 +225,17 @@ impl Field {
 #[derive(Clone, Copy)]
 pub enum Module {
    Haptics,
+   MediaPicker,
 }
 
 impl Module {
-   pub const ALL: [Self; 1] = [Self::Haptics];
+   pub const ALL: [Self; 2] = [Self::Haptics, Self::MediaPicker];
 
    #[must_use]
    pub const fn name(self) -> &'static str {
       match self {
          Self::Haptics => "Haptics",
+         Self::MediaPicker => "MediaPicker",
       }
    }
 }

@@ -2879,7 +2879,7 @@ impl Guest {
       match hold {
          settings::Hold::Tweak(name) => {
             let tweak = name.parse::<Tweak>().map_err(|()| ui::UiError::NotFoundInThisBuild)?;
-            if tweak == Tweak::NoDeleteConfirm
+            if matches!(tweak, Tweak::NoDeleteConfirm | Tweak::RepliesWithoutPing)
                && !self.plugin.permissions.allows(Permission::DiscordWrite)
             {
                return Err(ui::UiError::Refused);

@@ -162,6 +162,10 @@ names! {
       /// Discord's own Delete on a message deletes it without asking, as it does on Desktop
       /// with Shift held. Requires the `discord_write` grant.
       NoDeleteConfirm = "no-delete-confirm",
+      /// A new reply starts with its ping off, and the switch over the message box turns it on
+      /// for that reply. On Desktop, Shift on Discord's own Reply starts it with the ping on.
+      /// Requires the `discord_write` grant.
+      RepliesWithoutPing = "replies-without-ping",
       /// Stops F1 from opening Discord's help page.
       NoF1 = "no-f1",
       /// A clicked mention of someone Discord has not loaded fetches their
