@@ -319,8 +319,8 @@ impl Player {
       self.rows.values_mut().flat_map(Row::give_back).collect()
    }
 
-   /// Hears what became of the last `batch`. Returns whether the thread is done:
-   /// nothing plays and all bars have their own look, or nothing arrives.
+   /// Hears what became of the last `batch`. Returns whether the thread is
+   /// done: nothing plays and all bars have their own look, or nothing arrives.
    fn settle(&mut self, batch: Batch) -> bool {
       match batch {
          Batch::Arrived => self.missed = 0,
