@@ -95,11 +95,12 @@ fn pack_path(plugin: &str) -> Result<(&'static Installed, PathBuf), String> {
 
 pub fn import(plugin: &str, active: &dyn Fn() -> bool) -> Result<Option<u32>, String> {
    let (installed, path) = pack_path(plugin)?;
-   let Some(source) = phoenix_ui_desktop::pick_path(&Pick {
+   let picked = phoenix_ui_desktop::try_pick_path(&Pick {
       title:      "Choose emoji artwork (.zip)",
       label:      "Emoji ZIP",
       extensions: &["zip"],
-   }) else {
+   });
+   let Some(source) = picked.map_err(|_| "Could not open a file dialog")? else {
       return Ok(None);
    };
    let file = File::open(source).map_err(|_| "Could not open the chosen ZIP")?;
