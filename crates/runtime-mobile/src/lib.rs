@@ -340,6 +340,10 @@ impl Platform for Mobile {
       patches::commands::composer_visible(target)
    }
 
+   fn deliver(&self, event: &str, data: &str, expires: std::time::Instant) {
+      socket::deliver(event, data, expires);
+   }
+
    fn command_added(
       &self,
       command: &phoenix_runtime::WasmCommand,
