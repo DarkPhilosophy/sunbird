@@ -725,6 +725,23 @@ pub fn flush(mode: ThemeMode) -> bool {
    FLUSHED.try_with(|flushed| flushed.borrow_mut().flush(mode)).unwrap_or(false)
 }
 
+/// What is painted differently without a theme, and draws Discord again when it
+/// changes.
+#[derive(Clone, Copy, Default, PartialEq)]
+#[expect(clippy::struct_excessive_bools, reason = "each is a switch of its own")]
+struct Extra {
+   gray:      bool,
+   lens:      bool,
+   gradients: bool,
+   icons:     bool,
+   /// The message box is measured.
+   box_width: bool,
+   /// Its row is laid out here.
+   box_row:   bool,
+   box_place: u8,
+   voice:     bool,
+}
+
 /// What the flush keeps from one to the next.
 #[derive(Default)]
 struct Flushed {
@@ -736,7 +753,7 @@ struct Flushed {
    /// Whether the hooks went in for the debug shell.
    recording:  bool,
    /// Extra paints needed outside a theme.
-   paints:     (bool, bool, bool, bool, bool, bool, u8, bool),
+   paints:     Extra,
    /// Whether they went in for the body's padding.
    padding:    bool,
 }
@@ -791,16 +808,16 @@ impl Flushed {
          _ => false,
       };
       let recording = inspecting() || crate::edits::clicking();
-      let paints = (
-         graying(),
-         lensing(),
-         gradient::wanted(),
-         measure_icons(),
-         measure_composer(),
-         composing(),
-         crate::composer::place::current(),
-         voicing(),
-      );
+      let paints = Extra {
+         gray:      graying(),
+         lens:      lensing(),
+         gradients: gradient::wanted(),
+         icons:     measure_icons(),
+         box_width: measure_composer(),
+         box_row:   composing(),
+         box_place: crate::composer::place::current(),
+         voice:     voicing(),
+      };
       let paints_changed = std::mem::replace(&mut self.paints, paints) != paints;
       let padding = padding();
       let padded = std::mem::replace(&mut self.padding, padding) != padding;
