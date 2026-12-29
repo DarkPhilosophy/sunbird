@@ -211,6 +211,23 @@ pub struct Pointer {
    pub x:            f32,
    pub y:            f32,
    pub primary_down: bool,
+   /// X11 starts a new sequence on a new press or a missed release.
+   #[cfg(target_os = "linux")]
+   pub press: u64,
+}
+
+impl Pointer {
+   /// The pointer while dragging from this press, including its release.
+   /// A later press or a missed release ends the drag at its last held position.
+   #[must_use]
+   pub fn during_drag(self) -> Option<Self> {
+      #[cfg(target_os = "linux")]
+      {
+         SOURCE.get()?(Some(self.press))
+      }
+      #[cfg(not(target_os = "linux"))]
+      pointer()
+   }
 }
 
 /// The OS primitives a desktop backend provides. The defaults are what a
@@ -549,17 +566,19 @@ pub fn has_pointer() -> bool {
 /// reader of its own. The runtime hooks libwayland-client and libxcb for its
 /// shortcuts and keeps the pointer from the same events, so it hands that
 /// reader in rather than this crate linking a display library.
-static SOURCE: OnceLock<fn() -> Option<Pointer>> = OnceLock::new();
+/// A press asks for its drag endpoint, while None asks for the live pointer.
+type PointerSource = fn(Option<u64>) -> Option<Pointer>;
+static SOURCE: OnceLock<PointerSource> = OnceLock::new();
 
 /// Sets what [`pointer`] answers on Linux. Only the first source counts, and
 /// every other OS asks its own API and ignores it.
-pub fn set_pointer_source(source: fn() -> Option<Pointer>) {
+pub fn set_pointer_source(source: PointerSource) {
    let _ = SOURCE.set(source);
 }
 
 #[cfg(target_os = "linux")]
 pub(crate) fn pointer_source() -> Option<Pointer> {
-   SOURCE.get().and_then(|source| source())
+   SOURCE.get()?(None)
 }
 
 /// Discord's own window in points, or `None` where this OS has no reader yet.
