@@ -107,6 +107,15 @@ pub struct Player {
    away:    bool,
 }
 
+/// What became of the drawing sent last.
+#[derive(Clone, Copy)]
+enum Batch {
+   /// There was nothing to send.
+   Empty,
+   Arrived,
+   Lost,
+}
+
 struct Row {
    bars:     Vec<Bar>,
    /// Whether the button beside the bars pauses.
@@ -310,21 +319,20 @@ impl Player {
       self.rows.values_mut().flat_map(Row::give_back).collect()
    }
 
-   /// Hears whether the last batch `arrived`, if one was sent. Returns whether
-   /// the thread is done: nothing plays and all bars have their own look, or
-   /// nothing arrives.
-   fn settle(&mut self, arrived: Option<bool>) -> bool {
-      match arrived {
-         Some(true) => self.missed = 0,
+   /// Hears what became of the last `batch`. Returns whether the thread is done:
+   /// nothing plays and all bars have their own look, or nothing arrives.
+   fn settle(&mut self, batch: Batch) -> bool {
+      match batch {
+         Batch::Arrived => self.missed = 0,
          // Some of it may have, so the next one says everything again.
-         Some(false) => {
+         Batch::Lost => {
             self.missed += 1;
             for row in self.rows.values_mut() {
                row.ours = true;
                row.laid_out = false;
             }
          },
-         None => {},
+         Batch::Empty => {},
       }
       let lost = self.missed >= TRIES;
       if lost {
@@ -566,13 +574,18 @@ fn play() {
             failed = true;
          }
       }
-      let mut sent = false;
+      let mut batch = Batch::Empty;
       let arrived = bridge::apply_ops_with(|| {
          let ops = patches().player.answer(turn, row, start, &drawn, failed);
-         sent = !ops.is_empty();
+         if !ops.is_empty() {
+            batch = Batch::Arrived;
+         }
          ops
       });
-      if patches().player.settle(sent.then_some(arrived)) {
+      if !arrived {
+         batch = Batch::Lost;
+      }
+      if patches().player.settle(batch) {
          break;
       }
       thread::sleep(FRAME.saturating_sub(start.elapsed()));
@@ -1072,26 +1085,26 @@ mod tests {
       patches.rewrite(message(10, true), false);
       let player = &mut patches.player;
       let first = player.draw(&looks);
-      assert!(!player.settle(Some(false)));
-      assert!(!player.settle(None), "nothing was sent");
+      assert!(!player.settle(Batch::Lost));
+      assert!(!player.settle(Batch::Empty), "nothing was sent");
       assert_eq!(player.draw(&looks), first);
       assert_ne!(player.draw(&looks), first, "laid out once");
 
       let back = player.stop();
-      assert!(!player.settle(Some(false)));
+      assert!(!player.settle(Batch::Lost));
       assert_eq!(player.stop(), back);
-      assert!(player.settle(Some(true)));
+      assert!(player.settle(Batch::Arrived));
 
       let second = Duration::from_secs(1);
       player.report("a", second, Duration::ZERO, Instant::now());
-      for arrived in [false, true].repeat(TRIES as usize) {
-         assert!(!player.settle(Some(arrived)), "only some are lost");
+      for batch in [Batch::Lost, Batch::Arrived].repeat(TRIES as usize) {
+         assert!(!player.settle(batch), "only some are lost");
       }
       for _ in 1..TRIES {
-         assert!(!player.settle(Some(false)));
-         assert!(!player.settle(None), "overtaken by a newer report");
+         assert!(!player.settle(Batch::Lost));
+         assert!(!player.settle(Batch::Empty), "overtaken by a newer report");
       }
-      assert!(player.settle(Some(false)), "nothing arrives");
+      assert!(player.settle(Batch::Lost), "nothing arrives");
       assert!(player.refused);
 
       let sent = patches.rewrite(vec![press(10, true)], false).unwrap();
