@@ -59,7 +59,6 @@ pub fn arrange_composer() {
 }
 
 use std::{
-   cell::Cell,
    collections::{
       HashMap,
       HashSet,
@@ -533,8 +532,10 @@ struct Patches {
    font_scale:     Option<f32>,
    /// The message box while its buttons have a line of their own.
    composer:       Option<composer::Apart>,
-   /// Discord wrote over the place it was given.
+   /// Discord wrote over the place it was given, or an update was lost.
    composer_stale: bool,
+   /// What it no longer has, until the update that takes it back is sent.
+   composer_left:  Vec<(i32, composer::Style)>,
    /// How the draft fits, where the box's own field measures it.
    composer_fit:   Option<Fit>,
    /// Node ids on which `phoenix.ui.hide` currently holds `hidden: true`
@@ -626,22 +627,19 @@ pub fn start() {
                let measured = crate::message_field::start();
                patches().composer_fit = measured.then_some(Fit::Line);
             }
-            let placed = Cell::new(patches().composer);
-            let undo = || patches().composer_unsent(placed.get());
+            let undo = || patches().composer_unsent();
             let anew = matches!(job, Job::ArrangeComposer);
             let applied = if anew || matches!(job, Job::ComposerFitted(..)) {
                // Worked out with the UI held still: Discord could replace the
                // draft in between, and the old one's place would go on top.
-               let build = || {
-                  placed.set(patches().composer);
-                  run(job)
-               };
-               bridge::apply_ops_or(build, undo)
+               bridge::apply_ops_or(|| run(job), undo)
             } else {
                let ops = run(job);
                ops.is_empty() || bridge::apply_ops_or(|| ops, undo)
             };
-            if !applied {
+            if applied {
+               patches().composer_sent();
+            } else {
                log::warn!("patches: the UI update did not apply");
             }
             if anew {

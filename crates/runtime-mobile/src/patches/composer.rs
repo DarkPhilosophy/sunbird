@@ -99,7 +99,7 @@ pub struct Apart {
 
 /// One thing [`Apart`] sets on a view.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Style {
+pub enum Style {
    /// The row's views are aligned at its top.
    Top,
    Margin([f32; 4]),
@@ -457,11 +457,18 @@ impl Patches {
       });
    }
 
-   /// Goes back to what was `placed` before an update the bridge did not take,
-   /// so the next arrangement sends all of it again.
-   pub const fn composer_unsent(&mut self, placed: Option<Apart>) {
-      self.composer = placed;
+   /// Notes that the bridge did not take an update, so the next arrangement
+   /// sends all of it again.
+   pub const fn composer_unsent(&mut self) {
       self.composer_stale = true;
+   }
+
+   /// Notes that the bridge took an update, and with it what the arrangement
+   /// in it took back.
+   pub fn composer_sent(&mut self) {
+      if !self.composer_stale {
+         self.composer_left.clear();
+      }
    }
 
    /// Redraws `target`, whose buttons leave the message box more room or less.
@@ -494,14 +501,21 @@ impl Patches {
       }
       let before = self.composer.map_or_else(Vec::new, Apart::styles);
       let after = next.map_or_else(Vec::new, Apart::styles);
+      let left = std::mem::take(&mut self.composer_left);
       let same = |(id, style): &(i32, Style), (other, with): &(i32, Style)| {
          id == other && std::mem::discriminant(style) == std::mem::discriminant(with)
       };
       let mut out = Vec::new();
-      for styled in &before {
-         if !after.iter().any(|other| same(styled, other)) && self.mirror.exists(styled.0) {
-            out.push(self.discords(*styled));
+      let gone = before.iter().map(|styled| (*styled, true));
+      for (styled, send) in gone.chain(left.into_iter().map(|styled| (styled, stale))) {
+         let among = |others: &[(i32, Style)]| others.iter().any(|other| same(&styled, other));
+         if among(&after) || among(&self.composer_left) || !self.mirror.exists(styled.0) {
+            continue;
          }
+         if send {
+            out.push(self.discords(styled));
+         }
+         self.composer_left.push(styled);
       }
       for styled in after {
          if stale || !before.contains(&styled) {
@@ -773,15 +787,19 @@ mod tests {
       let mut patches = typed_with_send("");
       let under = (ComposerButtons::Under, true);
       let first = patches.arrange_composer_for(under);
-      patches.composer_unsent(None);
+      patches.composer_unsent();
       assert_eq!(patches.arrange_composer_for(under), first);
 
-      let placed = patches.composer;
+      patches.composer_sent();
       let beside = (ComposerButtons::Beside, true);
       let back = patches.arrange_composer_for(beside);
       assert_eq!(back.len(), 3);
-      patches.composer_unsent(placed);
+      patches.composer_unsent();
+      // Another job's update says nothing about this one.
+      patches.composer_sent();
       assert_eq!(patches.arrange_composer_for(beside), back);
+      patches.composer_sent();
+      assert!(patches.composer_left.is_empty());
    }
 
    #[test]
