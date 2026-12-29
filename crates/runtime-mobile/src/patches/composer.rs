@@ -104,6 +104,8 @@ pub enum Style {
    /// The row's views are aligned at its top.
    Top,
    Margin([f32; 4]),
+   /// The margin of what holds the box, which has one of Discord's.
+   Box([f32; 4]),
 }
 
 impl Apart {
@@ -115,7 +117,7 @@ impl Apart {
       let Some(margin) = self.margin else {
          return styles;
       };
-      styles.push((self.holder, Style::Margin(margin)));
+      styles.push((self.holder, Style::Box(margin)));
       if let Some(send) = self.send {
          styles.push((self.row, Style::Margin([0.0, 0.0, -SEND, 0.0])));
          if !self.above {
@@ -456,7 +458,7 @@ impl Patches {
                styles.iter().any(|(styled, style)| {
                   let prop = match style {
                      Style::Top => prop!("align"),
-                     Style::Margin(_) => Prop::MARGIN,
+                     Style::Margin(_) | Style::Box(_) => Prop::MARGIN,
                   };
                   styled == id && get_prop(props, prop).is_some()
                })
@@ -530,7 +532,7 @@ impl Patches {
          if stale || !before.contains(&styled) {
             out.push(match styled {
                (id, Style::Top) => align_op(id, "start"),
-               (id, Style::Margin(margin)) => margin_op(id, margin),
+               (id, Style::Margin(margin) | Style::Box(margin)) => margin_op(id, margin),
             });
          }
       }
@@ -549,10 +551,10 @@ impl Patches {
                .unwrap_or(DISCORDS_ALIGN);
             align_op(id, align)
          },
-         Style::Margin(_) => {
+         Style::Margin(_) | Style::Box(_) => {
             let margin = match props.and_then(|props| get_prop(props, Prop::MARGIN)) {
                Some(Value::Rect(margin)) => *margin,
-               _ if self.composer.is_some_and(|apart| apart.holder == id) => DISCORDS,
+               _ if matches!(style, Style::Box(_)) => DISCORDS,
                _ => [0.0; 4],
             };
             margin_op(id, margin)
@@ -809,6 +811,19 @@ mod tests {
       assert_eq!(patches.arrange_composer_for(beside), back);
       patches.composer_sent();
       assert!(patches.composer_left.is_empty());
+   }
+
+   #[test]
+   fn the_box_gets_discords_margin_back_on_a_second_try_too() {
+      // Without the debug shell the mirror keeps no props to read it from.
+      let mut patches = typed_on(380.0, false, vec![100], "");
+      patches.arrange_composer_for((ComposerButtons::Under, true));
+      patches.composer_sent();
+      let beside = (ComposerButtons::Beside, true);
+      let back = patches.arrange_composer_for(beside);
+      assert_eq!(margin(&back), Some(DISCORDS));
+      patches.composer_unsent();
+      assert_eq!(patches.arrange_composer_for(beside), back);
    }
 
    #[test]
