@@ -237,7 +237,7 @@ impl Patches {
    }
 
    /// With the draft gone, the next one starts on one line.
-   fn forget_fit(&mut self) {
+   pub(super) fn forget_fit(&mut self) {
       let empty = |(_, text): (i32, &str)| text.is_empty();
       if self.composer_fit.is_some() && self.mirror.composer().is_none_or(empty) {
          self.composer_fit = Some(Fit::Line);

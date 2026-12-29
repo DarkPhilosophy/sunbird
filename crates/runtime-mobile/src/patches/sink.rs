@@ -263,7 +263,10 @@ impl Patches {
       self.resent.clear();
       self.late.clear();
       self.composer_width = None;
-      self.raised = None;
+      self.composer = None;
+      self.composer_stale = false;
+      self.composer_left.clear();
+      self.forget_fit();
    }
 
    /// Mirrors `ops` and splices plugin nodes in. `None` leaves the batch as
