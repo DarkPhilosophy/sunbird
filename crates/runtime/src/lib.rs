@@ -613,32 +613,29 @@ pub fn intercept_response(
    path: String,
    status: i32,
    body: Vec<u8>,
-   done: std::sync::mpsc::Sender<(i32, Vec<u8>)>,
+   done: discord::Deliver,
 ) {
    let (wasm, matched) = matched
       .into_iter()
       .partition::<Vec<u64>, _>(|id| *id & wasm::OWNED != 0);
-   let done = if wasm.is_empty() {
+   let done: discord::Deliver = if wasm.is_empty() {
       done
    } else {
-      let (js_done, js_result) = std::sync::mpsc::channel::<(i32, Vec<u8>)>();
       let (method, path) = (method.clone(), path.clone());
-      wasm::session::detach(move || {
-         let Ok((status, body)) = js_result.recv() else {
-            return;
-         };
-         let _ = done.send(wasm::imports::intercept_response(
-            &wasm, &method, &path, status, body,
-         ));
-      });
-      js_done
+      Box::new(move |status, body| {
+         wasm::session::response_job(move || {
+            let (status, body) =
+               wasm::imports::intercept_response(&wasm, &method, &path, status, body);
+            done(status, body);
+         });
+      })
    };
    if matched.is_empty() {
-      let _ = done.send((status, body));
+      done(status, body);
    } else if let Some(engine) = engine() {
       engine.intercept_response(matched, method, path, status, body, done);
    } else {
-      let _ = done.send((status, body));
+      done(status, body);
    }
 }
 
@@ -1352,6 +1349,12 @@ fn remove_installed(name: &str) -> Result<Uninstalled, Error> {
       repos::record(name, None);
       let Some(prepared) = prepared else {
          host.unload(name);
+         // Or it would come back with its old switch and settings once
+         // installed anew.
+         if let Some(engine) = engine() {
+            engine.forget_settings(name);
+            engine.save_choices();
+         }
          return Ok(Uninstalled::Removed);
       };
       host.activate_bundled(name, prepared, state.storage_path(name));

@@ -27,6 +27,8 @@
 # groups) can't come along, so the copy may ask you to log in once.
 set -eu
 
+# Everything runs from the last line, so a download cut short runs nothing.
+main() {
 site=${SUNBIRD_SITE:-https://assets.sunbird.tools}
 home="$HOME/Library/Application Support/Sunbird"
 launcher_only=
@@ -36,8 +38,9 @@ while :; do
       --launcher-only) launcher_only=1 ;;
       --channel=*) channel=${1#--channel=} ;;
       --channel)
-         channel=${2:-}
-         [ $# -ge 2 ] && shift
+         [ $# -ge 2 ] || { echo "--channel needs stable or prerelease." >&2; exit 1; }
+         channel=$2
+         shift
          ;;
       *) break ;;
    esac
@@ -85,8 +88,17 @@ fi
 
 if [ "${1:-}" = --uninstall ]; then
    # The login item Sunbird's settings add (`crates/ui-desktop/src/macos.rs`).
-   rm -rf "$home" /Applications/Sunbird.app "$HOME/Applications/Sunbird.app" \
-      "$HOME/Library/LaunchAgents/tools.sunbird.launcher.plist"
+   agent="$HOME/Library/LaunchAgents/tools.sunbird.launcher.plist"
+   [ ! -f "$agent" ] || /bin/launchctl bootout "gui/$(id -u)" "$agent" 2>/dev/null || true
+   left=
+   for item in "$home" /Applications/Sunbird.app "$HOME/Applications/Sunbird.app" "$agent"; do
+      rm -rf "$item" 2>/dev/null || true
+      if [ -e "$item" ] || [ -L "$item" ]; then
+         echo "Couldn't remove $item. An admin account may have installed it." >&2
+         left=1
+      fi
+   done
+   [ -z "$left" ] || exit 1
    echo "Sunbird is uninstalled. Discord itself was not changed."
    exit 0
 fi
@@ -229,7 +241,9 @@ q() { printf "'%s'" "$(printf %s "$1" | sed "s/'/'\\\\''/g")"; }
 
 # An earlier install may have used the other folder.
 for other in /Applications/Sunbird.app "$HOME/Applications/Sunbird.app"; do
-   [ -n "$launcher_only" ] || [ "$other" = "$app" ] || rm -rf "$other"
+   if [ -z "$launcher_only" ] && [ "$other" != "$app" ] && [ -e "$other" ]; then
+      rm -rf "$other" 2>/dev/null || echo "Couldn't remove the older $other; leaving it." >&2
+   fi
 done
 mkdir -p "$home" "$app/Contents/MacOS" "$app/Contents/Resources"
 
@@ -278,7 +292,7 @@ esac
 loader_fits() { /usr/bin/file -b "\$home/libphoenix.dylib" 2>/dev/null | grep -q "\$arch"; }
 # Bumped when the copy's branding changes, so existing copies are rebuilt.
 brand=4
-fetch() { /usr/bin/curl -fsSL --proto $proto --proto-redir =https "\$@" 2>/dev/null; }
+fetch() { /usr/bin/curl -fsSL --connect-timeout 3 --proto $proto --proto-redir =https "\$@" 2>/dev/null; }
 # CRC-32 as version.json lists it: gzip's trailer holds it, little-endian.
 crc32() { gzip -c <"\$1" | tail -c8 | od -An -N4 -tu4 | tr -d ' \\n'; }
 # "<release> <version> <crc>" of the loader version.json's discord_loaders
@@ -330,6 +344,7 @@ fail() {
 # Sunbird's settings write this into the runtime's home; a loader that is
 # already here is kept when they turn updates off. --update always checks.
 conf="\${data:-\${LIBDISCORD_DATA_DIR:-\$HOME/Library/Application Support/libdiscord}}/sunbird/launcher.conf"
+auto_update=\$(sed -nE 's/^[[:space:]]*auto_update[[:space:]]*=[[:space:]]*(true|false)[[:space:]]*\$/\1/p' "\$conf" 2>/dev/null | tail -n 1)
 # The update channel is launcher.conf's, or SUNBIRD_CHANNEL's (the installer's
 # --channel), which is saved there for Sunbird's settings and later starts. It
 # is unset after, so a restart follows a switch made in the settings since.
@@ -372,9 +387,9 @@ case \$(cat "\$home/version" 2>/dev/null) in
    *-pre.*) have=prerelease ;;
    *) have=stable ;;
 esac
-manifest= version=
+manifest= version= updated=
 if [ "\${1:-}" = --update ] || ! loader_fits || [ "\$have" != "\$channel" ] ||
-   ! grep -qx 'auto_update=false' "\$conf" 2>/dev/null; then
+   [ "\$auto_update" != false ]; then
    manifest=\$(fetch --max-time 5 "\$base/version.json")
    version=\$(printf '%s\\n' "\$manifest" | sed -n 's/.*"loader": *"\([^"]*\)".*/\1/p')
 fi
@@ -382,7 +397,7 @@ fi
 # carries on with this start. Any failure keeps this one.
 crc=\$(printf '%s\\n' "\$manifest" | sed -n 's/.*"sunbird-macos.sh": *\([0-9]*\).*/\1/p')
 if [ -n "\$crc" ] && [ "\${1:-}" != --update ] && [ -z "\${SUNBIRD_SELF_UPDATED:-}" ] &&
-   ! grep -qx 'auto_update=false' "\$conf" 2>/dev/null &&
+   [ "\$auto_update" != false ] &&
    [ -w "\$app/Contents" ] && [ -w "\$app/Contents/MacOS" ] &&
    [ "\$crc" != "\$(cat "\$home/installer.crc" 2>/dev/null)" ]; then
    tmp=\$(mktemp "\$home/installer.XXXXXX")
@@ -397,15 +412,16 @@ fi
 unset SUNBIRD_SELF_UPDATED
 # An explicit build choice in install-discord.sh takes precedence over
 # an update in the copy until the chosen app has been copied successfully.
+discord_build=\$(bundle_build "\$discord")
 newer_copy() {
    [ -d "\$copy" ] && ! grep -qx reinstall "\$home/stamp" 2>/dev/null &&
-      version_gt "\$(bundle_build "\$copy")" "\$(bundle_build "\$discord")"
+      version_gt "\$(bundle_build "\$copy")" "\$discord_build"
 }
 # The Discord build this start runs: the copy, when Discord's updater left a
 # newer build in it than Discord Phoenix has (the rebuild below keeps it), else
 # Discord Phoenix's. One the newest loader no longer runs on gets the last
 # loader that did, which the site keeps at its root for every channel.
-build=\$(bundle_build "\$discord")
+build=\$discord_build
 if newer_copy; then
    build=\$(bundle_build "\$copy")
 fi
@@ -426,19 +442,25 @@ case \$old in
       esac
       ;;
 esac
-if [ -n "\$version" ] && { ! loader_fits || [ "\$version" != "\$(cat "\$home/version" 2>/dev/null)" ]; }; then
+if [ -n "\$version" ] && { [ "\$1" = --update ] || ! loader_fits || [ "\$version" != "\$(cat "\$home/version" 2>/dev/null)" ]; }; then
    # dyld refuses to start Discord when the inserted library isn't one, so a
    # captive portal's page must never replace it.
    tmp=\$(mktemp "\$home/libphoenix.dylib.XXXXXX")
-   if fetch --max-time 60 -o "\$tmp" "\$from" &&
-      [ -n "\$want" ] && [ "\$(crc32 "\$tmp")" = "\$want" ]; then
-      mv "\$tmp" "\$home/libphoenix.dylib"
-      echo "\$version" >"\$home/version"
-   else
-      rm -f "\$tmp"
+   if [ -n "\$tmp" ] && fetch --max-time 60 -o "\$tmp" "\$from" &&
+      [ -n "\$want" ] && [ "\$(crc32 "\$tmp")" = "\$want" ] &&
+      echo "\$version" >"\$tmp.version" && mv -f "\$tmp" "\$home/libphoenix.dylib"; then
+      updated=1
+      mv -f "\$tmp.version" "\$home/version" || {
+         rm -f "\$home/version"
+         echo "Loader installed but its version could not be recorded." >&2
+      }
    fi
+   [ -z "\$tmp" ] || rm -f "\$tmp" "\$tmp.version"
 fi
-[ "\${1:-}" = --update ] && exit 0
+if [ "\$1" = --update ]; then
+   [ -n "\$updated" ]
+   exit \$?
+fi
 [ -d "\$discord" ] || fail "Discord Phoenix is gone from \$discord. Run the Sunbird installer again."
 
 # Rebuilt when Discord's executable changed, or when the copy lost its ad hoc
@@ -448,20 +470,46 @@ needs_rebuild() {
    [ "\$stamp" != "\$(cat "\$home/stamp" 2>/dev/null)" ] ||
       ! /usr/bin/codesign -dv "\$copy" 2>&1 | grep -q 'Signature=adhoc'
 }
+# Discord's updater may have put a build in the copy whose executable has
+# another name than Discord Phoenix's.
+copy_exe() { /usr/bin/plutil -extract CFBundleExecutable raw "\$copy/Contents/Info.plist" 2>/dev/null || echo "\$exe"; }
+has_sunbird() { /usr/sbin/lsof -nP -p "\$1" 2>/dev/null | grep -q libphoenix; }
+pids_of() {
+   /bin/ps -axo pid=,comm= | /usr/bin/awk -v phoenix="\$1" -v copy="\$2" \
+      '{ pid = \$1; sub(/^ *[0-9]+ /, ""); if (\$0 == phoenix || \$0 == copy) print pid }'
+}
+# The copy is running with Sunbird: replacing it now would pull its files out
+# from under it, so the rebuild waits for the next start.
+copy_live() {
+   path="\$copy/Contents/MacOS/\$(copy_exe)"
+   for pid in \$(pids_of "\$path" "\$path"); do has_sunbird "\$pid" && return 0; done
+   return 1
+}
 # A new icon alone waits for Discord to quit: it runs from the copy, which a
 # rebuild replaces, and Sunbird shows the icon in the Dock meanwhile.
 needs_icon() {
    [ "\$icon_stamp" != "\$(cat "\$home/icon.stamp" 2>/dev/null)" ] &&
-      ! /bin/ps -axo comm= | grep -qxF "\$copy/Contents/MacOS/\$exe"
+      ! /bin/ps -axo comm= | grep -qxF "\$copy/Contents/MacOS/\$(copy_exe)"
 }
 stamp="\$(/usr/bin/stat -f '%m %z' "\$discord/Contents/MacOS/\$exe") brand \$brand data \$data"
-if needs_rebuild || needs_icon; then
+if { needs_rebuild || needs_icon; } && ! copy_live; then
    lock="\$home/rebuild.lock"
    locked=
    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
       if mkdir "\$lock" 2>/dev/null; then
          locked=1
-         trap 'rm -rf "\$lock"' EXIT INT TERM
+         tmp=
+         cleanup() {
+            if [ -n "\$tmp" ]; then
+               if [ -d "\$tmp/old.app" ] && [ ! -e "\$copy" ]; then
+                  mv "\$tmp/old.app" "\$copy" || echo "Previous copy kept in \$tmp/old.app" >&2
+               fi
+               [ -d "\$tmp/old.app" ] || rm -rf "\$tmp"
+            fi
+            rm -rf "\$lock"
+         }
+         trap cleanup EXIT
+         trap 'exit 130' INT TERM
          break
       fi
       # A launcher killed mid-rebuild never removes its lock.
@@ -471,17 +519,18 @@ if needs_rebuild || needs_icon; then
       fi
       sleep 0.5
    done
-   if [ -n "\$locked" ] && { needs_rebuild || needs_icon; }; then
+   [ -n "\$locked" ] || fail "Another start is rebuilding Sunbird. Open it again in a moment."
+   if { needs_rebuild || needs_icon; } && ! copy_live; then
       source=\$discord
       if newer_copy; then
          source=\$copy
       fi
-      tmp=\$(mktemp -d "\$home/Sunbird.XXXXXX")
+      tmp=\$(mktemp -d "\$home/Sunbird.XXXXXX") || fail "Couldn't create the staging folder."
       new="\$tmp/Sunbird.app"
       # A clone on APFS, so the copy takes no space until Discord updates.
       if ! /bin/cp -cR "\$source" "\$new" 2>/dev/null; then
          rm -rf "\$new"
-         /usr/bin/ditto "\$source" "\$new" || { rm -rf "\$tmp"; fail "Couldn't copy Discord Phoenix."; }
+         /usr/bin/ditto "\$source" "\$new" || fail "Couldn't copy Discord Phoenix."
       fi
       /usr/bin/xattr -cr "\$new"
       # Named and drawn as Sunbird in the Dock, the app switcher and the menu
@@ -499,7 +548,7 @@ if needs_rebuild || needs_icon; then
          else
             /usr/bin/plutil -remove LSEnvironment.LIBDISCORD_DATA_DIR "\$plist" 2>/dev/null || :
          fi ||
-         { rm -rf "\$tmp"; fail "Couldn't configure Sunbird's Info.plist."; }
+         fail "Couldn't configure Sunbird's Info.plist."
       # Sunbird's settings tell the three apart by these names. Discord's own
       # icon is put back by name, since a copy rebuilt from itself lost them.
       case \$icon in
@@ -521,21 +570,27 @@ if needs_rebuild || needs_icon; then
       # Ad hoc, without the hardened runtime or Discord's entitlements; the
       # helpers and frameworks inside keep Discord's own signatures.
       if ! /usr/bin/codesign --force --sign - "\$new" >/dev/null 2>&1; then
-         rm -rf "\$tmp"
          fail "Couldn't sign the copy of Discord Phoenix."
       fi
-      rm -rf "\$copy" "\$home/Discord.app"
-      mv "\$new" "\$copy"
-      rmdir "\$tmp"
+      # Signing can take long enough for a running copy to appear.
+      if copy_live; then
+         cleanup
+         trap - EXIT INT TERM
+         exec /usr/bin/open -a "\$copy" --args "\$@"
+      fi
+      # The old copy steps aside and comes back if the new one can't take over.
+      if [ -d "\$copy" ]; then
+         mv "\$copy" "\$tmp/old.app" || fail "Couldn't replace the copy of Discord Phoenix."
+      fi
+      mv "\$new" "\$copy" || fail "Couldn't replace the copy of Discord Phoenix."
+      rm -rf "\$tmp" "\$home/Discord.app"
       echo "\$stamp" >"\$home/stamp"
       echo "\$icon_stamp" >"\$home/icon.stamp"
       # The Dock and Finder cache icons by path until told the bundle changed.
       /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "\$copy" 2>/dev/null || true
    fi
-   if [ -n "\$locked" ]; then
-      rm -rf "\$lock"
-      trap - EXIT INT TERM
-   fi
+   rm -rf "\$lock"
+   trap - EXIT INT TERM
 fi
 
 # This launcher is what Finder, Launchpad and Spotlight list, so it wears the
@@ -562,11 +617,9 @@ fi
 # without Sunbird, Discord Phoenix itself or the copy, is quit first. One that
 # has Sunbird is brought forward by open.
 pids= sunbird=
-for pid in \$(/bin/ps -axo pid=,comm= | /usr/bin/awk \
-   -v phoenix="\$discord/Contents/MacOS/\$exe" -v copy="\$copy/Contents/MacOS/\$exe" \
-   '{ pid = \$1; sub(/^ *[0-9]+ /, ""); if (\$0 == phoenix || \$0 == copy) print pid }'); do
+for pid in \$(pids_of "\$discord/Contents/MacOS/\$exe" "\$copy/Contents/MacOS/\$(copy_exe)"); do
    pids="\$pids \$pid"
-   /usr/sbin/lsof -p "\$pid" 2>/dev/null | grep -q libphoenix && sunbird=1
+   has_sunbird "\$pid" && sunbird=1
 done
 if [ -n "\$pids" ] && [ -z "\$sunbird" ]; then
    kill \$pids 2>/dev/null
@@ -576,6 +629,7 @@ if [ -n "\$pids" ] && [ -z "\$sunbird" ]; then
       [ -z "\$alive" ] && break
       sleep 0.5
    done
+   [ -z "\$alive" ] || fail "Discord is still running. Quit it, then open Sunbird again."
 fi
 exec /usr/bin/open -a "\$copy" --args "\$@"
 EOF
@@ -656,14 +710,16 @@ fi
 # First download now, so a missing network shows up here rather than as a
 # Discord without Sunbird.
 echo "Downloading Sunbird${channel:+ ($channel)}..."
-rm -f "$home/version"
 if [ -n "${SUNBIRD_SELECTED_BUILD:-}" ]; then
    echo reinstall >"$home/stamp"
 fi
-SUNBIRD_CHANNEL=$channel "$app/Contents/MacOS/sunbird" --update
-if [ -f "$home/libphoenix.dylib" ]; then
+if SUNBIRD_CHANNEL=$channel "$app/Contents/MacOS/sunbird" --update; then
    echo "Sunbird is installed at $app. Quit Discord, then open Sunbird from there or Spotlight."
+elif [ -f "$home/libphoenix.dylib" ]; then
+   echo "Download failed. Sunbird kept the existing loader and will retry when you open it." >&2
 else
    echo "Installed, but downloading Sunbird failed. It will retry each time you open it." >&2
 fi
 echo "It runs a copy of Discord Phoenix from $discord: if you move that app, run this again."
+}
+main "$@"

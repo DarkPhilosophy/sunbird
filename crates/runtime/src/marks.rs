@@ -80,7 +80,11 @@ pub unsafe fn install_row(found: Row, attach: impl Fn(usize, usize) -> Option<us
    if let Some(original) = attach(found.func, detour) {
       let _ = ROW.set((original, found));
    }
-   log::info!("saved messages: hooked @ {:#x} ({})", found.func, ROW.get().is_some());
+   log::info!(
+      "saved messages: hooked @ {:#x} ({})",
+      found.func,
+      ROW.get().is_some()
+   );
 }
 
 /// Whether a message only this device has leaves its channel as it was, and

@@ -209,6 +209,8 @@ pub enum Tweak {
    StayAfterForward,
    /// Discord's own Delete on a message deletes it without asking.
    NoDeleteConfirm,
+   /// A new reply starts with its ping off.
+   RepliesWithoutPing,
    /// Stops F1 from opening Discord's help page.
    NoF1,
    /// Pressing a mention of a user Discord has not loaded fetches their profile.
@@ -374,6 +376,7 @@ impl FromStr for Tweak {
          "expand-profile-roles" => Self::ExpandProfileRoles,
          "stay-after-forward" => Self::StayAfterForward,
          "no-delete-confirm" => Self::NoDeleteConfirm,
+         "replies-without-ping" => Self::RepliesWithoutPing,
          "no-f1" => Self::NoF1,
          "open-unloaded-users" => Self::OpenUnloadedUsers,
          "super-reactions" => Self::SuperReactions,
@@ -1958,6 +1961,26 @@ pub trait Platform: Sync {
 
    /// Native Save As dialog. Blocks until the user chooses a path or cancels.
    fn save_path(&self, _suggested: &str) -> Result<Option<PathBuf>, UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// One document the user agrees to give a phone plugin. Blocks.
+   fn pick_file(
+      &self,
+      _plugin: &str,
+      _active: &dyn Fn() -> bool,
+   ) -> Result<Option<crate::arguments::Attachment>, UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// Asks before publishing a new file to Downloads. Blocks until the user answers.
+   fn save_download(
+      &self,
+      _plugin: &str,
+      _name: &str,
+      _bytes: &[u8],
+      _active: &dyn Fn() -> bool,
+   ) -> Result<Option<String>, UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
    }
 
