@@ -221,46 +221,54 @@ fn mobile_name(suggested: &str) -> Result<String, Error> {
    filename(suggested)
 }
 
-const fn pick_error(why: UiRefusal) -> PickError {
-   match why {
-      UiRefusal::NotOnThisPlatform => PickError::NotOnThisPlatform,
-      UiRefusal::NotFoundInThisBuild => PickError::Dialog,
-      UiRefusal::Failed => PickError::Unreadable,
-   }
-}
-
 /// Only the leaf crosses the plugin boundary, even for an unusual document provider.
 pub(crate) fn pick(
    plugin: &str,
    active: &dyn Fn() -> bool,
 ) -> Result<Option<crate::arguments::Attachment>, PickError> {
    let platform = crate::platform().ok_or(PickError::NotOnThisPlatform)?;
-   let Some(mut file) = platform.pick_file(plugin, active).map_err(pick_error)? else {
+   let Some(mut file) = platform.pick_file(plugin, active).map_err(|why| match why {
+      crate::UiRefusal::NotOnThisPlatform => PickError::NotOnThisPlatform,
+      crate::UiRefusal::NotFoundInThisBuild => PickError::Dialog,
+      crate::UiRefusal::Failed => PickError::Unreadable,
+   })? else {
       return Ok(None);
    };
    if file.bytes.len() > MOBILE_LIMIT {
       return Err(PickError::Unreadable);
    }
-   file.filename = leaf(&file.filename);
+   file.filename = mobile_name(leaf(&file.filename)).unwrap_or_else(|_| "file".to_owned());
    Ok(Some(file))
 }
 
-fn leaf(name: &str) -> String {
-   let leaf = name.rsplit(['/', '\\']).next().unwrap_or_default();
-   mobile_name(leaf).unwrap_or_else(|_| "file".to_owned())
+fn leaf(name: &str) -> &str {
+   name.rsplit(['/', '\\']).next().unwrap_or_default()
 }
+
+/// Why [`open`] asked nothing.
+const NO_DIALOG: &str = "no file dialog opened, or one is open already";
 
 /// The file the user chose, opened, or why it can't be.
 fn open(
    plugin: &str,
    active: &dyn Fn() -> bool,
-) -> Result<Option<io::Result<Picked>>, PickError> {
-   let platform = crate::platform().ok_or(PickError::NotOnThisPlatform)?;
-   let chosen = platform.open_file(plugin, active).map_err(pick_error)?;
+) -> Result<Option<io::Result<Picked>>, &'static str> {
+   let platform = crate::platform().ok_or("Sunbird has not started")?;
+   let chosen = platform.open_file(plugin, active).map_err(|why| {
+      match why {
+         UiRefusal::NotOnThisPlatform => "not on this platform",
+         UiRefusal::NotFoundInThisBuild | UiRefusal::Failed => NO_DIALOG,
+      }
+   })?;
    // The desktop's dialog outlasts its plugin.
    Ok(chosen.filter(|_| active()).map(|chosen| {
       Picked::of(match chosen {
-         FilePick::Bytes { name, bytes } => FilePick::Bytes { name: leaf(&name), bytes },
+         FilePick::Bytes { name, bytes } => {
+            FilePick::Bytes {
+               name: leaf(&name).to_owned(),
+               bytes,
+            }
+         },
          chosen => chosen,
       })
    }))
@@ -276,9 +284,9 @@ pub(crate) fn download(
    let platform = crate::platform().ok_or(Error::NotOnThisPlatform)?;
    let name = mobile_name(suggested)?;
    platform.save_download(plugin, &name, data, active).map_err(|why| match why {
-      UiRefusal::NotOnThisPlatform => Error::NotOnThisPlatform,
-      UiRefusal::NotFoundInThisBuild => Error::Dialog,
-      UiRefusal::Failed => Error::Disk,
+      crate::UiRefusal::NotOnThisPlatform => Error::NotOnThisPlatform,
+      crate::UiRefusal::NotFoundInThisBuild => Error::Dialog,
+      crate::UiRefusal::Failed => Error::Disk,
    })
 }
 
@@ -312,14 +320,7 @@ impl<T: Send> file_picker::HostWithStore<T> for HasSelf<Guest> {
    }
 
    async fn open(accessor: &Accessor<T, Self>) -> Result<Option<Resource<PickedFile>>, String> {
-      let opened = dialog(accessor, PickError::Dialog, open).await.map_err(|err| {
-         match err {
-            PickError::NotOnThisPlatform => "not on this platform",
-            PickError::Dialog => "no file dialog opened, or one is open already",
-            PickError::Unreadable => "the file can't be read",
-         }
-         .to_owned()
-      })?;
+      let opened = dialog(accessor, NO_DIALOG, open).await?;
       let Some(picked) = opened.transpose().map_err(|err| err.to_string())? else {
          return Ok(None);
       };
