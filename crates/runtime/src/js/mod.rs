@@ -86,7 +86,7 @@ use crate::{
    gateway,
    io_error,
    js::{
-      files::files_object,
+      files::add_file_api,
       hooks::{
          Hook,
          add_gateway_api,
@@ -883,15 +883,20 @@ impl Engine {
          crate::Uninstalled::RestoredBundled
       } else {
          self.plugins.remove(name);
-         self.with(|ctx| {
-            if let Some(registry) = ctx.userdata::<Registry<'_>>() {
-               registry.chosen.borrow_mut().remove(name);
-            }
-         });
+         self.forget_settings(name);
          crate::Uninstalled::Removed
       };
       self.save_choices();
       outcome
+   }
+
+   /// Drops what the user set in `name`, also when it is a wasm plugin.
+   pub fn forget_settings(&self, name: &str) {
+      self.with(|ctx| {
+         if let Some(registry) = ctx.userdata::<Registry<'_>>() {
+            registry.chosen.borrow_mut().remove(name);
+         }
+      });
    }
 
    /// Unloads `name` for its wasm build, which keeps its settings and replaces
@@ -1241,9 +1246,7 @@ fn api<'js>(
       api.set("stores", stores_object(ctx, plugin)?)?;
    }
    api.set("discord", discord_object(ctx, plugin, permissions)?)?;
-   if permissions.allows(Permission::Files) {
-      api.set("files", files_object(ctx, plugin)?)?;
-   }
+   add_file_api(ctx, plugin, &api, permissions)?;
    let granted = Arc::clone(permissions);
    let owner = plugin.to_owned();
    api.set(

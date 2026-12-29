@@ -1,5 +1,5 @@
-//! `commands.on-refused-files`: files the user adds to a message that Discord
-//! refuses, offered to wasm plugins.
+//! `file-picker.on-refused-files`: files the user adds to a message that
+//! Discord refuses, offered to wasm plugins.
 
 use std::sync::{
    Arc,
@@ -12,7 +12,7 @@ use wasmtime::component::Resource;
 use super::{
    Guest,
    bindings::sunbird::plugin::{
-      commands::{
+      file_picker::{
          self,
          Refusal,
       },
@@ -83,7 +83,7 @@ impl Guest {
    }
 }
 
-impl commands::HostRefusedFiles for Guest {
+impl file_picker::HostRefusedFiles for Guest {
    fn drop(&mut self, hook: Resource<RefusedFiles>) -> wasmtime::Result<()> {
       self.table.delete(hook)?;
       Ok(())

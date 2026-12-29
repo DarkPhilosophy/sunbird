@@ -8,7 +8,7 @@ use std::cell::{
 use crate::{
    Host,
    sunbird::plugin::{
-      commands::PickedFile,
+      file_picker::PickedFile,
       host::now,
       messages::{
          LocalMessage,

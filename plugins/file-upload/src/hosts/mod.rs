@@ -17,7 +17,7 @@ use crate::{
    Options,
    job::Job,
    sunbird::plugin::{
-      commands::PickedFile,
+      file_picker::PickedFile,
       http::{
          BodyPart,
          FetchError,

@@ -1,5 +1,5 @@
 //! Files the user adds to a message that Discord refuses for their size, for
-//! `commands.on-refused-files`.
+//! `file-picker.on-refused-files`.
 //!
 //! A drop, a paste and the file dialog all hand their files to one function,
 //! which stages them, or drops them and returns the error its callers show. A
