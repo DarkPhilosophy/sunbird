@@ -192,7 +192,7 @@ fn await_names() {
    {
       return;
    }
-   if !crate::host::wait(NAMES_WAIT) && !GAVE_UP.swap(true, Ordering::AcqRel) {
+   if !crate::host::wait_loaded(NAMES_WAIT) && !GAVE_UP.swap(true, Ordering::AcqRel) {
       log::error!(
          "platform: the host's names are not read, requests go out as the client wrote them"
       );
