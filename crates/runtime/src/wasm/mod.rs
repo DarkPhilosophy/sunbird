@@ -190,6 +190,7 @@ const GRANTED: &[(&str, Option<Permission>)] = &[
    ("http", Some(Permission::Http)),
    ("database", Some(Permission::Database)),
    ("files", Some(Permission::Files)),
+   ("file-picker", Some(Permission::FilePicker)),
    ("messages", Some(Permission::Messages)),
    ("native", Some(Permission::Native)),
    ("gateway-send", Some(Permission::GatewaySend)),

@@ -60,6 +60,7 @@ pub enum Hold {
    ExpandRoles,
    StayAfterForward,
    NoDeleteConfirm,
+   RepliesWithoutPing,
    OpenUnloadedUsers,
    SuperReactions,
    QuickReactions(u8),
@@ -116,6 +117,7 @@ impl Hold {
          Self::ExpandRoles => "profile roles",
          Self::StayAfterForward => "forwarding",
          Self::NoDeleteConfirm => "delete confirmation",
+         Self::RepliesWithoutPing => "reply pings",
          Self::OpenUnloadedUsers => "user links",
          Self::SuperReactions => "super reactions",
          Self::QuickReactions(_) => "quick reactions",
@@ -227,7 +229,7 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::HorizontalServers(_) => crate::rail_row::ready(),
       Hold::ExpandRoles => roles::acquire(),
       Hold::StayAfterForward => forward::acquire(),
-      Hold::NoDeleteConfirm => crate::delete_confirm::ready(),
+      Hold::NoDeleteConfirm | Hold::RepliesWithoutPing => crate::delete_confirm::ready(),
       Hold::OpenUnloadedUsers => user_link::acquire(),
       #[cfg(all(target_os = "linux", x86_desktop))]
       Hold::WheelLineHeight => wheel::acquire(),
@@ -374,6 +376,7 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::StillTypingDots
          | Hold::RoleColors(_)
          | Hold::NoDeleteConfirm
+         | Hold::RepliesWithoutPing
          | Hold::NativeTitlebar
          | Hold::CtrlEnterSend
          | Hold::GifPaste
@@ -485,6 +488,11 @@ fn apply(held: &[Held]) {
    #[cfg(target_os = "linux")]
    crate::titlebar::enable(held.iter().any(|entry| entry.hold == Hold::NativeTitlebar));
    crate::delete_confirm::skip(held.iter().any(|entry| entry.hold == Hold::NoDeleteConfirm));
+   crate::delete_confirm::quiet_replies(
+      held
+         .iter()
+         .any(|entry| entry.hold == Hold::RepliesWithoutPing),
+   );
    #[cfg(x86_desktop)]
    crate::message_fade::enable(held.iter().any(|entry| entry.hold == Hold::NoMessageFade));
    #[cfg(all(windows, x86_desktop))]

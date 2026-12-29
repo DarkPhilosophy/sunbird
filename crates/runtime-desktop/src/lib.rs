@@ -1510,6 +1510,7 @@ impl Platform for Desktop {
          Tweak::ExpandProfileRoles => Hold::ExpandRoles,
          Tweak::StayAfterForward => Hold::StayAfterForward,
          Tweak::NoDeleteConfirm => Hold::NoDeleteConfirm,
+         Tweak::RepliesWithoutPing => Hold::RepliesWithoutPing,
          Tweak::OpenUnloadedUsers => Hold::OpenUnloadedUsers,
          Tweak::SuperReactions => Hold::SuperReactions,
          Tweak::SpotifyKeepPlayingInVoice => Hold::Spotify(spotify::Tweak::NoAutoPause),
