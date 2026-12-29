@@ -66,6 +66,7 @@ use crate::{
       ACCOUNT,
       Host,
       RECORDER,
+      on_network,
    },
    session::{
       Paths,
@@ -1790,7 +1791,9 @@ impl App {
       };
       let sent = serde_json::to_vec(answer).expect("the answer is JSON");
       let got = match discord::watch_response("GET", &url) {
-         Some(watched) => discord::run_response_hooks(watched, 200, sent).1,
+         Some(watched) => {
+            on_network(|| discord::hook_response(watched, 200, sent)).wait().1
+         },
          None => sent,
       };
       self.settle();
@@ -1983,6 +1986,12 @@ impl App {
       let mut tweaks = RECORDER.tweaks();
       tweaks.sort_by_key(|tweak| format!("{tweak:?}"));
       tweaks
+   }
+
+   /// Has the client refuse `tweak` from here on, as a build does whose hook
+   /// was not found.
+   pub fn lack(&self, tweak: Tweak) {
+      RECORDER.lack(tweak);
    }
 
    /// The active replacement for a bundled desktop sound.
@@ -2179,6 +2188,16 @@ impl App {
    /// shows. A picker with no answer waiting is dismissed.
    pub fn pick(&self, option: u32) {
       RECORDER.pick(option);
+   }
+
+   /// How many pickers and other dialogs with options the plugin has shown.
+   #[must_use]
+   pub fn pickers(&self) -> usize {
+      let calls = self.session.trace();
+      calls
+         .iter()
+         .filter(|call| call.starts_with("choose "))
+         .count()
    }
 
    /// Has the user press `keys` at the next shortcut recording the plugin

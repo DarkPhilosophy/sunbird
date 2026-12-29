@@ -17,8 +17,6 @@ wasmtime::component::bindgen!({
    with: {
       "sunbird:plugin/appearance.look": crate::wasm::appearance::Look,
       "sunbird:plugin/commands.command": crate::wasm::commands::Command,
-      "sunbird:plugin/commands.picked-file": crate::wasm::picked_file::PickedFile,
-      "sunbird:plugin/commands.refused-files": crate::wasm::refused_files::RefusedFiles,
       "sunbird:plugin/discord.interceptor": crate::wasm::imports::Interceptor,
       "sunbird:plugin/entities.attachment": crate::wasm::entities::Entity,
       "sunbird:plugin/entities.body": crate::wasm::entities::Body,
@@ -27,6 +25,8 @@ wasmtime::component::bindgen!({
       "sunbird:plugin/entities.media": crate::wasm::entities::Entity,
       "sunbird:plugin/entities.message": crate::wasm::entities::Entity,
       "sunbird:plugin/entities.user": crate::wasm::entities::Entity,
+      "sunbird:plugin/file-picker.picked-file": crate::wasm::picked_file::PickedFile,
+      "sunbird:plugin/file-picker.refused-files": crate::wasm::refused_files::RefusedFiles,
       "sunbird:plugin/files.file": crate::wasm::files::Output,
       "sunbird:plugin/files.folder": crate::wasm::files::Folder,
       "sunbird:plugin/gateway.payload": crate::wasm::imports::Payload,

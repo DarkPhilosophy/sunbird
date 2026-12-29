@@ -29,24 +29,21 @@ use wasmtime::component::{
 use super::{
    Guest,
    bindings::sunbird::plugin::{
-      commands,
+      file_picker,
       http::BodyPart,
    },
    imports::owner,
    lock,
    session::off_thread,
 };
-use crate::{
-   FilePick,
-   UiRefusal,
-};
+use crate::FilePick;
 
 /// The most of a file one read puts into a guest's memory, which never shrinks.
 const CHUNK: u32 = 1 << 20;
 
 pub struct PickedFile(Arc<Picked>);
 
-struct Picked {
+pub(super) struct Picked {
    name: String,
    size: u64,
    /// None once closed.
@@ -71,7 +68,7 @@ impl Picked {
       }
    }
 
-   fn of(chosen: FilePick) -> io::Result<Self> {
+   pub(super) fn of(chosen: FilePick) -> io::Result<Self> {
       match chosen {
          FilePick::Path(path) => Self::open(&path),
          FilePick::Bytes { name, bytes } => {
@@ -183,6 +180,12 @@ impl Read for Body {
    }
 }
 
+impl From<Picked> for PickedFile {
+   fn from(picked: Picked) -> Self {
+      Self(Arc::new(picked))
+   }
+}
+
 impl PickedFile {
    pub fn open(chosen: FilePick) -> io::Result<Self> {
       Picked::of(chosen).map(|picked| Self(Arc::new(picked)))
@@ -236,41 +239,7 @@ impl Drop for PickedFile {
    }
 }
 
-impl<T: Send> commands::HostWithStore<T> for HasSelf<Guest> {
-   async fn pick_file(
-      accessor: &Accessor<T, Self>,
-   ) -> Result<Option<Resource<PickedFile>>, String> {
-      if accessor.with(|mut access| access.get().blocking) {
-         return Err("Discord waits for this handler, so it can't ask for a file".to_owned());
-      }
-      let platform = crate::platform().ok_or("Sunbird has not started")?;
-      let plugin = owner(accessor);
-      let title = format!("Choose a File for {}", plugin.name);
-      let picked = off_thread(&plugin, move || {
-         let chosen = platform.open_file(&title).map_err(|refusal| {
-            match refusal {
-               UiRefusal::NotOnThisPlatform => "not on this platform",
-               UiRefusal::NotFoundInThisBuild | UiRefusal::Failed => "no file dialog opened",
-            }
-            .to_owned()
-         })?;
-         chosen
-            .map(|chosen| Picked::of(chosen).map_err(|err| err.to_string()))
-            .transpose()
-      })
-      .await
-      .ok_or("no thread for the file dialog")??;
-      let Some(picked) = picked else {
-         return Ok(None);
-      };
-      accessor
-         .with(|mut access| access.get().table.push(PickedFile(Arc::new(picked))))
-         .map(Some)
-         .map_err(|err| err.to_string())
-   }
-}
-
-impl commands::HostPickedFile for Guest {
+impl file_picker::HostPickedFile for Guest {
    fn name(&mut self, file: Resource<PickedFile>) -> String {
       self
          .table
@@ -301,7 +270,7 @@ impl commands::HostPickedFile for Guest {
    }
 }
 
-impl<T: Send> commands::HostPickedFileWithStore<T> for HasSelf<Guest> {
+impl<T: Send> file_picker::HostPickedFileWithStore<T> for HasSelf<Guest> {
    async fn read(
       accessor: &Accessor<T, Self>,
       file: Resource<PickedFile>,

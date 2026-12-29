@@ -52,6 +52,7 @@ enum Grant {
    Http,
    Database,
    Files,
+   FilePicker,
    Messages,
    Native,
    GatewaySend,
@@ -68,6 +69,7 @@ impl Grant {
          "http" => Ok(Self::Http),
          "database" => Ok(Self::Database),
          "files" => Ok(Self::Files),
+         "file_picker" => Ok(Self::FilePicker),
          "messages" => Ok(Self::Messages),
          "native" => Ok(Self::Native),
          "gateway_send" => Ok(Self::GatewaySend),
@@ -76,7 +78,7 @@ impl Grant {
             Err(syn::Error::new(
                ident.span(),
                "not a grant: gateway, rewrite, discord_read, discord_write, http, database, files, \
-                messages, native, gateway_send, global_shortcuts",
+                file_picker, messages, native, gateway_send, global_shortcuts",
             ))
          },
       }
@@ -91,6 +93,7 @@ impl Grant {
          Self::Http => "with-http",
          Self::Database => "with-database",
          Self::Files => "with-files",
+         Self::FilePicker => "with-file-picker",
          Self::Messages => "with-messages",
          Self::Native => "with-native",
          Self::GatewaySend => "with-gateway-send",
@@ -288,6 +291,7 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
    let write = has(|grant| matches!(grant, Grant::DiscordWrite));
    let messages = has(|grant| matches!(grant, Grant::Messages));
    let gateway_send = has(|grant| matches!(grant, Grant::GatewaySend));
+   let file_picker = has(|grant| matches!(grant, Grant::FilePicker));
 
    let handlers = quote!(exports::sunbird::plugin);
    let imports = quote!(sunbird::plugin);
@@ -827,16 +831,16 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
       },
       Handler {
          export:  "refused-files-handler",
-         grant:   None,
+         grant:   Some(("file_picker", file_picker)),
          methods: &["takes_refused_files", "refused_files"],
          items:   quote! {
             /// Whether this plugin takes files of `sizes` bytes that Discord
             /// refuses for being over `limit`, after
-            /// `commands::on_refused_files`. True keeps Discord's own dialog
+            /// `file_picker::on_refused_files`. True keeps Discord's own dialog
             /// away.
             fn takes_refused_files(
                _tag: Tag,
-               _why: #imports::commands::Refusal,
+               _why: #imports::file_picker::Refusal,
                _sizes: Vec<u64>,
                _limit: u64,
             ) -> bool {
@@ -847,7 +851,7 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
             /// when dropped.
             async fn refused_files(
                _tag: Tag,
-               _files: Vec<#imports::commands::PickedFile>,
+               _files: Vec<#imports::file_picker::PickedFile>,
                _place: #imports::types::Place,
             ) {
             }
@@ -856,7 +860,7 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
             impl #handlers::refused_files_handler::Guest for SunbirdExports {
                fn takes_refused_files(
                   tag: u32,
-                  why: #imports::commands::Refusal,
+                  why: #imports::file_picker::Refusal,
                   sizes: Vec<u64>,
                   limit: u64,
                ) -> bool {
@@ -867,7 +871,7 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
 
                async fn refused_files(
                   tag: u32,
-                  files: Vec<#imports::commands::PickedFile>,
+                  files: Vec<#imports::file_picker::PickedFile>,
                   place: #imports::types::Place,
                ) {
                   let Ok(tag) = Tag::try_from(tag) else {
@@ -1164,6 +1168,9 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
    }
    if gateway_send {
       errors.push(quote!(#imports::gateway_send::SendError));
+   }
+   if file_picker {
+      errors.push(quote!(#imports::file_picker::PickError));
    }
    if has(|grant| matches!(grant, Grant::Files)) {
       errors.push(quote!(#imports::files::FileError));

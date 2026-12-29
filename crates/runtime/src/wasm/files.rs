@@ -1,13 +1,22 @@
-//! Write-only exports. Only this host holds paths and open files.
+//! Plugin file dialogs. Only the host holds paths and open files.
 
 use std::{
    fs,
-   io::Write as _,
+   io::{
+      self,
+      Write as _,
+   },
    path::{
       Path,
       PathBuf,
    },
-   sync::Arc,
+   sync::{
+      Arc,
+      atomic::{
+         AtomicBool,
+         Ordering,
+      },
+   },
    time::SystemTime,
 };
 
@@ -19,13 +28,57 @@ use wasmtime::component::{
 
 use super::{
    Guest,
-   bindings::sunbird::plugin::files::{
-      self,
-      FileError as Error,
+   bindings::sunbird::plugin::{
+      commands,
+      file_picker::{
+         self,
+         PickError,
+      },
+      files::{
+         self,
+         FileError as Error,
+      },
    },
    imports::owner,
+   picked_file::{
+      Picked,
+      PickedFile,
+   },
+   refused_files::RefusedFiles,
    session::off_thread,
 };
+use crate::{
+   FilePick,
+   UiRefusal,
+};
+
+/// Shared by the file pickers, the phone's save confirmation and JS Save As.
+static ASKING: AtomicBool = AtomicBool::new(false);
+
+pub(crate) struct Asking;
+
+impl Asking {
+   pub(crate) fn start() -> Option<Self> {
+      (!ASKING.swap(true, Ordering::AcqRel)).then(|| Self)
+   }
+
+   // A plugin can wait behind its own I/O without blocking other plugins' dialogs.
+   fn job<T, E>(busy: E, run: impl FnOnce() -> Result<T, E>) -> impl FnOnce() -> Result<T, E> {
+      move || {
+         let _asking = Self::start().ok_or(busy)?;
+         run()
+      }
+   }
+}
+
+impl Drop for Asking {
+   fn drop(&mut self) {
+      ASKING.store(false, Ordering::Release);
+   }
+}
+
+/// Phone transfers need copies on both sides of the bridge.
+pub const MOBILE_LIMIT: usize = 16 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct Folder(PathBuf);
@@ -161,6 +214,128 @@ pub fn save_bytes(suggested: &str, bytes: &[u8]) -> Result<Option<String>, &'sta
    })
 }
 
+// Neither line breaks nor directional overrides belong in a confirmation sheet.
+fn mobile_name(suggested: &str) -> Result<String, Error> {
+   if suggested.contains(|c| matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')) {
+      return Err(Error::InvalidName);
+   }
+   filename(suggested)
+}
+
+/// Only the leaf crosses the plugin boundary, even for an unusual document provider.
+pub(crate) fn pick(
+   plugin: &str,
+   active: &dyn Fn() -> bool,
+) -> Result<Option<crate::arguments::Attachment>, PickError> {
+   let platform = crate::platform().ok_or(PickError::NotOnThisPlatform)?;
+   let Some(mut file) = platform.pick_file(plugin, active).map_err(|why| match why {
+      crate::UiRefusal::NotOnThisPlatform => PickError::NotOnThisPlatform,
+      crate::UiRefusal::NotFoundInThisBuild => PickError::Dialog,
+      crate::UiRefusal::Failed => PickError::Unreadable,
+   })? else {
+      return Ok(None);
+   };
+   if file.bytes.len() > MOBILE_LIMIT {
+      return Err(PickError::Unreadable);
+   }
+   file.filename = mobile_name(leaf(&file.filename)).unwrap_or_else(|_| "file".to_owned());
+   Ok(Some(file))
+}
+
+fn leaf(name: &str) -> &str {
+   name.rsplit(['/', '\\']).next().unwrap_or_default()
+}
+
+/// Why [`open`] asked nothing.
+const NO_DIALOG: &str = "no file dialog opened, or one is open already";
+
+/// The file the user chose, opened, or why it can't be.
+fn open(
+   plugin: &str,
+   active: &dyn Fn() -> bool,
+) -> Result<Option<io::Result<Picked>>, &'static str> {
+   let platform = crate::platform().ok_or("Sunbird has not started")?;
+   let chosen = platform.open_file(plugin, active).map_err(|why| {
+      match why {
+         UiRefusal::NotOnThisPlatform => "not on this platform",
+         UiRefusal::NotFoundInThisBuild | UiRefusal::Failed => NO_DIALOG,
+      }
+   })?;
+   // The desktop's dialog outlasts its plugin.
+   Ok(chosen.filter(|_| active()).map(|chosen| {
+      Picked::of(match chosen {
+         FilePick::Bytes { name, bytes } => {
+            FilePick::Bytes {
+               name: leaf(&name).to_owned(),
+               bytes,
+            }
+         },
+         chosen => chosen,
+      })
+   }))
+}
+
+/// Android creates a new Downloads entry only after confirmation.
+pub(crate) fn download(
+   plugin: &str,
+   suggested: &str,
+   data: &[u8],
+   active: &dyn Fn() -> bool,
+) -> Result<Option<String>, Error> {
+   let platform = crate::platform().ok_or(Error::NotOnThisPlatform)?;
+   let name = mobile_name(suggested)?;
+   platform.save_download(plugin, &name, data, active).map_err(|why| match why {
+      crate::UiRefusal::NotOnThisPlatform => Error::NotOnThisPlatform,
+      crate::UiRefusal::NotFoundInThisBuild => Error::Dialog,
+      crate::UiRefusal::Failed => Error::Disk,
+   })
+}
+
+async fn dialog<T, R: Send + 'static, E: Copy + Send + 'static>(
+   accessor: &Accessor<T, HasSelf<Guest>>,
+   busy: E,
+   run: impl FnOnce(&str, &dyn Fn() -> bool) -> Result<R, E> + Send + 'static,
+) -> Result<R, E> {
+   let session = accessor.with(|mut access| {
+      let guest = access.get();
+      (!guest.blocking).then(|| guest.session.clone())
+   }).ok_or(busy)?;
+   let plugin = owner(accessor);
+   let name = plugin.name.clone();
+   let job = Asking::job(busy, move || {
+      run(&name, &|| {
+         session.upgrade().is_some_and(|session| {
+            session.plugin.upgrade().and_then(|plugin| plugin.session())
+               .is_some_and(|current| Arc::ptr_eq(&current, &session))
+         })
+      })
+   });
+   off_thread(&plugin, job).await.ok_or(busy)?
+}
+
+impl file_picker::Host for Guest {
+   fn on_refused_files(&mut self, tag: u32) -> Result<Resource<RefusedFiles>, String> {
+      self.hook_refused_files(tag)
+   }
+}
+
+impl<T: Send> file_picker::HostWithStore<T> for HasSelf<Guest> {
+   async fn pick(accessor: &Accessor<T, Self>) -> Result<Option<commands::File>, PickError> {
+      Ok(dialog(accessor, PickError::Dialog, pick).await?.map(Into::into))
+   }
+
+   async fn open(accessor: &Accessor<T, Self>) -> Result<Option<Resource<PickedFile>>, String> {
+      let opened = dialog(accessor, NO_DIALOG, open).await?;
+      let Some(picked) = opened.transpose().map_err(|err| err.to_string())? else {
+         return Ok(None);
+      };
+      accessor
+         .with(|mut access| access.get().table.push(picked.into()))
+         .map(Some)
+         .map_err(|err| err.to_string())
+   }
+}
+
 impl files::Host for Guest {
    fn new_folder(&mut self) -> Result<Resource<Folder>, Error> {
       desktop()?;
@@ -171,6 +346,20 @@ impl files::Host for Guest {
 }
 
 impl<T: Send> files::HostWithStore<T> for HasSelf<Guest> {
+   async fn save_to_downloads(
+      accessor: &Accessor<T, Self>,
+      suggested: String,
+      data: Vec<u8>,
+   ) -> Result<Option<String>, Error> {
+      // Reject before the I/O queue takes ownership of the buffer.
+      if data.len() > MOBILE_LIMIT {
+         return Err(Error::Disk);
+      }
+      dialog(accessor, Error::Dialog, move |name, active| {
+         download(name, &suggested, &data, active)
+      }).await
+   }
+
    async fn save_as(
       accessor: &Accessor<T, Self>,
       suggested: String,
@@ -266,6 +455,28 @@ impl<T: Send> files::HostFolderWithStore<T> for HasSelf<Guest> {
 #[cfg(test)]
 mod tests {
    use super::*;
+
+   #[test]
+   fn queued_dialogs_only_hold_the_slot_while_running() {
+      let queued = Asking::job((), || {
+         assert!(Asking::start().is_none());
+         Ok(())
+      });
+      let first = Asking::start().unwrap();
+      let busy = Asking::job((), || Ok(()));
+      assert!(busy().is_err());
+      drop(first);
+      queued().unwrap();
+      assert!(Asking::start().is_some());
+   }
+
+   #[test]
+   fn mobile_filenames_cannot_change_the_prompt() {
+      for name in ["file\u{2028}Save", "file\u{202e}gnp.exe", "\u{2067}file"] {
+         assert!(matches!(mobile_name(name), Err(Error::InvalidName)));
+      }
+      assert_eq!(mobile_name("a\nb/c.📎").unwrap(), "a_b_c.📎");
+   }
 
    #[test]
    fn suggestions_are_portable_leaf_names() {

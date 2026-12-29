@@ -18,7 +18,7 @@ use crate::{
    ToJson,
    job::Job,
    sunbird::plugin::{
-      commands::PickedFile,
+      file_picker::PickedFile,
       host::sleep,
       http::{
          BodyPart,
