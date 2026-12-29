@@ -101,9 +101,10 @@ pub fn locate(ix: &Index<'_>) -> Found<EmojiArt> {
       return Err(format!("{} emoji readers", func.len()));
    };
    Abi::sret(&[Arg::Ptr, Arg::Scalar]).check(ix, "the emoji reader", func)?;
+   // It is only reached through its trait. A helper others share is called.
    let callers = ix.func(func)?.callers().len();
-   if !(1..=4).contains(&callers) {
-      return Err(format!("the emoji reader has {callers} callers"));
+   if callers != 0 {
+      return Err(format!("the emoji reader has {callers} direct callers"));
    }
    let mut sheets = ix
       .strs()
