@@ -60,7 +60,7 @@ const discordLoaders = (): Record<string, DiscordLoader> => {
   } = JSON.parse(readFileSync(`${web}discord.json`, 'utf8'));
   // A platform still pinned to a mapped build runs this release's loader on it, so its loader stays out.
   const tested = (platform: string, build: string) => {
-    const pin = builds.distros?.[platform];
+    const pin = builds.distros?.[platform === 'macos-arm64' ? 'macos-aarch64' : platform];
     return pin?.version === build || pin?.previous?.version === build;
   };
   const map: Record<string, DiscordLoader> = {};
