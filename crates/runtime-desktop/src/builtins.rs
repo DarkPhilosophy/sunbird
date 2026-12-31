@@ -1431,7 +1431,7 @@ unsafe extern "C" fn matcher(
    }
 }
 
-/// Windows 2.0.101989 added visibility arguments only to the matcher.
+/// 2.0.101989 added visibility arguments only to the matcher.
 unsafe extern "C" fn wide_matcher(
    out: *mut u8,
    state: Word,

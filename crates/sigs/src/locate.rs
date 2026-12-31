@@ -166,6 +166,8 @@ pub mod mana_theme;
 #[cfg(desktop_locators)]
 mod metallib;
 #[cfg(desktop_locators)]
+mod spirv;
+#[cfg(desktop_locators)]
 pub mod select;
 
 use phoenix_hook::{
@@ -889,6 +891,15 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "gif tab row",
+      families: DESKTOP,
+      run:      |ix| {
+         gif_picker::gif_tab_row(ix)
+            .map(|site| site.map_or_else(|| "no GIF tab".to_owned(), |site| format!("{site:#x}")))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "gif front page",
       families: DESKTOP,
       run:      |ix| gif_picker::gif_front_page(ix).and_then(|func| hookable(ix, func)),
@@ -899,7 +910,7 @@ pub const LOCATORS: &[Locator] = &[
       families: DESKTOP,
       run:      |ix| {
          let render = hookable(ix, gif_picker::gif_picker(ix)?.render)?;
-         let found = gif_picker::gif_search(ix)?;
+         let found = gif_picker::gif_search(ix, gif_picker::gif_front_page(ix)?)?;
          let changed = hookable(ix, found.query_changed)?;
          let spawn = hookable(ix, found.spawn)?;
          Ok(format!(
@@ -4282,7 +4293,7 @@ pub(crate) fn passes_on(ix: &Index<'_>, func: &Func<'_>) -> Found<()> {
    passes_on_limit(ix, func, 8)
 }
 
-/// Only the Win64 SVG painter has a separate ninth place.
+/// Only the SVG painter takes a ninth argument, which its hook passes on.
 #[cfg(desktop_locators)]
 fn passes_on_limit(ix: &Index<'_>, func: &Func<'_>, passed: usize) -> Found<()> {
    let mut floats = None::<usize>;

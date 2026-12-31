@@ -320,15 +320,18 @@ pub struct PublishedColumn {
 ///
 /// Both the column and a padded variant subtract the rail from a width read.
 /// Only the column itself has callers adding the rail back. The reader may
-/// inline a state copy on Intel Macs.
+/// inline a state copy on Intel Macs. From 2.0.102170 on the column inlines
+/// the reader there and on Windows arm64, copying the state before its read.
 pub fn published_column(ix: &Index<'_>, sidebar: &ChannelSidebar) -> Found<PublishedColumn> {
    let mut found = None;
    let mut others = Vec::new();
    for func in ix.func(sidebar.rail)?.flat_callers() {
-      if func.size() > SMALL || func.start == sidebar.column {
+      if func.size() > SMALL * 2 || func.start == sidebar.column {
          continue;
       }
-      let [(_, read), (_, rail)] = flat_calls(&func)[..] else { continue };
+      let ([(_, read), (_, rail)] | [_, (_, read), (_, rail)]) = flat_calls(&func)[..] else {
+         continue;
+      };
       if rail != sidebar.rail || [sidebar.width, rail].contains(&read) || ix.func(read).is_err() {
          continue;
       }
@@ -716,7 +719,8 @@ pub struct ChannelToolbar {
    /// `button(out, id, id_len, icon: u16, tooltip: &mut SharedString,
    /// selected, _, cx) -> out`, the toolbar icon button builder.
    pub button:       usize,
-   /// Windows 2.0.101989 passes the app immediately after the selected flag.
+   /// Whether the builder takes the app right after the selected flag, as
+   /// from 2.0.101989.
    pub short_button: bool,
    /// `append(out, &mut toolbar, &mut button) -> out`, which pushes the button
    /// into the toolbar in place and then moves the toolbar to `out`.
@@ -739,11 +743,7 @@ pub struct ChannelToolbar {
 /// takes the id, sets its click handler, and appends it to the toolbar it
 /// returns with the last call before its first return past the build.
 pub fn channel_toolbar(ix: &Index<'_>) -> Found<ChannelToolbar> {
-   if ix.isa != (Isa::X86_64 { win64: true }) {
-      let (load, id) = exact_load(ix, TOOLBAR_MEMBERS_ID)?;
-      return toolbar_at(ix, load, id);
-   }
-   // Windows 2.0.101989 reuses the member list id in other views.
+   // From 2.0.101989 other views use the member list id too.
    let loads = ix
       .text(TOOLBAR_MEMBERS_ID)
       .into_iter()
@@ -898,34 +898,54 @@ pub fn dm_appends(ix: &Index<'_>, toolbar: &ChannelToolbar) -> Found<Option<[usi
    }
 }
 
-/// Distinguish the Windows builders by their complete trailing argument layout.
+/// Distinguish the builders by their complete trailing argument layout, on
+/// x86-64 in the stack slots. arm64 takes it all in registers, where the
+/// builder passes the app on as the last argument of its one call.
 fn short_toolbar_button(ix: &Index<'_>, button: usize) -> Found<bool> {
-   Ok(if ix.isa == (Isa::X86_64 { win64: true }) {
-      let func = ix.func(button)?;
-      match super::stack_arity(ix, &func) {
-         Some(8) => false,
-         Some(7) => {
-            let mut sizes = [0; 3];
-            flow::walk(ix.isa, &super::framed_steps(&func), |_, step, vals| {
-               if let Op::Load {
-                  base, offset, size, ..
-               } = step.op
-                  && let Val::Stack(at) = vals[usize::from(base)]
-                  && let Some(arg @ 4..=6) = super::stack_arg(ix, at + offset)
-               {
-                  sizes[arg - 4] = sizes[arg - 4].max(size);
-               }
-            });
-            if sizes != [8, 1, 8] {
-               return Err("unrecognized toolbar button arguments".into());
+   const APP_PASSED: Reg = 7;
+   let func = ix.func(button)?;
+   if ix.isa == Isa::Aarch64 {
+      let steps = func.flat_steps();
+      let passes_on = |app: Reg| {
+         let mut passed = false;
+         flow::follow(ix.isa, &steps, app, |step, holds| {
+            passed |= flow::calls(step) && holds(APP_PASSED);
+         });
+         passed
+      };
+      return match (passes_on(5), passes_on(6)) {
+         (true, false) => Ok(true),
+         (false, true) => Ok(false),
+         _ => Err("unknown toolbar button signature".into()),
+      };
+   }
+   match super::stack_arity(ix, &func) {
+      Some(8) => Ok(false),
+      Some(7) => {
+         let mut sizes = [0; 3];
+         flow::walk(ix.isa, &super::framed_steps(&func), |_, step, vals| {
+            if let Op::Load {
+               base, offset, size, ..
+            } = step.op
+               && let Val::Stack(at) = vals[usize::from(base)]
+               && let Some(arg @ 4..=6) = super::stack_arg(ix, at + offset)
+            {
+               sizes[arg - 4] = sizes[arg - 4].max(size);
             }
-            true
-         },
-         _ => return Err("unknown toolbar button signature".into()),
-      }
-   } else {
-      false
-   })
+         });
+         // System V has the tooltip and the selected flag in registers.
+         let trailing = if ix.isa == (Isa::X86_64 { win64: true }) {
+            [8, 1, 8]
+         } else {
+            [0, 0, 8]
+         };
+         if sizes != trailing {
+            return Err("unrecognized toolbar button arguments".into());
+         }
+         Ok(true)
+      },
+      _ => Err("unknown toolbar button signature".into()),
+   }
 }
 
 /// Where a click handler setter stores the handler in the button it takes,
@@ -1723,28 +1743,28 @@ fn item_field(ix: &Index<'_>, func: &Func<'_>) -> Option<usize> {
 #[test]
 fn only_the_published_column_has_a_caller_adding_the_rail_back() {
    use crate::index::test_image::{BASE, macho};
-
    const NOP: u32 = 0xD503_201F;
+   const BL_READER: u32 = 0x97FF_FFFE;
    const SCALE: u32 = 0x97FF_FFF9;
 
-   let find = |second_edge: u32, scale: u32| {
-      // Two column functions make identical calls. Only one is used to
+   let find = |copy: u32, second_edge: u32, scale: u32| {
+      // Two column functions read the width and the rail. Only one is used to
       // compute the right edge unless the second caller also reads the rail.
       const RET: u32 = 0xD65F_03C0;
       let code = [
          0x9100_03FD, RET, // rail
          0x9100_03FD, RET, // reader
-         0x97FF_FFFE, 0x97FF_FFFB, RET, // reader, rail
-         0x97FF_FFFB, 0x97FF_FFF8, RET, // reader, rail
-         0x97FF_FFF6, 0x97FF_FFF9, RET, // rail, column
+         copy, 0x97FF_FFFD, 0x97FF_FFFA, RET, // optional copy, reader, rail
+         0x97FF_FFFA, 0x97FF_FFF7, RET, // reader, rail
+         0x97FF_FFF5, 0x97FF_FFF8, RET, // rail, column
          second_edge, 0x97FF_FFF9, RET, // optional rail, padded column
          0x9100_03FD, RET, // scale
-         0x97FF_FFF2, 0x97FF_FFFD, RET, // column, scale
-         0x97FF_FFED, 0x97FF_FFEA, scale, RET, // inlined column, scale
-         0x97FF_FFE7, 0x97FF_FFE8, 0x97FF_FFE5, 0x97FF_FFF4, RET, // rail, the same
+         0x97FF_FFF1, 0x97FF_FFFD, RET, // column, scale
+         0x97FF_FFEC, 0x97FF_FFE9, scale, RET, // inlined column, scale
+         0x97FF_FFE6, 0x97FF_FFE7, 0x97FF_FFE4, 0x97FF_FFF4, RET, // rail, the same
       ];
       let bytes = code.into_iter().flat_map(u32::to_le_bytes).collect();
-      let image = macho(bytes, &[1, 8, 8, 12, 12, 12, 12, 8, 12, 16]);
+      let image = macho(bytes, &[1, 8, 8, 16, 12, 12, 12, 8, 12, 16]);
       let ix = Index::new(&image, Isa::Aarch64);
       let sidebar = ChannelSidebar {
          rail:         BASE,
@@ -1761,13 +1781,15 @@ fn only_the_published_column_has_a_caller_adding_the_rail_back() {
       };
       published_column(&ix, &sidebar)
    };
-   let column = find(NOP, SCALE).unwrap();
-   assert_eq!(column.func, BASE + 16);
-   assert_eq!(column.padded, Some(BASE + 28));
-   assert_eq!(column.read, BASE + 8);
-   assert_eq!(column.inlined, [BASE + 84]);
-   assert_eq!(column.edges, [BASE + 44]);
-   assert!(find(0x97FF_FFF3, SCALE).is_err()); // bl rail
-   // Without its scale, the inlined one passes for a second padded column.
-   assert!(find(NOP, NOP).unwrap_err().contains("padded"));
+   for copy in [NOP, BL_READER] {
+      let column = find(copy, NOP, SCALE).unwrap();
+      assert_eq!(column.func, BASE + 16);
+      assert_eq!(column.padded, Some(BASE + 32));
+      assert_eq!(column.read, BASE + 8);
+      assert_eq!(column.inlined, [BASE + 88]);
+      assert_eq!(column.edges, [BASE + 48]);
+      assert!(find(copy, 0x97FF_FFF2, SCALE).is_err()); // bl rail
+      // Without its scale, the inlined one passes for a second padded column.
+      assert!(find(copy, NOP, NOP).unwrap_err().contains("padded"));
+   }
 }
