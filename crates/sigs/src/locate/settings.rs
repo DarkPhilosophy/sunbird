@@ -725,31 +725,26 @@ pub fn settings_sidebar_rows(ix: &Index<'_>, page_offset: usize) -> Found<Sideba
    let mut selected = steps
       .iter()
       .enumerate()
-      .filter(|(_, step)| {
-         matches!(
-            step.op,
-            Op::Load { offset, size: 1, .. } if offset == page
-         ) || matches!(
-            step.op,
-            Op::Load { reg, offset, size: 4, .. } if offset == page && Some(reg) == first
-         )
-      })
       .filter_map(|(at, load)| {
-         let near = steps.get(at + 1..at + gap)?;
-         let (call, target) = near.iter().find_map(|step| {
-            match step.op {
-               Op::Call(target) => Some((step, target)),
-               _ => None,
-            }
-         })?;
-         // Windows arm64 2.0.102170 also compares the page right before a call
-         // that takes something else.
-         let Op::Load { reg, .. } = load.op else {
+         let Op::Load {
+            reg, offset, size, ..
+         } = load.op
+         else {
+            return None;
+         };
+         if offset != page || !(size == 1 || (size == 4 && Some(reg) == first)) {
+            return None;
+         }
+         // The page load may feed a comparison instead of the next call.
+         let near = &steps[at + 1..steps.len().min(at + gap)];
+         let index = near.iter().position(flow::calls)?;
+         let call = &near[index];
+         let Op::Call(target) = call.op else {
             return None;
          };
          let mut takes = false;
-         flow::follow(ix.isa, near, reg, |step, holds| {
-            takes |= step.at == call.at && first.is_some_and(holds);
+         flow::follow(ix.isa, &near[..=index], reg, |_, holds| {
+            takes = first.is_some_and(holds);
          });
          takes.then(|| (target, call_slot(ix, call), call.at))
       })

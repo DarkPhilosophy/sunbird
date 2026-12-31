@@ -344,8 +344,9 @@ mod tests {
       let mut wrong = code.clone();
       wrong[28] = 0xC1; // r9 = rax instead of rdx
       assert!(locate(wrong, &starts).is_err());
+      let start = code.len();
       poll(&mut code, 1, 15);
-      starts.push(75);
+      starts.push(u8::try_from(code.len() - start).unwrap());
       assert!(locate(code, &starts).is_err());
    }
 

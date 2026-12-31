@@ -96,21 +96,7 @@ pub fn clickable(ix: &Index<'_>) -> Found<Clickable> {
       .ok_or("Clickable is never named in code")?;
    let (new, size, tooltip) = toolbar_placement(ix).or_else(|err| {
       let into_any = ix.func(into_any)?;
-      element_placement(ix, &into_any, inner_copy, false)
-         .or_else(|plain| {
-            element_placement(ix, &into_any, stored_block, true)
-               .map_err(|simd| format!("{plain}; {simd}"))
-         })
-         // Last, so that 101652 keeps the builder found above, though it has
-         // the one this finds too.
-         .or_else(|earlier| {
-            element_placement(ix, &into_any, inner_block, true)
-               .map_err(|framed| format!("{earlier}; {framed}"))
-         })
-         .or_else(|earlier| {
-            sibling_placement(ix, &into_any).map_err(|sibling| format!("{earlier}; {sibling}"))
-         })
-         .map_err(|later| format!("{err}, and {later}"))
+      element_placement(ix, &into_any).map_err(|later| format!("{err}, and {later}"))
    })?;
    let new_func = ix.func(new)?;
    let (inner, inner_size) = inner_block(ix, &new_func)
@@ -234,28 +220,51 @@ fn toolbar_placement(ix: &Index<'_>) -> Found<(usize, usize, usize)> {
 /// `Clickable`s: `new` is the function building an inner `Div` that the most
 /// callers of `into_any` call, the placement is the byte `new` leaves `0xFF`
 /// that its callers set, and the size is what `into_any` moves the value in.
-fn element_placement(
-   ix: &Index<'_>,
-   into_any: &Func<'_>,
-   inner: fn(&Index<'_>, &Func<'_>) -> Option<(usize, usize)>,
-   simd: bool,
-) -> Found<(usize, usize, usize)> {
-   let mut first = None;
-   let mut found = None;
-   for new in &builders(ix, into_any, inner, simd)? {
-      match tooltip_of(ix, new, simd).and_then(|tooltip| Ok((tooltip, id_arg(ix, new)?))) {
-         Ok((tooltip, _)) => {
-            found = Some((new.start, tooltip));
-            break;
-         },
-         Err(err) => {
-            first.get_or_insert(err);
-         },
+fn element_placement(ix: &Index<'_>, into_any: &Func<'_>) -> Found<(usize, usize, usize)> {
+   type Inner = fn(&Index<'_>, &Func<'_>) -> Option<(usize, usize)>;
+   let div = gpui_layout::gpui_layouts(ix, &gpui::gpui(ix)?)?.div.size;
+   let mut built = BTreeMap::<usize, usize>::new();
+   for caller in into_any.callers() {
+      let mut calls = caller.calls();
+      calls.sort_unstable();
+      calls.dedup();
+      for callee in calls {
+         *built.entry(callee).or_default() += 1;
       }
    }
-   let (new, tooltip) = found.ok_or_else(|| {
-      first.unwrap_or_else(|| "no caller of Clickable::into_any builds one".to_owned())
-   })?;
+   let mut ranked = built
+      .into_iter()
+      .filter_map(|(at, count)| Some((ix.function(at)?, count)))
+      .collect::<Vec<_>>();
+   ranked.sort_by_key(|&(_, count)| std::cmp::Reverse(count));
+   // Prefer the simpler copy forms when several overloads match on 101652.
+   let mut candidates = Vec::new();
+   for (inner, simd) in [
+      (inner_copy as Inner, false),
+      (stored_block, true),
+      (inner_block, true),
+   ] {
+      candidates.clear();
+      for &(new, _) in &ranked {
+         let Some((offset, size)) = inner(ix, &new) else {
+            continue;
+         };
+         if size != div
+            || !unset_bytes(ix, &new, simd)
+               .iter()
+               .any(|&field| field >= offset + size)
+         {
+            continue;
+         }
+         if let Ok(tooltip) = tooltip_of(ix, &new, simd)
+            && id_arg(ix, &new).is_ok()
+         {
+            return Ok((new.start, element_size(ix, into_any, tooltip)?, tooltip));
+         }
+         candidates.push(new);
+      }
+   }
+   let (new, tooltip) = sibling_placement(ix, &candidates)?;
    Ok((new, element_size(ix, into_any, tooltip)?, tooltip))
 }
 
@@ -263,23 +272,23 @@ fn element_placement(
 /// callers place the tooltip takes an `ElementId`. The one naming the id itself
 /// has a single caller, which places none, but builds the same element: the
 /// inner `Div` sits at the same offset, and the same byte is left unset.
-fn sibling_placement(ix: &Index<'_>, into_any: &Func<'_>) -> Found<(usize, usize, usize)> {
-   let builders = builders(ix, into_any, inner_block, true)?;
+fn sibling_placement(ix: &Index<'_>, builders: &[Func<'_>]) -> Found<(usize, usize)> {
    let (placed, tooltip) = builders
       .iter()
       .find_map(|new| Some((new, placed_byte(ix, new)?)))
       .ok_or("no Clickable builder's callers place the tooltip before moving the value")?;
+   let layout = inner_block(ix, placed);
    let named = builders
       .iter()
       .filter(|new| {
-         inner_block(ix, new) == inner_block(ix, placed)
+         inner_block(ix, new) == layout
             && unset_bytes(ix, new, true).contains(&tooltip)
             && id_arg(ix, new) == Ok(IdArg::Str)
       })
       .map(|new| new.start)
       .collect::<Vec<_>>();
    let new = crate::only(named, "Clickable builder naming its id")?;
-   Ok((new, element_size(ix, into_any, tooltip)?, tooltip))
+   Ok((new, tooltip))
 }
 
 /// The one byte past the inner `Div` that `new` leaves `0xFF` and its callers
@@ -323,44 +332,6 @@ fn placed_byte(ix: &Index<'_>, new: &Func<'_>) -> Option<usize> {
    placed.sort_unstable();
    placed.dedup();
    crate::only(placed, "tooltip placement").ok()
-}
-
-/// The functions `into_any`'s callers call that build an inner `Div`, the one
-/// called by the most first.
-fn builders<'ix>(
-   ix: &'ix Index<'_>,
-   into_any: &Func<'_>,
-   inner: fn(&Index<'_>, &Func<'_>) -> Option<(usize, usize)>,
-   simd: bool,
-) -> Found<Vec<Func<'ix>>> {
-   let div = gpui_layout::gpui_layouts(ix, &gpui::gpui(ix)?)?.div.size;
-   let mut built = BTreeMap::<usize, usize>::new();
-   for caller in into_any.callers() {
-      let mut calls = caller.calls();
-      calls.sort_unstable();
-      calls.dedup();
-      for callee in calls {
-         *built.entry(callee).or_default() += 1;
-      }
-   }
-   // A plain `Div` builder copies one too, but sets no byte past it. With
-   // `simd`, 101321's arm64 copies made with SIMD stores count too. The
-   // busiest builder whose callers place the tooltip and whose id decodes
-   // wins, since 101557 adds one taking an `ElementId` x86-64 cannot decode.
-   let mut candidates = built
-      .into_iter()
-      .filter_map(|(callee, count)| Some((ix.function(callee)?, count)))
-      .filter(|(func, _)| {
-         inner(ix, func).is_some_and(|(inner, size)| {
-            size == div
-               && unset_bytes(ix, func, simd)
-                  .iter()
-                  .any(|&byte| byte >= inner + size)
-         })
-      })
-      .collect::<Vec<_>>();
-   candidates.sort_by_key(|&(_, count)| std::cmp::Reverse(count));
-   Ok(candidates.into_iter().map(|(func, _)| func).collect())
 }
 
 /// The bytes `into_any` moves the value in, which `tooltip` has to be one of.

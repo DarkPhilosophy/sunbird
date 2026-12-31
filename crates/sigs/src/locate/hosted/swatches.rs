@@ -184,25 +184,19 @@ fn hosted_new(ix: &Index<'_>, callees: &[usize], inner: usize, size: usize) -> F
          matches!(step.op, Op::Store { value, offset: 0, size: 1, .. }
             if imm_of(value, regs) == Some(2))
       });
+      if !takes_id || !tags_id {
+         continue;
+      }
       let copies_inner =
          steps.iter().zip(&regs).any(|(step, regs)| {
             flow::calls(step) && regs[usize::from(len)] == Val::Imm(inner as u64)
-         }) || moved_block(ix.isa, &framed_loads(ix.isa, steps.clone()))
+         }) || moved_block(ix.isa, &framed_loads(ix.isa, steps))
             .is_some_and(|(_, size)| size == inner);
-      if takes_id && tags_id && copies_inner {
+      if copies_inner {
          found.push(callee);
       }
    }
    crate::only(found, "hosted ColorSwatches constructor")
-}
-
-/// `func`'s size up to its last instruction. Mach-O only lists where functions
-/// start, so the last one of an object file runs through the zeros padding it.
-fn code_size(ix: &Index<'_>, func: &Func<'_>) -> usize {
-   ix.image
-      .read(func.start, func.size())
-      .and_then(|code| code.iter().rposition(|&byte| byte != 0))
-      .map_or(0, |last| last + 1)
 }
 
 /// One setter takes a bool and one takes the tag and value of an optional RGB.
@@ -217,13 +211,16 @@ fn fields(ix: &Index<'_>, callees: &[usize], size: usize) -> Option<(usize, usiz
    let mut flags = Vec::new();
    let mut customs = Vec::new();
    for &callee in callees {
-      let Some(func) = ix
-         .func(callee)
-         .ok()
-         .filter(|f| code_size(ix, f) <= MOST_SETTER)
-      else {
+      let Ok(func) = ix.func(callee) else { continue };
+      // Mach-O gives only function starts. The last setter can end in zero padding.
+      if func.size() > MOST_SETTER
+         && !ix
+            .image
+            .read(func.start + MOST_SETTER, func.size() - MOST_SETTER)
+            .is_some_and(|tail| tail.iter().all(|&byte| byte == 0))
+      {
          continue;
-      };
+      }
       let steps = seeded_steps(ix, func.steps(), &args);
       if !steps
          .iter()
