@@ -1,6 +1,6 @@
 [package]
-name              = "client-theme"
-version           = "0.1.0"
+name              = "server-time-limit"
+version           = "1.0.0"
 edition.workspace = true
 publish.workspace = true
 

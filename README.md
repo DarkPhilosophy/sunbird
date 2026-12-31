@@ -53,6 +53,10 @@ curl -fsSL https://assets.sunbird.tools/plugins/sunbird-macos.sh | sh -s -- --un
 
 On mobile, remove the Sunbird app as you would any other app.
 
+## Desktop themes
+
+Open **Sunbird → Themes** to import a theme or choose **Custom Color**. Use the gear to pick a background color that adapts to light and dark mode. Only one theme can be active at a time. Switching to a file keeps your custom color for later.
+
 ## Plugins
 
 Plugins are how Sunbird changes Discord. Bundled plugins are Rust compiled to WebAssembly against `sunbird-sdk`, and custom plugins can also be JavaScript bundles that Sunbird runs in QuickJS with a typed `phoenix` object. A plugin can watch or change events as Discord handles them, add UI inside Discord, keep its own settings and data, and, only with permission, talk to Discord or the web.
@@ -75,13 +79,15 @@ The bundled plugins live in [`plugins/`](plugins/). CI packs the Rust plugins in
 | [`fakenitro`](https://github.com/sunbird-tools/plugins/tree/main/fakenitro) | Sends custom and animated emojis as links, and renders fake emojis, stickers, and GIFs as real ones |
 | [`fix-embeds`](plugins/fix-embeds) | Rewrites X/Twitter, Instagram, TikTok, and custom links for working embeds |
 | [`gif-links`](plugins/gif-links) | Shows the GIFs you send without their address, as the picture alone or with a short name |
+| [`jump-to-top`](plugins/jump-to-top) | Adds a button to the channel header that jumps to the first message in a channel (desktop, off by default) |
 | [`keyword-notify`](https://github.com/sunbird-tools/plugins/tree/main/keyword-notify) | Notifies you when someone says one of your keywords or regexes in the servers you pick |
 | [`message-latency`](plugins/message-latency) | Marks messages that took long to send with a clock in their header |
 | [`message-logger`](https://github.com/sunbird-tools/plugins/tree/main/message-logger) | Keeps deleted messages and edit history |
-| [`no-reply-mention`](plugins/no-reply-mention) | Stops your replies from pinging the person you reply to |
+| [`no-reply-mention`](plugins/no-reply-mention) | Your replies start without pinging the person you reply to. The @ switch over the message box turns the ping on for one reply |
 | [`preview-message`](plugins/preview-message) | Adds a button by the message box that shows how the message you are typing will look, as your other plugins would send it, without sending it |
 | [`quick-delete`](plugins/quick-delete) | Adds a message action that deletes your message without asking to confirm |
 | [`send-timestamps`](plugins/send-timestamps) | Turns a time you send in backticks into a Discord timestamp |
+| [`show-image-links`](plugins/show-image-links) | Shows the original URLs below messages containing only embedded image or GIF links. Off by default |
 | [`silent-message-toggle`](plugins/silent-message-toggle) | Sends messages without notifying anyone, always or when they start with a prefix |
 | [`silent-typing`](plugins/silent-typing) | Prevents Discord from sending typing indicators |
 | [`spoiler-mode`](plugins/spoiler-mode) | Adds a toggle to automatically spoiler everything you send |
@@ -95,6 +101,7 @@ The bundled plugins live in [`plugins/`](plugins/). CI packs the Rust plugins in
 
 | Plugin | What it does |
 |---|---|
+| [`auto-dnd-while-playing`](plugins/auto-dnd-while-playing) | Sets you to Do Not Disturb, or another status, while Discord shows you playing a game, and back after (Desktop, off by default) |
 | [`global-badges`](plugins/global-badges) | Shows user badges from other Discord client mods on profiles |
 | [`member-count`](plugins/member-count) | Shows how many members a server has, and how many are online, in its tooltip in the server list (Desktop) |
 | [`permissions-viewer`](https://github.com/sunbird-tools/plugins/tree/main/permissions-viewer) | Shows someone's roles and permissions on a server and in a channel |
@@ -104,6 +111,7 @@ The bundled plugins live in [`plugins/`](plugins/). CI packs the Rust plugins in
 | [`reviewdb`](https://github.com/sunbird-tools/plugins/tree/main/reviewdb) | Adds a ReviewDB tab to user profiles |
 | [`server-list-indicators`](plugins/server-list-indicators) | Shows online friend and server counts under Home in the desktop server list |
 | [`session-notifier`](plugins/session-notifier) | Notifies you when your account signs in on a new device |
+| [`server-time-limit`](plugins/server-time-limit) | Sets daily time limits for servers, and blocks a server until midnight once its time is used up |
 | [`shortcut-screenshare`](plugins/shortcut-screenshare) | Starts, stops and switches a screen share of a display, a camera or the window in front from global shortcuts (Windows x86-64) |
 | [`show-timeout-duration`](plugins/show-timeout-duration) | Shows remaining timeout duration beside usernames |
 | [`view-icons`](plugins/view-icons) | Lets you copy and save avatars opened in the media viewer (Desktop) |
@@ -119,7 +127,6 @@ The bundled plugins live in [`plugins/`](plugins/). CI packs the Rust plugins in
 | [`better-folders`](plugins/better-folders) | Shows open folders in a sidebar, opens or closes them as you switch servers, and offers plain or custom folder icons (Desktop) |
 | [`better-youtube-embeds`](plugins/better-youtube-embeds) | Blocks ads in YouTube embeds on Android, Windows x64 and Linux x64. Also retries blocked embeds on those desktops. Off by default |
 | [`character-counter`](plugins/character-counter) | Always shows the message box's character count as used/limit (Desktop) |
-| [`client-theme`](plugins/client-theme) | Tints all of Discord with a color you pick (Desktop) |
 | [`collapse-channels`](plugins/collapse-channels) | Collapses the channel list to the server rail and brings it back, from a header button or a shortcut |
 | [`ctrl-enter-send`](plugins/ctrl-enter-send) | Enter starts a new line and Ctrl+Enter sends (Desktop) |
 | [`custom-idle`](plugins/custom-idle) | Sets how long Discord waits without input before setting you idle, or never (Windows) |
@@ -266,6 +273,7 @@ Both TypeScript manifests and Rust plugin attributes accept a single target (`pl
 | `phoenix.stores` | Read-only SQL over Phoenix's local cache. |
 | `phoenix.discord` | Discord API calls in your session, plus request and response interceptors. |
 | `phoenix.fetch` | HTTP requests to other hosts. |
+| `phoenix.ipc` | Services plugins offer each other: calls, events, and which ones are running. |
 | `phoenix.bridge` | Android host modules by number, for low-level work. |
 | `phoenix.themes` | `.theme.css` and `.theme.json` themes on Desktop Phoenix and phones, when the current build supports them. |
 
@@ -276,11 +284,14 @@ Declare only what a plugin uses. Settings, storage, logging, commands, and high-
 - `gateway`: gateway events, and the message cache through `stores`
 - `discord`: Discord API requests made as you, and request and response interceptors
 - `http`: `fetch` to any host, and images and links from any host
-- `files`: writing new files where the user says, through `files` (desktop)
+- `links`: opening any website, or another app's link like `spotify://track/1`, through `ui.openUrl` (Rust: `links`)
+- `files`: write new files through Save As on desktop or, after confirmation, to Downloads on Android 10 and later
+- `file-picker`: read one file chosen in the phone's document picker through `phoenix.pickFile()` (Rust: `file_picker`)
 - `messages`: reading and rewriting message and composer text through `messages`
 - `gateway-send`: changing or dropping the gateway frames the client sends, like presence and voice state, through `gateway.onSend`
 - `global-shortcuts`: shortcuts pressed in any app through `ui.addGlobalShortcut`, and recording one with `ui.recordShortcut` while the plugin's settings page is open (Windows only)
-- `hooks`: host modules through `bridge` and the raw view tree. It includes the permissions above except `files` and `global-shortcuts`.
+- `ipc`: offering services to other plugins and using theirs through `ipc`, under the id in the plugin's `// @id` line
+- `hooks`: host modules through `bridge` and the raw view tree. It includes the permissions above except `files`, `file-picker`, `global-shortcuts`, `links` and `ipc`.
 
 Each plugin page in Settings lists what the plugin can reach. An update that asks for more than the copy you have is refused until you remove the plugin and install it again.
 
@@ -294,7 +305,7 @@ A few notes from the type file are worth knowing before you start:
 
 ### Rust plugins
 
-The plugins in this repository are Rust crates in the [`plugins/`](plugins/) workspace, each compiled to a WebAssembly component against [`sunbird-sdk`](crates/sdk). The SDK is a plugin's one dependency: it re-exports the `wit-bindgen` bindings for the `sunbird:plugin` interface in [`wit/`](wit/), so a plugin's component imports exactly the grants it declares. A plugin is one `impl Plugin` behind `#[sunbird_sdk::plugin(..)]`. The attribute carries the manifest (`description`, `version`, `author`, and the optional `platform`, `enabled`, `warning`, `unlisted`, `restart`, `min_sunbird` and `min_discord`) plus `grants`, `tags` (the enum its handlers receive) and `settings` (a `#[derive(Settings)]` struct that becomes the plugin's settings page). Only the handlers the `impl` defines are exported.
+The plugins in this repository are Rust crates in the [`plugins/`](plugins/) workspace, each compiled to a WebAssembly component against [`sunbird-sdk`](crates/sdk). The SDK is a plugin's one dependency: it re-exports the `wit-bindgen` bindings for the `sunbird:plugin` interface in [`wit/`](wit/), so a plugin's component imports exactly the grants it declares. A plugin is one `impl Plugin` behind `#[sunbird_sdk::plugin(..)]`. The attribute carries the manifest (`description`, `version`, `author`, and the optional `id`, `platform`, `enabled`, `warning`, `unlisted`, `restart`, `min_sunbird` and `min_discord`) plus `grants`, `tags` (the enum its handlers receive) and `settings` (a `#[derive(Settings)]` struct that becomes the plugin's settings page). Only the handlers the `impl` defines are exported.
 
 ```rust
 use std::cell::RefCell;
@@ -345,7 +356,7 @@ Start from [`plugins/example`](plugins/example/src/lib.rs) for a tour of the API
 
 A new plugin is a `plugins/<name>/` crate with a `Cargo.toml` and `src/lib.rs`, added to the members of [`plugins/Cargo.toml`](plugins/Cargo.toml). Run `node web/tools/bundle-plugins.ts --out <dir> my-plugin` to build one plugin for testing; it needs the nightly toolchain that `plugins/rust-toolchain.toml` pins and `wasm-opt` from Binaryen (install it separately or set `WASM_OPT` to its path). On Windows, with the local debug shell enabled for the target client, `.\scripts\dev.ps1 -HotReload my-plugin` bundles it and reloads it through that shell. Leave that shell off outside development, because it can run code with your Discord session. For tests, `nu scripts/test-plugins.nu --linux <discord-phoenix> my_plugin` runs a plugin's `crates/plugin-harness` scenarios against a Discord build; see [CONTRIBUTING.md](CONTRIBUTING.md).
 
-Rust plugins declare `grants` instead of `// @permissions`: `gateway` for gateway events and the message cache, `rewrite` to change or drop them, `discord_read` and `discord_write` for Discord API calls as you, `http` for `fetch`-style requests to other hosts, `messages` for outgoing message text, `native` for loading native libraries (which asks the user first), `gateway_send` for the frames the client sends, and `global_shortcuts` for shortcuts pressed in any app. Each grant adds the matching `with-*` world from [`wit/worlds.wit`](wit/worlds.wit), and a handler that needs a grant the plugin did not declare fails to compile.
+Rust plugins declare `grants` instead of `// @permissions`: `gateway` for gateway events and the message cache, `rewrite` to change or drop them, `discord_read` and `discord_write` for Discord API calls as you, `http` for `fetch`-style requests to other hosts, `messages` for outgoing message text, `native` for loading native libraries (which asks the user first), `gateway_send` for the frames the client sends, `global_shortcuts` for shortcuts pressed in any app, and `ipc` (with an `id`) for services shared with other plugins. Each grant adds the matching `with-*` world from [`wit/worlds.wit`](wit/worlds.wit), and a handler that needs a grant the plugin did not declare fails to compile.
 
 With `grants: [files]`, Rust plugins can [save new files](wit/files.wit) on Windows, macOS and Linux (Zenity or KDialog). `files::save_as("chat.html".into()).await?` shows Save As and returns `None` on cancel. For related files, `files::new_folder()?` creates a fresh directory under Sunbird's `exports`. Use `folder.create("chat.html")?` for each file and `folder.show().await?` to reveal the folder. Both flows support `file.write(chunk).await?` and `file.name()` for relative links. Plugins cannot read files or overwrite existing names. Android and iOS return `not-on-this-platform`.
 

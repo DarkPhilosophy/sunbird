@@ -740,6 +740,17 @@ impl Live<'_> {
       self.block_keywords(token, &mut report)?;
       self.no_blocked_messages(token, &mut report)?;
 
+      // A recorded URL alone cannot tell whether the link left this client.
+      let in_server = || {
+         ask(shell, token, "POST", "/eval", b"phoenix.here().guildId !== null")
+      };
+      if in_server()? != "true" {
+         return Err(Error::Shape { path: "open test server".to_owned() });
+      }
+      ask(shell, token, "POST", "/eval", br#"phoenix.ui.openUrl("discord://-/channels/@me")"#)?;
+      wait("Direct Messages in this client", TAKEN, || {
+         (in_server().ok()?.as_str() == "false").then_some(())
+      })?;
       report.take(probe::probe(shell, token)?);
       Ok(report)
    }

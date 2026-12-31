@@ -22,6 +22,15 @@ scenario!(strips_a_share_id_only_where_it_tracks, |app| {
       app.send("https://youtu.be/abc?t=42&si=xyz").as_deref(),
       Some("https://youtu.be/abc?t=42")
    );
+   assert_eq!(
+      app.send("https://www.instagram.com/p/abc/?cnvx=1&img_index=2&mdxt=3")
+         .as_deref(),
+      Some("https://www.instagram.com/p/abc/?img_index=2")
+   );
+   assert_eq!(
+      app.send("https://example.org/?cnvx=1").as_deref(),
+      Some("https://example.org/?cnvx=1")
+   );
 });
 
 scenario!(keeps_a_link_with_nothing_to_strip, |app| {
@@ -63,6 +72,15 @@ scenario!(keeps_the_punctuation_around_a_link, |app| {
          .as_deref(),
       Some("read https://example.com/a?id=1, then **https://example.com/b**.")
    );
+});
+
+scenario!(keeps_the_marks_closing_after_a_link, |app| {
+   for mark in ["\"", "'", "*", "***"] {
+      assert_eq!(
+         app.send(&format!("{mark}https://youtu.be/abc?si=xyz{mark}")),
+         Some(format!("{mark}https://youtu.be/abc{mark}"))
+      );
+   }
 });
 
 scenario!(strips_an_escaped_tracker_and_keeps_the_fragment, |app| {

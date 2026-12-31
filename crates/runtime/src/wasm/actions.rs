@@ -224,6 +224,16 @@ impl Guest {
       self.register_action(tag, MenuTarget::MessageToolbar, action)
    }
 
+   /// A button in the box a message is edited in, asked and pressed like a
+   /// message row on that message.
+   pub(crate) fn add_edit_button(
+      &mut self,
+      tag: u32,
+      action: ui::MessageAction,
+   ) -> Result<Resource<Action>, ui::UiError> {
+      self.register_action(tag, MenuTarget::EditBox, action)
+   }
+
    /// A row in one of the menus about a single thing, which only Desktop
    /// draws. It shares the message row's registry and `Action` resource.
    pub(crate) fn add_menu_row(
@@ -800,7 +810,10 @@ const fn to_wit(target: MenuTarget) -> Option<ui::MenuTarget> {
       // The message box's menu is on its channel.
       MenuTarget::Channel | MenuTarget::Attach => Some(ui::MenuTarget::Channel),
       MenuTarget::Guild => Some(ui::MenuTarget::Guild),
-      MenuTarget::Message | MenuTarget::MessageToolbar | MenuTarget::Folder => None,
+      MenuTarget::Message
+      | MenuTarget::MessageToolbar
+      | MenuTarget::EditBox
+      | MenuTarget::Folder => None,
    }
 }
 

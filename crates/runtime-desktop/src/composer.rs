@@ -404,6 +404,8 @@ pub mod buttons {
 
    /// Hooks the chat bar's button row from [`crate::prepare`].
    pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+      // Edit buttons also use Clickable, even if the chat bar hook is unavailable.
+      install_tooltips(ix);
       let func = match crate::located::get("composer::composer_buttons", || {
          composer::composer_buttons(ix)
       }) {
@@ -441,7 +443,6 @@ pub mod buttons {
       if ids_hooked() {
          super::input::install(image, ix);
       }
-      install_tooltips(ix);
    }
 
    type ChildNodeFn = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void;
@@ -977,6 +978,11 @@ pub mod buttons {
    const CLICKABLE_CAP: usize = 0x400;
    /// `TooltipPlacement::Above`.
    const TOOLTIP_ABOVE: u8 = 0;
+
+   #[cfg(x86_desktop)]
+   pub fn tooltips_ready() -> bool {
+      CLICKABLE.get().is_some()
+   }
 
    fn install_tooltips(ix: &crate::located::LazyIndex<'_>) {
       let found = crate::located::get("clickable::clickable", || clickable::clickable(ix))

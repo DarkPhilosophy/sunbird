@@ -60,6 +60,7 @@ pub enum Hold {
    ExpandRoles,
    StayAfterForward,
    NoDeleteConfirm,
+   RepliesWithoutPing,
    OpenUnloadedUsers,
    SuperReactions,
    QuickReactions(u8),
@@ -116,6 +117,7 @@ impl Hold {
          Self::ExpandRoles => "profile roles",
          Self::StayAfterForward => "forwarding",
          Self::NoDeleteConfirm => "delete confirmation",
+         Self::RepliesWithoutPing => "reply pings",
          Self::OpenUnloadedUsers => "user links",
          Self::SuperReactions => "super reactions",
          Self::QuickReactions(_) => "quick reactions",
@@ -175,6 +177,8 @@ pub fn missing(owner: &str) -> Vec<&'static str> {
       entry.owner == owner
          && match entry.hold {
             Hold::HorizontalServers(_) => !crate::rail_row::ready(),
+            #[cfg(x86_desktop)]
+            Hold::RoleColors(RoleColorPlace::VoiceUsers) => !crate::role_colors::voice_ready(),
             #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
             Hold::VoiceSpectrum | Hold::VoiceWave => {
                !crate::elements::voice_message::ready()
@@ -225,7 +229,7 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::HorizontalServers(_) => crate::rail_row::ready(),
       Hold::ExpandRoles => roles::acquire(),
       Hold::StayAfterForward => forward::acquire(),
-      Hold::NoDeleteConfirm => crate::delete_confirm::ready(),
+      Hold::NoDeleteConfirm | Hold::RepliesWithoutPing => crate::delete_confirm::ready(),
       Hold::OpenUnloadedUsers => user_link::acquire(),
       #[cfg(all(target_os = "linux", x86_desktop))]
       Hold::WheelLineHeight => wheel::acquire(),
@@ -244,7 +248,9 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       #[cfg(not(x86_desktop))]
       Hold::NoMessageFade => false,
       #[cfg(any(x86_desktop, all(target_os = "macos", target_arch = "aarch64")))]
-      Hold::RoleColors(place) => crate::role_colors::ready(place),
+      // Retain the request while page permissions recover. Only apply it
+      // once ready, so disabling or unloading still cancels it normally.
+      Hold::RoleColors(place) => crate::role_colors::installed(place),
       #[cfg(not(any(x86_desktop, all(target_os = "macos", target_arch = "aarch64"))))]
       Hold::RoleColors(_) => false,
       #[cfg(all(windows, x86_desktop))]
@@ -370,6 +376,7 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::StillTypingDots
          | Hold::RoleColors(_)
          | Hold::NoDeleteConfirm
+         | Hold::RepliesWithoutPing
          | Hold::NativeTitlebar
          | Hold::CtrlEnterSend
          | Hold::GifPaste
@@ -409,6 +416,44 @@ fn quick_reactions(held: &[Held]) -> Option<u8> {
    })
 }
 
+#[cfg(x86_desktop)]
+pub fn refresh_role_colors() {
+   let held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+   apply_role_colors(&held);
+}
+
+#[cfg(any(x86_desktop, all(target_os = "macos", target_arch = "aarch64")))]
+fn apply_role_colors(held: &[Held]) {
+   #[cfg(x86_desktop)]
+   let ready = crate::role_colors::voice_ready();
+   #[cfg(not(x86_desktop))]
+   let ready = true;
+   crate::role_colors::show(requested_colors(held, ready));
+}
+
+#[cfg(any(x86_desktop, all(target_os = "macos", target_arch = "aarch64")))]
+fn requested_colors(held: &[Held], voice_ready: bool) -> impl Iterator<Item = RoleColorPlace> {
+   held.iter().filter_map(move |entry| match entry.hold {
+      Hold::RoleColors(RoleColorPlace::VoiceUsers) if !voice_ready => None,
+      Hold::RoleColors(place) => Some(place),
+      _ => None,
+   })
+}
+
+#[cfg(all(test, x86_desktop))]
+#[test]
+fn voice_recovery_respects_released_requests() {
+   use RoleColorPlace::{Mentions, VoiceUsers};
+   let mut held = vec![
+      Held { id: 1, owner: "one".into(), hold: Hold::RoleColors(Mentions) },
+      Held { id: 2, owner: "two".into(), hold: Hold::RoleColors(VoiceUsers) },
+   ];
+   assert!(requested_colors(&held, false).eq([Mentions]));
+   assert!(requested_colors(&held, true).eq([Mentions, VoiceUsers]));
+   held.pop();
+   assert!(requested_colors(&held, true).eq([Mentions]));
+}
+
 /// Sets the switches that take the whole set of holds at once.
 fn apply(held: &[Held]) {
    counts::hide(held.iter().filter_map(|entry| {
@@ -443,6 +488,11 @@ fn apply(held: &[Held]) {
    #[cfg(target_os = "linux")]
    crate::titlebar::enable(held.iter().any(|entry| entry.hold == Hold::NativeTitlebar));
    crate::delete_confirm::skip(held.iter().any(|entry| entry.hold == Hold::NoDeleteConfirm));
+   crate::delete_confirm::quiet_replies(
+      held
+         .iter()
+         .any(|entry| entry.hold == Hold::RepliesWithoutPing),
+   );
    #[cfg(x86_desktop)]
    crate::message_fade::enable(held.iter().any(|entry| entry.hold == Hold::NoMessageFade));
    #[cfg(all(windows, x86_desktop))]
@@ -463,9 +513,7 @@ fn apply(held: &[Held]) {
       if let Hold::Folders(act) = entry.hold { Some(act) } else { None }
    }));
    #[cfg(any(x86_desktop, all(target_os = "macos", target_arch = "aarch64")))]
-   crate::role_colors::show(held.iter().filter_map(|entry| {
-      if let Hold::RoleColors(place) = entry.hold { Some(place) } else { None }
-   }));
+   apply_role_colors(held);
    #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
    crate::elements::voice_message::show(
       held.iter().any(|entry| entry.hold == Hold::VoiceSpectrum),

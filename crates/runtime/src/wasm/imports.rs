@@ -111,6 +111,7 @@ use crate::{
             log as guest_log,
             messages,
             native,
+            links,
             rewrite,
             settings,
             sounds,
@@ -2125,6 +2126,21 @@ impl<T: Send> discord_write::HostWithStore<T> for HasSelf<Guest> {
       .ok_or("no thread")?
    }
 
+   async fn set_account_text(
+      accessor: &Accessor<T, Self>,
+      key: String,
+      text: String,
+   ) -> Result<(), String> {
+      off_thread(&owner(accessor), move || {
+         crate::platform()
+            .ok_or(crate::discord::DiscordError::NotStarted)
+            .and_then(|platform| platform.set_account_text(&key, &text))
+            .map_err(|err| err.to_string())
+      })
+      .await
+      .ok_or("no thread")?
+   }
+
    async fn voice(
       accessor: &Accessor<T, Self>,
       action: discord_write::VoiceAction,
@@ -2620,6 +2636,12 @@ impl http::Host for Guest {
    }
 }
 
+impl links::Host for Guest {
+   fn open_url(&mut self, url: String) -> Result<(), ui::UiError> {
+      ui::Host::open_url(self, url)
+   }
+}
+
 impl<T: Send> http::HostWithStore<T> for HasSelf<Guest> {
    async fn fetch(
       accessor: &Accessor<T, Self>,
@@ -2879,7 +2901,7 @@ impl Guest {
       match hold {
          settings::Hold::Tweak(name) => {
             let tweak = name.parse::<Tweak>().map_err(|()| ui::UiError::NotFoundInThisBuild)?;
-            if tweak == Tweak::NoDeleteConfirm
+            if matches!(tweak, Tweak::NoDeleteConfirm | Tweak::RepliesWithoutPing)
                && !self.plugin.permissions.allows(Permission::DiscordWrite)
             {
                return Err(ui::UiError::Refused);
@@ -4048,6 +4070,14 @@ impl ui::Host for Guest {
       action: ui::MessageAction,
    ) -> Result<Resource<crate::wasm::actions::Action>, ui::UiError> {
       self.add_message_button(tag, action)
+   }
+
+   fn add_edit_button(
+      &mut self,
+      tag: u32,
+      action: ui::MessageAction,
+   ) -> Result<Resource<crate::wasm::actions::Action>, ui::UiError> {
+      self.add_edit_button(tag, action)
    }
 
    fn add_menu_action(

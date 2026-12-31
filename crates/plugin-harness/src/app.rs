@@ -56,13 +56,16 @@ use crate::{
    discord::{
       Device,
       Discord,
+      STATUS,
       username,
    },
    go_live::Stream,
    recorder::{
       ACCOUNT,
       Host,
+      Placement,
       RECORDER,
+      on_network,
    },
    session::{
       Paths,
@@ -730,12 +733,14 @@ pub enum Event {
    ReadySupplemental,
    ChannelCreate,
    VoiceStateUpdateBatch,
+   VoiceServerUpdate,
    StreamCreate,
    StreamDelete,
    MessageCreate,
    MessageAck,
    MessageUpdate,
    MessageDelete,
+   MessageDeleteBulk,
    GuildMemberUpdate,
    VoiceStateUpdate,
 }
@@ -747,12 +752,14 @@ impl Event {
          Self::ReadySupplemental => "READY_SUPPLEMENTAL",
          Self::ChannelCreate => "CHANNEL_CREATE",
          Self::VoiceStateUpdateBatch => "VOICE_STATE_UPDATE_BATCH",
+         Self::VoiceServerUpdate => "VOICE_SERVER_UPDATE",
          Self::StreamCreate => "STREAM_CREATE",
          Self::StreamDelete => "STREAM_DELETE",
          Self::MessageCreate => "MESSAGE_CREATE",
          Self::MessageAck => "MESSAGE_ACK",
          Self::MessageUpdate => "MESSAGE_UPDATE",
          Self::MessageDelete => "MESSAGE_DELETE",
+         Self::MessageDeleteBulk => "MESSAGE_DELETE_BULK",
          Self::GuildMemberUpdate => "GUILD_MEMBER_UPDATE",
          Self::VoiceStateUpdate => "VOICE_STATE_UPDATE",
       }
@@ -1079,6 +1086,8 @@ impl Posted {
 
 #[derive(Serialize)]
 struct Embed {
+   #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+   kind:  Option<&'static str>,
    url:   String,
    #[serde(skip_serializing_if = "Option::is_none")]
    title: Option<String>,
@@ -1270,7 +1279,19 @@ impl Message {
    #[must_use]
    pub fn embed(mut self) -> Self {
       self.embeds.push(Embed {
+         kind:  None,
          url:   "https://example.com/".to_owned(),
+         title: None,
+      });
+      self
+   }
+
+   /// With a media preview such as an `image` or `gifv`.
+   #[must_use]
+   pub fn media_embed(mut self, kind: &'static str, url: &str) -> Self {
+      self.embeds.push(Embed {
+         kind:  Some(kind),
+         url:   url.to_owned(),
          title: None,
       });
       self
@@ -1298,6 +1319,7 @@ impl Message {
    #[must_use]
    pub fn video(mut self, url: &str, title: &str) -> Self {
       self.embeds.push(Embed {
+         kind:  None,
          url:   url.to_owned(),
          title: Some(title.to_owned()),
       });
@@ -1436,8 +1458,19 @@ impl App {
    /// first, none on a phone.
    #[must_use]
    pub fn message_buttons(&self) -> Vec<Action<'_>> {
+      self.buttons_in(MenuTarget::MessageToolbar)
+   }
+
+   /// The buttons the plugin has in the box a message is edited in, oldest
+   /// first, none on a phone.
+   #[must_use]
+   pub fn edit_buttons(&self) -> Vec<Action<'_>> {
+      self.buttons_in(MenuTarget::EditBox)
+   }
+
+   fn buttons_in(&self, target: MenuTarget) -> Vec<Action<'_>> {
       RECORDER
-         .actions(MenuTarget::MessageToolbar)
+         .actions(target)
          .into_iter()
          .map(|(id, label)| {
             Action {
@@ -1621,12 +1654,6 @@ impl App {
          .collect()
    }
 
-   /// Whether the plugin has a button mounted in `slot`.
-   #[must_use]
-   pub fn has_button(&self, slot: MountSlot) -> bool {
-      RECORDER.button(slot).is_some()
-   }
-
    /// The button the plugin mounted in `slot`.
    ///
    /// # Panics
@@ -1646,6 +1673,12 @@ impl App {
          id,
          spec,
       }
+   }
+
+   /// Whether a plugin has a button mounted in `slot`.
+   #[must_use]
+   pub fn has_button(&self, slot: MountSlot) -> bool {
+      RECORDER.button(slot).is_some()
    }
 
    /// A new server the account is in, with no channels.
@@ -1679,6 +1712,23 @@ impl App {
    /// Hides what the account plays from others, as Discord's own setting does.
    pub fn hide_game_activity(&self) {
       RECORDER.discord(Discord::hide_game);
+   }
+
+   /// The status the account's settings hold, like `online` or `dnd`.
+   #[must_use]
+   pub fn status(&self) -> String {
+      RECORDER.discord(|discord| discord.status().to_owned())
+   }
+
+   /// Has the user pick `status`.
+   ///
+   /// # Panics
+   ///
+   /// When Discord has no such status.
+   pub fn set_status(&self, status: &str) {
+      RECORDER
+         .discord(|discord| discord.set_text(STATUS, status))
+         .expect("Discord has the status");
    }
 
    /// A new DM.
@@ -1774,7 +1824,9 @@ impl App {
       };
       let sent = serde_json::to_vec(answer).expect("the answer is JSON");
       let got = match discord::watch_response("GET", &url) {
-         Some(watched) => discord::run_response_hooks(watched, 200, sent).1,
+         Some(watched) => {
+            on_network(|| discord::hook_response(watched, 200, sent)).wait().1
+         },
          None => sent,
       };
       self.settle();
@@ -1957,6 +2009,12 @@ impl App {
       tweaks
    }
 
+   /// Has the client refuse `tweak` from here on, as a build does whose hook
+   /// was not found.
+   pub fn lack(&self, tweak: Tweak) {
+      RECORDER.lack(tweak);
+   }
+
    /// The active replacement for a bundled desktop sound.
    #[must_use]
    pub fn sound(&self, name: &str) -> Option<SoundSource> {
@@ -2091,6 +2149,16 @@ impl App {
    /// shows. A picker with no answer waiting is dismissed.
    pub fn pick(&self, option: u32) {
       RECORDER.pick(option);
+   }
+
+   /// How many pickers and other dialogs with options the plugin has shown.
+   #[must_use]
+   pub fn pickers(&self) -> usize {
+      let calls = self.session.trace();
+      calls
+         .iter()
+         .filter(|call| call.starts_with("choose "))
+         .count()
    }
 
    /// Has the user press `keys` at the next shortcut recording the plugin
@@ -2624,6 +2692,12 @@ impl Server {
       Channel(RECORDER.discord(|discord| discord.add_channel(Some(self.0))))
    }
 
+   /// A post in a new forum in it.
+   #[must_use]
+   pub fn forum_post(self) -> Channel {
+      Channel(RECORDER.discord(|discord| discord.add_forum_post(self.0)))
+   }
+
    /// `user` as a member of it, joining them first.
    pub fn member(self, user: User) -> Member {
       RECORDER.discord(|discord| discord.join(self.0, user.0));
@@ -2851,6 +2925,17 @@ impl Page<'_> {
             }
          })
          .collect()
+   }
+
+   /// Closes it as its X, Esc or a click outside does.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin is still running ten seconds later.
+   pub fn dismiss(&self) {
+      RECORDER.dismiss_page(self.id);
+      phoenix_runtime::wasm_page_event(self.id, PageEvent::Dismissed);
+      self.app.settle();
    }
 
    fn buttons_with_keys(&self) -> Vec<(u32, &str)> {
@@ -3095,6 +3180,13 @@ impl Action<'_> {
       &self.label
    }
 
+   /// Where the plugin put this row, none where it stays at the end of the
+   /// menu.
+   #[must_use]
+   pub fn place(&self) -> Option<Placement> {
+      RECORDER.action_place(self.id)
+   }
+
    /// Whether the row shows in the menu of `message`.
    ///
    /// # Panics
@@ -3243,6 +3335,12 @@ impl ServerAction<'_> {
       phoenix_runtime::wasm_menu_press(self.id, None, MenuTarget::Guild, server.0);
       self.app.settle();
    }
+
+   /// Presses submenu `row` in this action's menu on `server` and waits.
+   pub fn press_row(&self, row: u32, server: Server) {
+      phoenix_runtime::wasm_menu_press(self.id, Some(row), MenuTarget::Guild, server.0);
+      self.app.settle();
+   }
 }
 
 /// A row a plugin added to the menu on a channel, or to the one of a message
@@ -3319,10 +3417,11 @@ pub fn run(test: &str, body: impl FnOnce(&App)) {
 ///
 /// For the same reasons as [`run`].
 pub fn run_with_storage(test: &str, storage: Option<&str>, body: impl FnOnce(&App)) {
-   run_with_settings(test, storage, &[], body);
+   run_with_settings(test, storage, &[], &[], body);
 }
 
-/// Like [`run_with_storage`], with the user's choices in place before migration.
+/// Like [`run_with_storage`], with the user's choices in place before migration
+/// and `scripts`, JS plugins by name, bundled beside the plugin.
 ///
 /// # Panics
 ///
@@ -3331,6 +3430,7 @@ pub fn run_with_settings(
    test: &str,
    storage: Option<&str>,
    settings: &[(&str, Chosen)],
+   scripts: &[(&str, &str)],
    body: impl FnOnce(&App),
 ) {
    // Without the test binary's own crate name, as the test harness spells it.
@@ -3343,7 +3443,7 @@ pub fn run_with_settings(
 
    if let Some(host) = env::var(AS).ok().and_then(|host| host.parse::<Host>().ok()) {
       let paths = Paths::from_env(host).unwrap_or_else(|err| panic!("{err}"));
-      let session = Session::start_with_storage(&paths, host, &plugin, storage, settings)
+      let session = Session::start_with_storage(&paths, host, &plugin, storage, settings, scripts)
          .unwrap_or_else(|err| panic!("{err}"));
       match session.state().unwrap_or_else(|err| panic!("{err}")) {
          PluginState::Unsupported { .. } => {},

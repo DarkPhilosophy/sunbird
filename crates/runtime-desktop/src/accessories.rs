@@ -543,7 +543,7 @@ fn ensure_worker() -> &'static mpsc::Sender<u64> {
 }
 
 fn lookup_cached(message_id: u64, render: RenderContext) -> Option<Vec<RenderedAccessory>> {
-   let in_header = crate::headers::has_header(message_id);
+   let in_header = crate::headers::has_header();
    let cached = || {
       let items = CACHE
          .read()
@@ -751,7 +751,7 @@ pub fn invalidate_discord_windows() {
          .spawn(move || {
             while rx.recv().is_ok() {
                PENDING.store(false, Ordering::Release);
-               crate::modal::force_redraw();
+               draw_windows();
                std::thread::sleep(GAP);
             }
          });
@@ -759,8 +759,29 @@ pub fn invalidate_discord_windows() {
    });
    if worker.send(()).is_err() {
       PENDING.store(false, Ordering::Release);
-      crate::modal::force_redraw();
+      draw_windows();
    }
+}
+
+/// Whether the next shared redraw builds the rows again that Discord's lists
+/// keep.
+#[cfg(any(x86_desktop, target_os = "macos"))]
+static REBUILD: AtomicBool = AtomicBool::new(false);
+
+/// [`invalidate_discord_windows`] for what is drawn in rows Discord's lists
+/// keep, which a redraw alone leaves as they were built.
+#[cfg(any(x86_desktop, target_os = "macos"))]
+pub fn rebuild_rows() {
+   REBUILD.store(true, Ordering::Release);
+   invalidate_discord_windows();
+}
+
+fn draw_windows() {
+   #[cfg(any(x86_desktop, target_os = "macos"))]
+   if REBUILD.swap(false, Ordering::AcqRel) && crate::mana_theme::rebuild_rows() {
+      return;
+   }
+   crate::modal::force_redraw();
 }
 
 pub fn redraw() {
@@ -1077,6 +1098,7 @@ unsafe extern "C" fn render_row_detour(
       }
    }
    let prev = RENDERING.with(|slot| slot.replace(message_id));
+   let prev_header = crate::headers::set_header(false);
    #[cfg(x86_desktop)]
    RENDERED.with(|slot| slot.set(message_id));
    // SAFETY: forwards all arguments verbatim to the original
@@ -1089,6 +1111,7 @@ unsafe extern "C" fn render_row_detour(
    if !sret.is_null() {
       decorate(sret, message_id, render);
    }
+   crate::headers::set_header(prev_header);
    out
 }
 
@@ -1541,6 +1564,7 @@ mod arm64 {
          crate::double_click::pane::note(id, &[a1, a2, a3]);
       }
       let prev = RENDERING.with(|slot| slot.replace(if valid { id } else { 0 }));
+      let prev_header = crate::headers::set_header(false);
       crate::headers::arm64::clear_last_name_node();
       // SAFETY: forwards every register and the stack words to the render.
       let mut out = unsafe {
@@ -1553,6 +1577,7 @@ mod arm64 {
       if valid {
          decorate(&raw mut out, id, render);
       }
+      crate::headers::set_header(prev_header);
       out
    }
 }
