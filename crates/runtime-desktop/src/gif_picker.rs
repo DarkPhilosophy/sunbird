@@ -69,7 +69,7 @@ const POSITION_ABSOLUTE: u8 = 1;
 const SELECT_REMS: f32 = 10.0;
 
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
-   hook_front_page(image, ix);
+   let front = hook_front_page(image, ix);
    hook_tab(image, ix);
    let found = match crate::located::get("gif_picker::gif_picker", || gif_picker::gif_picker(ix)) {
       Ok(found) => found,
@@ -78,7 +78,9 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          return;
       },
    };
-   hook_search(image, ix, found.render);
+   if let Some(front) = front {
+      hook_search(image, ix, found.render, front);
+   }
    // Call-site hooks only rewrite x86 calls, and arm64 keeps the bar hook.
    if let Some(site) = found.header_row.filter(|_| crate::X86_CODE) {
       // SAFETY: runs from `prepare` before Discord's threads, and `row` takes
@@ -173,14 +175,16 @@ static FRONT_PAGE: OnceLock<FrontPageFn> = OnceLock::new();
 /// and fetches them again.
 static REFETCH: AtomicBool = AtomicBool::new(false);
 
-fn hook_front_page(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+/// Keep the address for search. Once hooked, the entry no longer shows
+/// the frame setup the front-page locator checks on arm64.
+fn hook_front_page(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> Option<usize> {
    let at = match crate::located::get("gif_picker::gif_front_page", || {
       gif_picker::gif_front_page(ix)
    }) {
       Ok(at) => at,
       Err(err) => {
          log::warn!("gif picker: {err}, a provider change shows on the next start");
-         return;
+         return None;
       },
    };
    // SAFETY: runs from `prepare` before Discord's threads, and `front_page`
@@ -195,6 +199,7 @@ fn hook_front_page(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    } {
       let _ = FRONT_PAGE.set(orig);
    }
+   Some(at)
 }
 
 /// The front page cache read, answering a miss (`u64::MAX` in the slot's
@@ -250,8 +255,15 @@ thread_local! {
    static SPAWNED: Cell<bool> = const { Cell::new(false) };
 }
 
-fn hook_search(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>, render: usize) {
-   let found = match crate::located::get("gif_picker::gif_search", || gif_picker::gif_search(ix)) {
+fn hook_search(
+   image: &Image<'static>,
+   ix: &crate::located::LazyIndex<'_>,
+   render: usize,
+   front: usize,
+) {
+   let found = match crate::located::get("gif_picker::gif_search", || {
+      gif_picker::gif_search(ix, front)
+   }) {
       Ok(found) => found,
       Err(err) => {
          log::warn!("gif picker: {err}, a provider change goes back to the picker's front page");

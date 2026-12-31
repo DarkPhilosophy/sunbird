@@ -881,7 +881,7 @@ pub const LOCATORS: &[Locator] = &[
       families: DESKTOP,
       run:      |ix| {
          let render = hookable(ix, gif_picker::gif_picker(ix)?.render)?;
-         let found = gif_picker::gif_search(ix)?;
+         let found = gif_picker::gif_search(ix, gif_picker::gif_front_page(ix)?)?;
          let changed = hookable(ix, found.query_changed)?;
          let spawn = hookable(ix, found.spawn)?;
          Ok(format!(

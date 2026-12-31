@@ -535,13 +535,12 @@ pub struct GifSearch {
    pub spawn:         usize,
 }
 
-/// The picker's searches.
+/// The picker's searches, given the original [`gif_front_page`] address.
 ///
 /// The constructor reading the front page also runs the change handler. It
 /// and `search` share a task builder that loads the vtable of an async block
 /// in the picker's file.
-pub fn gif_search(ix: &Index<'_>) -> Found<GifSearch> {
-   let front = gif_front_page(ix)?;
+pub fn gif_search(ix: &Index<'_>, front: usize) -> Found<GifSearch> {
    let blocks = ix
       .source("chat/gif_picker.rs")
       .iter()
