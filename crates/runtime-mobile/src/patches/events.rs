@@ -5,7 +5,6 @@ use std::sync::atomic::Ordering;
 use phoenix_runtime::PageEvent;
 use phoenix_ui_mobile::{
    Prop,
-   get_prop,
    inspect::WireJson,
    mirror::Mirror,
    prop,
@@ -298,14 +297,7 @@ impl Patches {
          .mirror
          .nodes_with_id(aids::ATTACH_BUTTON)
          .into_iter()
-         .find(|button| {
-            self.mirror.props(*button).is_some_and(|props| {
-               matches!(
-                  get_prop(props, prop!("accessibilityExpanded")),
-                  Some(Value::Bool(true))
-               )
-            })
-         })
+         .find(|button| self.mirror.is_expanded(*button))
    }
 
    fn pressed(&self, node: i32, handler: Handler, frames: &mut Vec<Vec<u8>>) {

@@ -460,8 +460,8 @@ fn evaluate(contribution: ContributionId, place: Place) -> Vec<Op> {
    {
       return Vec::new();
    }
-   // A message action's `visible` decides on the message, so it gets the
-   // same context as the press.
+   // A message action's `visible` decides on the message and an attach button's
+   // on the open channel, so they get the same context as the press.
    let action = matches!(
       target,
       Some(
@@ -470,6 +470,7 @@ fn evaluate(contribution: ContributionId, place: Place) -> Vec<Op> {
             | Target::ChannelAction
             | Target::ChannelActionTop
             | Target::ServerAction
+            | Target::Attach
       )
    );
    let context = if action {
@@ -497,9 +498,7 @@ fn evaluate(contribution: ContributionId, place: Place) -> Vec<Op> {
    };
    let owned = match &place {
       _ if action => wasm::visible(contribution, subject(&place, &context)),
-      _ if matches!(target, Some(Target::Status | Target::Attach)) => {
-         wasm::visible(contribution, None)
-      },
+      _ if matches!(target, Some(Target::Status)) => wasm::visible(contribution, None),
       Place::Message(id) | Place::User(Some(id)) => wasm::render(contribution, id),
       Place::MessageNear { .. } => {
          let Some(id) = &context.message_id else {
